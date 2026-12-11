@@ -4,6 +4,21 @@
  * shows a control only where the platform has it.
  */
 import type { ComponentChildren } from "preact";
+import type { MicHelp } from "./voice-model";
+
+/**
+ * The socket of a talk, as the screens use it: the part of a browser's `WebSocket` they need, so the desktop can carry
+ * it through its own channel. `readyState` takes the values of `WebSocket` (`OPEN` is 1).
+ */
+export interface VoiceSocket {
+  binaryType: string;
+  readonly readyState: number;
+  send(data: string | ArrayBuffer): void;
+  close(): void;
+  onopen: (() => void) | null;
+  onmessage: ((event: { data: unknown }) => void) | null;
+  onclose: ((event: { code: number }) => void) | null;
+}
 
 export interface Platform {
   /** Tells the person something waits, outside the page (a system notification). */
@@ -47,7 +62,19 @@ export interface Platform {
     url: string;
     local: boolean;
   }): Promise<void>;
+  /**
+   * Opens a WebSocket to a path of the node: the voice of a manager conversation (`docs/voice.md`). The web page opens
+   * it at its own address; the desktop has Rust open it and carry it through a channel (`voice_open`).
+   */
+  voiceSocket?(path: string): VoiceSocket;
+  /** What the voice says when the microphone does not start, where the browser's words would mislead (the desktop). */
+  micHelp?: MicHelp;
 }
 
-/** The web UI's platform: the browser itself, nothing more. */
-export const WEB_PLATFORM: Platform = {};
+/** The web UI's platform: the browser itself, and a WebSocket to the page's own node. */
+export const WEB_PLATFORM: Platform = {
+  // A browser's WebSocket is a `VoiceSocket`; its handlers take the wider events (a `MessageEvent` has `data`, a
+  // `CloseEvent` has `code`), which strict function types cannot see.
+  voiceSocket: (path) =>
+    new WebSocket(`${location.origin.replace(/^http/, "ws")}${path}`) as unknown as VoiceSocket,
+};

@@ -23,6 +23,9 @@ fn main() {
             "tray_set_waiting",
             "update_check",
             "update_install",
+            "voice_open",
+            "voice_send",
+            "voice_close",
         ]),
     ))
     .expect("failed to run the tauri build script");

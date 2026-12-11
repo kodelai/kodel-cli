@@ -109,6 +109,12 @@ export function Conversation<V extends ConversationView>(props: {
   /** More of the header, after the state. */
   /** What stands under the header: where a session works (RWSP). */
   under?: ComponentChildren;
+  /** What stands between the feed and the message field, moving the feed up: the voice's talk. */
+  aboveComposer?: ComponentChildren;
+  /** More buttons of the message field, before Send: the voice's microphone. */
+  composerTools?: ComponentChildren;
+  /** A word over a message of the person, when it came another way than the field (`from voice`). */
+  personNote?: (text: string) => string | undefined;
   extra?: (view: V | undefined) => ComponentChildren;
   /** The project of a session started on one: a task key several projects have links to its task there. */
   project?: string;
@@ -298,6 +304,9 @@ export function Conversation<V extends ConversationView>(props: {
             </div>
           ) : l.kind === "person" ? (
             <div key={l.key} class="ws-msg ws-msg-person">
+              {props.personNote?.(l.text) ? (
+                <span class="ws-msg-from">{props.personNote(l.text)}</span>
+              ) : null}
               {l.text}
             </div>
           ) : l.kind === "turn" && l.ok !== false ? null : (
@@ -313,6 +322,7 @@ export function Conversation<V extends ConversationView>(props: {
           <Working chat={chat} pre={pre} doing="Starting" />
         ) : null}
       </div>
+      {props.aboveComposer}
       {controls?.send || asleep || props.starting ? (
         <div class="ws-composer">
           <div class="ws-comp">
@@ -334,6 +344,7 @@ export function Conversation<V extends ConversationView>(props: {
                     : `Write to ${props.whom}`
               }
               label={`Message to ${props.whom}`}
+              tools={props.composerTools}
             />
           </div>
         </div>

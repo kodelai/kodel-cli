@@ -118,7 +118,9 @@ This repository adds these rules:
   to decide. The calls of the node's own settings, of its sign-in to GitHub (`/v1/node/settings`,
   `/v1/node/github`, `/v1/node/github/connect|disconnect|repos`) and of the update of its own kodel
   (`/v1/node/update`, `docs/daemon.md`, "Updating the node") are the person's in the same way: never make one, and so
-  are the calls of a project's repositories (`/v1/projects/{id}/repositories…`, `docs/workspaces.md`).
+  are the calls of a project's repositories (`/v1/projects/{id}/repositories…`, `docs/workspaces.md`) and of the
+  node's voice providers and their keys (`/v1/node/voice…`, `docs/voice.md`); never read or write their files
+  (`voice/` and `secrets/voice.json` in the state base) either.
 - A release is the person's: never publish one. `bun apps/desktop/scripts/release-local.ts` publishes only after the
   person types the version at a terminal; with `--dry-run` it publishes nothing and is yours to run when asked.
 - `kodel wait <run>` is yours: it only watches and prints one line when the person has decided, so start it

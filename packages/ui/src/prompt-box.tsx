@@ -33,6 +33,8 @@ export function PromptBox(props: {
   above?: ComponentChildren;
   /** The field itself, for a place that focuses it. */
   field?: RefObject<HTMLTextAreaElement>;
+  /** More buttons before Send: the voice's microphone. */
+  tools?: ComponentChildren;
 }) {
   const own = useRef<HTMLTextAreaElement>(null);
   const field = props.field ?? own;
@@ -64,6 +66,7 @@ export function PromptBox(props: {
             {props.hint}
           </span>
         )}
+        {props.tools}
         <button
           type="button"
           id={props.sendId}

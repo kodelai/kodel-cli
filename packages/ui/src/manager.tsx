@@ -8,6 +8,8 @@ import { useMemo } from "preact/hooks";
 import { useClient } from "./context";
 import { Conversation, type ConversationOps } from "./conversation";
 import type { NodeData } from "./node-data";
+import { MicButton, useVoicePast, VOICE_NEW, VoicePanel } from "./voice";
+import { fromVoice } from "./voice-model";
 
 /**
  * `id` absent: the manager is being started from the start of a session, whose first words (`seed`) show at once; the
@@ -16,6 +18,7 @@ import type { NodeData } from "./node-data";
 export function ManagerScreen(props: { id: string | undefined; data: NodeData; seed?: string }) {
   const api = useClient();
   const { id, data } = props;
+  const { asked, talks } = useVoicePast(id);
   const ops = useMemo<ConversationOps<ManagerView>>(
     () =>
       id === undefined
@@ -40,6 +43,14 @@ export function ManagerScreen(props: { id: string | undefined; data: NodeData; s
       whom="the manager"
       {...(props.seed === undefined ? {} : { seed: props.seed })}
       starting={id === undefined}
+      {...(id === undefined
+        ? // A talk opened at the start of a session goes on while its conversation starts.
+          { aboveComposer: <VoicePanel manager={VOICE_NEW} /> }
+        : {
+            composerTools: <MicButton manager={id} talks={talks} />,
+            aboveComposer: <VoicePanel manager={id} />,
+            personNote: (text: string) => (fromVoice(asked, text) ? "🎙 from voice" : undefined),
+          })}
     />
   );
 }

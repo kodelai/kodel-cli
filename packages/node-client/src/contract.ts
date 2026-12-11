@@ -1428,6 +1428,101 @@ export interface NodeView {
    * "Updating the node"); absent, the node does not update itself and a window offers nothing.
    */
   self_update?: { channel: "alpha" | "beta" | "stable" };
+  /**
+   * The voice of manager conversations (`docs/voice.md`), when a default provider is set up and on: a page then offers
+   * a microphone in a conversation and opens `GET /v1/managers/{manager}/voice` as a WebSocket. Absent, voice is not set
+   * up on this node.
+   */
+  voice?: { provider: string; model: string; recording?: true };
+}
+
+/** Where a voice provider of the node stands (`GET /v1/node/voice`). */
+export type VoiceProviderState =
+  /** Its key was checked and works. */
+  | "working"
+  /** Turned off by the person. */
+  | "off"
+  | "needs_key"
+  /** The provider refused the key, or it has no access to the model. */
+  | "key_refused"
+  /** The node could not reach the provider to check. */
+  | "unreachable";
+
+/** One voice provider the node has: its settings, never its key. */
+export interface VoiceProviderView {
+  id: string;
+  title: string;
+  enabled: boolean;
+  model: string;
+  voice: string;
+  /** The language the voice always speaks (ISO-639-1); absent, it follows the person. */
+  language?: string;
+  /** Dollars a talk may cost before it pauses; absent, no limit. */
+  limit?: number;
+  mic: "near" | "far";
+  patience: "eager" | "normal" | "patient";
+  record: boolean;
+  /** Whether a key is kept, and its last four characters. */
+  key: { set: boolean; hint?: string };
+  state: VoiceProviderState;
+  /** What the last check said when it did not work. */
+  problem?: string;
+}
+
+/** A provider kodel knows, whether or not the node has it. */
+export interface VoiceCatalogEntry {
+  id: string;
+  title: string;
+  /** False for one that is still to come. */
+  available: boolean;
+  models: { id: string; note?: string }[];
+  voices: string[];
+  /** The languages the voice may always speak (ISO 639-1); the window names them in the person's language. */
+  languages: string[];
+  default_model: string;
+  default_voice: string;
+  /** Where to get a key. */
+  key_url?: string;
+}
+
+export interface VoiceSettingsView {
+  /** The provider talks go through. */
+  default?: string;
+  providers: VoiceProviderView[];
+  catalog: VoiceCatalogEntry[];
+  /** Where the recordings for debugging are kept, on the node's machine. */
+  recordings: string;
+}
+
+/** A change of one provider's settings (`POST /v1/node/voice/{provider}`); `null` clears a field. */
+export interface VoiceProviderPatch {
+  enabled?: boolean;
+  model?: string;
+  voice?: string;
+  language?: string | null;
+  limit?: number | null;
+  mic?: "near" | "far";
+  patience?: "eager" | "normal" | "patient";
+  record?: boolean;
+  /** A new key: checked, then kept by the node and never sent back. */
+  key?: string;
+}
+
+/** One line of what was said with the voice of a manager conversation (`GET /v1/managers/{manager}/voice/talks`). */
+export interface VoiceTalkLine {
+  /** The talk the line belongs to. */
+  talk: string;
+  at: number;
+  kind: "start" | "person" | "voice" | "tool" | "end";
+  text?: string;
+  /** A tool's name. */
+  name?: string;
+  ok?: boolean;
+  ms?: number;
+  /** What the talk cost, on its end. */
+  dollars?: number;
+  provider?: string;
+  model?: string;
 }
 
 /** The node's kodel against its channel on npm (`GET /v1/node/update`). */

@@ -48,6 +48,9 @@
     "active": true,
     "targets": ["app", "deb", "appimage"],
     "category": "DeveloperTool",
+    "macOS": {
+      "entitlements": "entitlements/app.plist"
+    },
     "shortDescription": "Kodel desktop client",
     "license": "Apache-2.0",
     "icon": [

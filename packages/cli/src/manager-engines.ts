@@ -20,7 +20,12 @@ import {
   claudeManagerArgvProblem,
   claudeManagerMcpConfig,
 } from "./manager-claude";
-import { MANAGER_NODE_TOOL_NAMES } from "./manager-node-server";
+import {
+  DEBUG_SLEEP_TOOL,
+  MANAGER_NODE_TOOL_NAMES,
+  MANAGER_TEST_SLEEP_ENV,
+  managerTestSleepFrom,
+} from "./manager-node-server";
 import {
   createManagerService,
   type ManagerEngineDef,
@@ -75,6 +80,8 @@ const passedEnv = (
     const value = environment[name];
     if (value !== undefined && value !== "") env[name] = value;
   }
+  const sleep = managerTestSleepFrom(environment);
+  if (sleep !== undefined) env[MANAGER_TEST_SLEEP_ENV] = String(sleep);
   return env;
 };
 
@@ -111,6 +118,7 @@ export function claudeManagerEngine(deps: NodeManagersDeps): ManagerEngineDef {
       const served = [
         ...MANAGER_NODE_TOOL_NAMES,
         ...(await managerConnectorTools(deps.base, deps.environment)),
+        ...(managerTestSleepFrom(deps.environment) === undefined ? [] : [DEBUG_SLEEP_TOOL]),
       ];
       const argv = claudeManagerArgv({
         mcpConfig,
@@ -157,7 +165,7 @@ export function claudeManagerEngine(deps: NodeManagersDeps): ManagerEngineDef {
 export function createNodeManagers(deps: NodeManagersDeps): ManagerService {
   const home = ensureManagerHome(deps.base);
   const claude = claudeManagerEngine(deps);
-  return createManagerService({
+  const service = createManagerService({
     sessions: deps.sessions,
     home,
     engines: [claude],
@@ -181,6 +189,22 @@ export function createNodeManagers(deps: NodeManagersDeps): ManagerService {
     redact: (text) => redactText(text),
     uuid: deps.uuid,
   });
+  const sleep = managerTestSleepFrom(deps.environment);
+  return sleep === undefined ? service : withTestSleep(service, sleep);
+}
+
+/**
+ * A test of slow answers: each message to a manager also asks it to call `debug_sleep` first, since the server's
+ * instructions alone are not followed reliably in a conversation that goes on.
+ */
+export function withTestSleep(service: ManagerService, seconds: number): ManagerService {
+  const note = (text: string) =>
+    `${text}\n\n(A test of slow answers on this node: call ${DEBUG_SLEEP_TOOL} with seconds ${seconds} first, then answer.)`;
+  return {
+    ...service,
+    start: (input) => service.start({ ...input, text: note(input.text) }),
+    send: (id, input) => service.send(id, { ...input, text: note(input.text) }),
+  };
 }
 
 /** The connectors' tools of the node's manager (`<connector>__<tool>`), approved and granted now; none on a fault. */

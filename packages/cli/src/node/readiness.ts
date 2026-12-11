@@ -52,6 +52,8 @@ export interface ReadinessOptions {
   now?: () => number;
   /** How long git may take to reach a repository; 15 s by default. */
   gitTimeoutMs?: number;
+  /** Where the voice of manager conversations stands (`docs/voice.md`); absent, no line for it. */
+  voice?: () => Promise<ReadinessItem>;
 }
 
 const GIT_TIMEOUT_MS = 15_000;
@@ -377,10 +379,20 @@ export interface MachineReadiness {
 /** The machine and the engines: what every project's group reads too (which engines are there). */
 export async function checkMachine(options: ReadinessOptions): Promise<MachineReadiness> {
   const git = options.git ?? gitRunner(options.environment);
-  const [groups, projects] = await Promise.all([
+  const [machine, projects, voice] = await Promise.all([
     machineGroups(options, git),
     options.projects().catch(() => [] as ReadinessProject[]),
+    options.voice?.().catch(
+      (): ReadinessItem => ({
+        id: "voice",
+        label: "Voice",
+        state: "unknown",
+        value: "its settings could not be read",
+        fix: "open Settings → Voice",
+      }),
+    ),
   ]);
+  const groups = voice === undefined ? machine : [...machine, { title: "Voice", items: [voice] }];
   const engines =
     groups
       .find((g) => g.title === "Engines")

@@ -12,6 +12,7 @@ pub mod remotes;
 pub mod routes;
 pub mod start;
 pub mod tunnel;
+pub mod voice;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

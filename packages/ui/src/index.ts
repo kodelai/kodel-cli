@@ -5,7 +5,7 @@
 export { App, type AppProps } from "./app";
 export { ClientContext, PlatformContext, useClient, usePlatform } from "./context";
 export { Icon, type IconName } from "./icons";
-export { type Platform, WEB_PLATFORM } from "./platform";
+export { type Platform, type VoiceSocket, WEB_PLATFORM } from "./platform";
 export {
   drawnTheme,
   initTheme,
@@ -15,3 +15,4 @@ export {
   ThemeButton,
   useTheme,
 } from "./theme";
+export type { MicHelp } from "./voice-model";

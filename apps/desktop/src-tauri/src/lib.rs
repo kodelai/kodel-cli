@@ -60,6 +60,7 @@ pub fn configure_with<R: Runtime>(
         .manage(Notifications::default())
         .manage(Waiting::default())
         .manage(crate::node::tunnel::Tunnels::default())
+        .manage(crate::node::voice::Voices::default())
         .manage(AppUpdates::new(updates))
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
@@ -95,6 +96,8 @@ pub fn page_loaded<R: Runtime>(
 ) {
     if payload.event() == PageLoadEvent::Started {
         webview.state::<Node>().streams().close_all();
+        // A talk of the page before has no one to hear it.
+        webview.state::<crate::node::voice::Voices>().close_all();
     }
 }
 

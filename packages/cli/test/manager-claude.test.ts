@@ -11,8 +11,9 @@ import {
   managerAllowlist,
   managerDenylist,
 } from "../src/manager-claude";
-import { claudeManagerEngine, type NodeManagersDeps } from "../src/manager-engines";
+import { claudeManagerEngine, type NodeManagersDeps, withTestSleep } from "../src/manager-engines";
 import { MANAGER_NODE_TOOL_NAMES } from "../src/manager-node-server";
+import type { ManagerService } from "../src/manager-service";
 
 const UUID = "11111111-2222-4333-8444-555555555555";
 const mcp = claudeManagerMcpConfig({
@@ -180,6 +181,24 @@ describe("jegn the claude manager (stage 4)", () => {
     expect(JSON.stringify(spec.sdk?.wake)).not.toContain("sk-secret");
   });
 
+  test("voice_manager_test_sleep_reaches_the_server_and_its_allow_list_only_when_set", async () => {
+    const ready = { ...claudeProfile, managerReady: true } as AgentProfile;
+    const input = { prompt: "rules\n\nhi", personText: "hi", sessionId: UUID };
+    const plain = await claudeManagerEngine(engineDeps({ profile: () => ready })).spec(input);
+    expect(JSON.stringify(plain.argv)).not.toContain("debug_sleep");
+    const slow = await claudeManagerEngine(
+      engineDeps({
+        profile: () => ready,
+        environment: { PATH: "/usr/bin", KODEL_MANAGER_TEST_SLEEP_S: "60" },
+      }),
+    ).spec(input);
+    const config = String(slow.argv?.[slow.argv.indexOf("--mcp-config") + 1]);
+    expect(config).toContain('"KODEL_MANAGER_TEST_SLEEP_S":"60"');
+    expect(JSON.stringify(slow.argv)).toContain("mcp__kodel__debug_sleep");
+    // the engine itself still gets no KODEL_* variable
+    expect(Object.keys(slow.env ?? {}).some((name) => name.startsWith("KODEL_"))).toBe(false);
+  });
+
   test("jegn_claude_manager_model_comes_from_the_manager_block_to_argv_and_sdk", async () => {
     const ready = { ...claudeProfile, managerReady: true } as AgentProfile;
     const input = { prompt: "rules\n\nhi", personText: "hi", sessionId: UUID };
@@ -197,5 +216,28 @@ describe("jegn the claude manager (stage 4)", () => {
     ).spec(input);
     expect(set.argv?.[(set.argv?.indexOf("--model") ?? -2) + 1]).toBe("opus");
     expect(set.sdk?.model).toBe("opus");
+  });
+});
+
+describe("a test of slow answers", () => {
+  test("voice_manager_test_sleep_note_rides_on_every_message", async () => {
+    const seen: string[] = [];
+    const service = {
+      start: async (input: { text: string }) => {
+        seen.push(input.text);
+        return { id: "m1" };
+      },
+      send: async (_id: string, input: { text: string }) => {
+        seen.push(input.text);
+      },
+      list: async () => [],
+    } as unknown as ManagerService;
+    const slow = withTestSleep(service, 60);
+    await slow.start({ text: "What waits?" });
+    await slow.send("m1", { text: "And now?" });
+    expect(seen[0]).toStartWith("What waits?\n\n");
+    for (const text of seen) expect(text).toContain("call debug_sleep with seconds 60 first");
+    // what is not a message passes through
+    expect(await slow.list()).toEqual([]);
   });
 });

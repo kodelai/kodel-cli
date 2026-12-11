@@ -219,6 +219,14 @@ pub const ROUTES: &[Route] = &[
     json("POST", "/v1/managers/{manager}/interrupt"),
     json("POST", "/v1/managers/{manager}/model"),
     json("POST", "/v1/managers/{manager}/stop"),
+    // The voice of manager conversations (docs/voice.md): what was said with it, and the node's providers.
+    json("GET", "/v1/managers/{manager}/voice/talks"),
+    json("GET", "/v1/node/voice"),
+    json("POST", "/v1/node/voice"),
+    json("POST", "/v1/node/voice/{provider}"),
+    json("DELETE", "/v1/node/voice/{provider}"),
+    json("POST", "/v1/node/voice/{provider}/sample"),
+    json("POST", "/v1/node/voice/{provider}/models"),
 ];
 
 /// Why a request is not sent.
@@ -468,6 +476,11 @@ mod tests {
     /// removes a project and reads and changes its settings, and takes the others in with TASK-WAMV.
     const ADMIN_NOT_IN_THE_WINDOW_YET: &[&str] = &["GET /v1/engines"];
 
+    /// The WebSockets of the node (`UPGRADE_ROUTES` in scope.ts): the window's requests go through Rust as HTTP, which
+    /// carries no WebSocket yet, so the voice of a manager is the web page's only (`docs/voice.md`).
+    const UPGRADES_NOT_IN_THE_WINDOW: &[&str] =
+        &["GET /v1/managers/{manager}/voice", "GET /v1/voice"];
+
     #[test]
     fn psbc_a_remote_node_is_asked_what_this_machine_s_node_is() {
         // A paired device has the rights of the node's socket (TASK-PSBC): one allow-list for every node.
@@ -527,9 +540,18 @@ mod tests {
                 "scope.ts no longer has {admin}: drop it from ADMIN_NOT_IN_THE_WINDOW_YET"
             );
         }
+        for upgrade in UPGRADES_NOT_IN_THE_WINDOW {
+            assert!(
+                device.contains(*upgrade),
+                "scope.ts no longer has {upgrade}: drop it from UPGRADES_NOT_IN_THE_WINDOW"
+            );
+        }
         let device: BTreeSet<String> = device
             .into_iter()
-            .filter(|r| !ADMIN_NOT_IN_THE_WINDOW_YET.contains(&r.as_str()))
+            .filter(|r| {
+                !ADMIN_NOT_IN_THE_WINDOW_YET.contains(&r.as_str())
+                    && !UPGRADES_NOT_IN_THE_WINDOW.contains(&r.as_str())
+            })
             .collect();
         // A route the node does not serve yet is left out of the window's side; one it serves is compared as any
         // other.

@@ -89,6 +89,9 @@ import type {
   TaskLinkInput,
   TasksLoad,
   TreeData,
+  VoiceProviderPatch,
+  VoiceSettingsView,
+  VoiceTalkLine,
   WebDiff,
   WorkerEngine,
   WorkerView,
@@ -677,6 +680,46 @@ export function createNodeClient(options: NodeClientOptions) {
       call<{ ok: true }>("POST", `${pluginSessionApi(id, session)}/send`, { text }),
     pluginSessionInterrupt: (id: string, session: string) =>
       call<{ ok: true }>("POST", `${pluginSessionApi(id, session)}/interrupt`, {}),
+    /** The node's voice providers and the default one (`docs/voice.md`); never a key. */
+    voiceSettings: () =>
+      call<{ settings: VoiceSettingsView }>("GET", "/v1/node/voice").then((r) => r.settings),
+    /** The provider talks go through; `null` leaves none. */
+    setVoiceDefault: (id: string | null) =>
+      call<{ settings: VoiceSettingsView }>("POST", "/v1/node/voice", { default: id }).then(
+        (r) => r.settings,
+      ),
+    /** Adds a provider or changes its settings; a key given is checked before it is kept. */
+    saveVoiceProvider: (id: string, patch: VoiceProviderPatch) =>
+      call<{ settings: VoiceSettingsView }>(
+        "POST",
+        `/v1/node/voice/${encodeURIComponent(id)}`,
+        patch,
+      ).then((r) => r.settings),
+    removeVoiceProvider: (id: string) =>
+      call<{ settings: VoiceSettingsView }>(
+        "DELETE",
+        `/v1/node/voice/${encodeURIComponent(id)}`,
+      ).then((r) => r.settings),
+    /** A short sample of a voice: base64 audio and its type. */
+    voiceSample: (id: string, voice: string, key?: string) =>
+      call<{ audio: string; type: string }>(
+        "POST",
+        `/v1/node/voice/${encodeURIComponent(id)}/sample`,
+        key === undefined ? { voice } : { voice, key },
+      ).then((r) => ({ audio: r.audio, type: r.type })),
+    /** The speech models the provider lists for a key: the one given (before it is kept) or the one kept. */
+    voiceModels: (id: string, key?: string) =>
+      call<{ models: { id: string; note?: string }[] }>(
+        "POST",
+        `/v1/node/voice/${encodeURIComponent(id)}/models`,
+        key === undefined ? {} : { key },
+      ).then((r) => r.models),
+    /** What was said with the voice of a manager conversation, oldest first. */
+    voiceTalks: (manager: string) =>
+      call<{ lines: VoiceTalkLine[] }>(
+        "GET",
+        `/v1/managers/${encodeURIComponent(manager)}/voice/talks`,
+      ).then((r) => r.lines),
     /** The node's own secrets (for connectors of every project); never a value. */
     nodeSecrets: () =>
       call<{ secrets: NodeSecretView[] }>("GET", "/v1/node/secrets").then((r) => r.secrets),

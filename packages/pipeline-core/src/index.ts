@@ -69,6 +69,7 @@ export * from "./usage";
 export * from "./usage-record";
 export * from "./usage-report";
 export * from "./version";
+export * from "./voice";
 export * from "./workspace-adapter";
 export * from "./workspace-record";
 export * from "./workspace-template";

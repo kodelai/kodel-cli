@@ -436,6 +436,10 @@ function buildMac(
     ]);
     if (!entitlements.includes("allow-jit"))
       fail("the bundled node lacks the allow-jit entitlement");
+    // The voice of a manager needs the microphone under the hardened runtime (docs/voice.md).
+    const own = read("codesign", ["-d", "--entitlements", "-", appPath]);
+    if (!own.includes("com.apple.security.device.audio-input"))
+      fail("the app lacks the audio-input entitlement: its voice would get no microphone");
     run("spctl", ["--assess", "--type", "execute", "--verbose", appPath]);
     run("xcrun", ["stapler", "validate", appPath]);
   }
