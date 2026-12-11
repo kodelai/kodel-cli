@@ -25,7 +25,7 @@ import type { ExecutorRecord } from "./executor";
 import type { PipelineSpec } from "./pipeline";
 import { type RedactRule, redactText } from "./redact";
 import { defaultRegistry, type Registry } from "./registry";
-import { evaluateResult, rowsToCsv, validateReport } from "./result";
+import { evaluateResult, evaluateReview, rowsToCsv, validateReport } from "./result";
 import {
   type AgentDecision,
   claimedStepsOpen,
@@ -68,7 +68,24 @@ const FREE_TEXT_FIELDS = [
   "changesNote",
   // The words an agent gave a stop (`agent_stopped`).
   "instruction",
+  // The person's free answer to a question (`question_answered`).
+  "reply",
 ] as const;
+
+/** Redact every string inside a value: the nested texts of questions, answers and replies. */
+const redactNested = (value: unknown, rules: RedactRule[]): unknown =>
+  typeof value === "string"
+    ? redactText(value, rules)
+    : Array.isArray(value)
+      ? value.map((item) => redactNested(item, rules))
+      : typeof value === "object" && value !== null
+        ? Object.fromEntries(
+            Object.entries(value).map(([key, item]) => [key, redactNested(item, rules)]),
+          )
+        : value;
+
+/** Event fields that hold texts below their top level. */
+const NESTED_TEXT_FIELDS = ["questions", "answers", "replies"] as const;
 
 /** An event with every text it carries from outside redacted: what reaches the state and the journal. */
 export function redactRunEvent(event: RunEvent, rules: RedactRule[]): RunEvent {
@@ -76,6 +93,9 @@ export function redactRunEvent(event: RunEvent, rules: RedactRule[]): RunEvent {
   for (const field of FREE_TEXT_FIELDS) {
     const value = copy[field];
     if (typeof value === "string") copy[field] = redactText(value, rules);
+  }
+  for (const field of NESTED_TEXT_FIELDS) {
+    if (copy[field] !== undefined) copy[field] = redactNested(copy[field], rules);
   }
   // The command line a manager ran; only that event's: a check's `command` is the pipeline's own text.
   if (copy.type === "manager_command" && typeof copy.command === "string") {
@@ -165,7 +185,7 @@ export function judgeCheck(
   effect: CheckEffect,
   facts: CheckFacts,
   rules: RedactRule[],
-): CheckVerdict & KeptOutput {
+): CheckVerdict & KeptOutput & { findings?: string[]; broken?: boolean } {
   switch (facts.kind) {
     case "command": {
       const timeout = (effect.params.timeout as number | undefined) ?? DEFAULT_COMMAND_TIMEOUT_S;
@@ -191,6 +211,21 @@ export function judgeCheck(
     }
     case "verdict":
       return { ...facts.verdict, ...keptFields(facts.verdict, rules) };
+    case "review": {
+      const valid = validateReport(facts.report, effect.params);
+      if (!valid.ok) {
+        return { passed: false, broken: true, reason: `the reviewer's report: ${valid.message}` };
+      }
+      // An incomplete report is no judgement: the reviewer did not finish, and the author cannot fix that.
+      if (valid.report.completeness !== "complete") {
+        const verdict = evaluateResult(valid.report, effect.params);
+        return { passed: false, broken: true, reason: redactText(verdict.reason, rules) };
+      }
+      const verdict = evaluateReview(valid.report, effect.params);
+      return { ...verdict, reason: redactText(verdict.reason, rules) };
+    }
+    case "broken":
+      return { passed: false, broken: true, reason: redactText(facts.reason, rules) };
   }
 }
 
@@ -581,6 +616,8 @@ export class RunLoop {
           duration_ms: elapsed(),
           ...keptFields({ ...verdict, ...kept }, this.rules),
           ...(specHash === undefined ? {} : { specHash }),
+          ...(verdict.findings === undefined ? {} : { findings: verdict.findings }),
+          ...(verdict.broken === true ? { broken: true } : {}),
         };
       }
       case "run_host":

@@ -599,6 +599,8 @@ describe("t41 a consumer that has to know every event", () => {
     attachment_written: true,
     stop_after_step: true,
     task_linked: true,
+    question_asked: true,
+    question_answered: true,
   } satisfies Record<RunEvent["type"], true>;
 
   test("t41_the_event_that_names_a_session_is_in_the_table_of_the_consumer", () => {

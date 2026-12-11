@@ -27,7 +27,7 @@ export const V3_CAPABILITIES: FormatCapabilities = {
   stopAfterStep: true,
   managerCommands: true,
   attachments: true,
-  pipelineFeatures: ["join", "engine", "model", "attachment", "code"],
+  pipelineFeatures: ["join", "engine", "model", "attachment", "code", "agent_check"],
 };
 
 const isObject = (value: unknown): value is Record<string, unknown> =>

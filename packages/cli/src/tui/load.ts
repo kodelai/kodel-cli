@@ -72,6 +72,7 @@ const PAUSE_TEXT = {
   total: "a step used up all its attempts",
   restarts: "engine work kept getting interrupted",
   stop: "it was asked to stop after its step",
+  check_broken: "a check's reviewer could not judge",
 } as const;
 
 const STEP_STATE: Record<string, StepState> = {
