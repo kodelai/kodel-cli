@@ -32,7 +32,6 @@ export interface FakeProject {
   id?: string;
   redact?: (text: string) => string;
   inbox?: NodeInboxEntry[];
-  mcp?: NodeWebProject["mcp"];
 }
 
 export function projectOf(p: FakeProject): NodeWebProject {
@@ -41,7 +40,6 @@ export function projectOf(p: FakeProject): NodeWebProject {
     api: p.api,
     redact: p.redact ?? ((text) => redactText(text)),
     inbox: async () => p.inbox ?? [],
-    ...(p.mcp === undefined ? {} : { mcp: p.mcp }),
   };
 }
 

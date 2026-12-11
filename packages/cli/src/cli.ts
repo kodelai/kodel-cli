@@ -65,6 +65,7 @@ import {
 } from "@kodel-ai/local";
 import { MAX_PAYLOAD_BYTES, runHook } from "@kodel-ai/local/hooks";
 import {
+  connectorRight,
   connectorsOfStep,
   type Decision,
   deadBranchNote,
@@ -73,6 +74,7 @@ import {
   type JournalRecord,
   KodelError,
   type ManagerHost,
+  MCP_RIGHTS,
   type NewTask,
   NO_MANAGER_RIGHTS,
   needsApproval,
@@ -1529,12 +1531,11 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
    */
   async function projectWeb(
     scope: ProjectScope,
-    opts: { base: string; ask: boolean; mcp: boolean },
+    opts: { base: string; ask: boolean },
   ): Promise<{
     api: import("./web/handler").WebApi;
     work: import("./tui/decide").WorkHandle;
     redact: (text: string) => string;
-    mcp?: import("./web/command").ProjectMcp;
   }> {
     const { projectApi } = await import("./web/command");
     const { createDecisionTools } = await import("./tui/decide");
@@ -1745,47 +1746,10 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         }),
       };
     }
-    let mcp: import("./web/command").ProjectMcp | undefined;
-    if (opts.mcp) {
-      // The manager role, read-only for a read-only token: a client on another machine works
-      // no run. Each kind is built once, at its first session; every session gets its own server.
-      // The node builds this anew when the project's config changes (AC-22).
-      const resolved = await scope.project();
-      const kinds = new Map<boolean, ReturnType<typeof projectMcp>>();
-      const { createServer } = await import("./mcp-server");
-      mcp = async (token) => {
-        let parts = kinds.get(token.readOnly);
-        if (parts === undefined) {
-          parts = projectMcp(resolved, {
-            role: "manager",
-            readOnly: token.readOnly,
-            decisions: true,
-            waitHint: false,
-            noEngine: true,
-            // The HTTP client is on another machine: it is never shown a decision dialog.
-            noDialog: true,
-            toolSet: toolSetFor("manager", token.readOnly),
-            scope,
-          });
-          kinds.set(token.readOnly, parts);
-          // A server that could not be built is built again at the next session, and the
-          // person sees why where the server was started.
-          parts.catch((error: unknown) => {
-            kinds.delete(token.readOnly);
-            env.err(
-              `kodel: the MCP tools cannot be served: ${plain(error instanceof Error ? error.message : String(error))}\n`,
-            );
-          });
-        }
-        const p = await parts;
-        return createServer(p.host, pkg.version, p.tasks, p.runLink, p.options);
-      };
-    }
     return {
       api,
       work: tools.work,
       redact: (text) => h.historyRedact(text),
-      ...(mcp === undefined ? {} : { mcp }),
     };
   }
 
@@ -2710,7 +2674,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     )
     .option(
       "--mcp",
-      "serve the manager's MCP tools at /v1/projects/<id>/mcp to clients that carry a token (kodel web token add)",
+      "turn MCP access on (the node's manager at /v1/node/mcp, for clients with a token) until it is switched in the window",
     )
     .option("--demo", "serve sample runs on the page; reads and writes no registry and no record")
     .option(
@@ -2846,8 +2810,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
             openProjectRuntime({
               entry,
               scope: scopeOfEntry(entry),
-              web: (scope) =>
-                projectWeb(scope, { base, ask: opts.ask === true, mcp: opts.mcp === true }),
+              web: (scope) => projectWeb(scope, { base, ask: opts.ask === true }),
               platform,
               environment,
               base,
@@ -2998,6 +2961,46 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                   )?.path,
                 secretsChanged: () => refreshWithheldVariables(base, environment),
               }),
+              // MCP access (`/v1/node/mcp`): the node's manager for a client with a token, as far as the token allows.
+              managerMcp: (() => {
+                type Shared = Awaited<ReturnType<typeof managerNodeDeps>>;
+                let shared: Promise<Shared> | undefined;
+                const deps = (): Promise<Shared> =>
+                  (shared ??= managerNodeDeps({ base, environment }).catch((error: unknown) => {
+                    shared = undefined;
+                    throw error;
+                  }));
+                return {
+                  serverFor: async (token) => {
+                    const { createManagerNodeServer } = await import("./manager-node-server");
+                    return createManagerNodeServer({
+                      ...(await deps()),
+                      // The token is the right to call; there is no holder to be alive.
+                      refusal: () => undefined,
+                      token,
+                    });
+                  },
+                  catalog: async () => {
+                    const { MANAGER_NODE_TOOL_NAMES, rightOfTool } = await import(
+                      "./manager-node-server"
+                    );
+                    const connectorTools = (await deps()).connectors?.tools ?? [];
+                    return {
+                      tools: [
+                        ...MANAGER_NODE_TOOL_NAMES.flatMap((name) => {
+                          const right = rightOfTool(name);
+                          return right === undefined ? [] : [{ name, right }];
+                        }),
+                        ...connectorTools.map((tool) => ({
+                          name: tool.name,
+                          right: connectorRight(tool.connector),
+                        })),
+                      ],
+                      connectors: [...new Set(connectorTools.map((tool) => tool.connector))].sort(),
+                    };
+                  },
+                };
+              })(),
               autostart: async (input) => {
                 const paused = await setAutostartPause(base, input);
                 // Held at once, by a cycle already going too: the next look would read it up to 5 s later.
@@ -3711,22 +3714,51 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
   const token = web
     .command("token")
     .description(
-      "The tokens MCP clients send to the node's MCP endpoints (kodel daemon run --mcp)",
+      "The tokens MCP clients send to the node's MCP endpoint (/v1/node/mcp); the window's MCP access does the same",
     );
 
   token
     .command("add")
     .description("Make a token for one MCP client; it is shown once")
     .requiredOption("--name <name>", "what the client is, to know it again in the list")
-    .option("--read-only", "serve the client only the manager's tools that write nothing")
-    .action(async (opts: { name: string; readOnly?: boolean }) => {
-      requireHuman();
-      const { tokenAddCommand } = await import("./web/command");
-      await tokenAddCommand(env, resolveBase(env.environment ?? process.env), {
-        name: opts.name,
-        readOnly: opts.readOnly === true,
-      });
-    });
+    .option(
+      "--allow <groups>",
+      `what the client may do, comma-separated (${MCP_RIGHTS.join(", ")}, connector:<id>); everything by default, the tools a new kodel adds included`,
+    )
+    .option("--read-only", "let the client only see: the same as --allow see")
+    .option("--project <ids>", "the projects it sees, comma-separated; every one by default")
+    .action(
+      async (opts: { name: string; allow?: string; readOnly?: boolean; project?: string }) => {
+        requireHuman();
+        const { tokenAddCommand } = await import("./web/command");
+        const { cleanProjects, cleanRights } = await import("./web/tokens");
+        const list = (text: string) =>
+          text
+            .split(",")
+            .map((part) => part.trim())
+            .filter((part) => part !== "");
+        if (opts.allow !== undefined && opts.readOnly === true)
+          throw new UserError("--allow and --read-only say the same thing twice: give one");
+        const rights =
+          opts.readOnly === true
+            ? ["see"]
+            : opts.allow === undefined
+              ? "all"
+              : cleanRights(list(opts.allow));
+        if (rights === undefined)
+          throw new UserError(
+            `--allow takes groups of ${MCP_RIGHTS.join(", ")} or connector:<id>, comma-separated`,
+          );
+        const projects = opts.project === undefined ? "all" : cleanProjects(list(opts.project));
+        if (projects === undefined)
+          throw new UserError("--project takes project ids, comma-separated");
+        await tokenAddCommand(env, resolveBase(env.environment ?? process.env), {
+          name: opts.name,
+          rights,
+          projects,
+        });
+      },
+    );
 
   token
     .command("ls")

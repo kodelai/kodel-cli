@@ -29,7 +29,13 @@ const host = (started: string[]): ManagerHost => ({
   inbox: async () => ({ items: [] }),
   startTask: async (input) => {
     started.push(input.key);
-    return { status: "started", run_id: "r_000000000_0000", agent: "kw-x", pipeline: "dev" };
+    return {
+      status: "started",
+      run_id: "r_000000000_0000",
+      agent: "kw-x",
+      pipeline: "dev",
+      task_key: input.key,
+    };
   },
 });
 

@@ -1,20 +1,19 @@
 /**
- * The node's `--mcp`: the manager's tools over Streamable HTTP, one endpoint per project
- * (`/v1/projects/<id>/mcp`, and `/mcp` while one project is served), for an MCP client on another
- * machine (T-44, TASK-JEGN). A call carries a token a person made at a terminal (`Authorization: Bearer ...`); a
- * session belongs to the token that opened it and no other; a session left alone is closed. The server
- * a session gets serves the manager role, read-only when the token is: a client that is not on this
- * machine works no run.
+ * The node's MCP access: the node's manager over Streamable HTTP at `/v1/node/mcp`, for an MCP client anywhere (T-44,
+ * TASK-JEGN). A call carries a token a person made in the window or at a terminal (`Authorization: Bearer ...`); a
+ * session belongs to the token that opened it and no other; a session left alone is closed. The server a session gets
+ * is the node's manager as far as the token allows (its groups and projects): a client works no run.
  */
 import { randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { PROJECT_ID_PATTERN } from "@kodel-ai/pipeline-core/node";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { isInitializeRequest } from "@modelcontextprotocol/sdk/types.js";
 import { clientAddress } from "./address";
 import type { McpToken, TokenStore } from "./tokens";
 
-export const MCP_PATH = "/mcp";
+export const NODE_MCP_PATH = "/v1/node/mcp";
 /** A request to the endpoint is a JSON-RPC message or a batch: a few kilobytes, never megabytes. */
 export const MCP_MAX_BODY = 4 * 1024 * 1024;
 const MAX_SESSIONS = 32;
@@ -64,7 +63,7 @@ export function createMcpGate(options: McpGateOptions): McpGate {
             if (times.every((t) => now - t >= 60_000)) failures.delete(k);
           }
         }
-        refuse(res, 401, "A token from `kodel web token add` is needed.", {
+        refuse(res, 401, "A token from the node's MCP access (or kodel web token add) is needed.", {
           "www-authenticate": 'Bearer realm="kodel"',
         });
         return undefined;
@@ -160,16 +159,21 @@ function toolCalls(body: unknown): string[] {
     const params = r.params as Record<string, unknown>;
     if (typeof params.name !== "string") return [];
     const name = params.name.slice(0, 80);
-    if (name !== "manager_cancel_run") return [name];
-    const args = params.arguments;
-    const run =
-      typeof args === "object" && args !== null
-        ? (args as Record<string, unknown>).run_id
-        : undefined;
+    const args =
+      typeof params.arguments === "object" && params.arguments !== null
+        ? (params.arguments as Record<string, unknown>)
+        : {};
+    // The project is named (an id, nothing else of the arguments): the log says where a token acted.
+    const where =
+      typeof args.project === "string" && PROJECT_ID_PATTERN.test(args.project)
+        ? ` in ${args.project}`
+        : "";
+    if (name !== "manager_cancel_run") return [`${name}${where}`];
+    const run = args.run_id;
     return [
       typeof run === "string" && RUN_ID.test(run)
-        ? `${name} (run ${run})`
-        : `${name} (no valid run id)`,
+        ? `${name}${where} (run ${run})`
+        : `${name}${where} (no valid run id)`,
     ];
   });
 }
@@ -278,9 +282,7 @@ export function createMcpEndpoint(options: McpEndpointOptions): McpEndpoint {
       sessionIdGenerator: () => randomUUID(),
       onsessioninitialized: (id) => {
         sessions.set(id, { transport, server, token, lastAt: clock() });
-        options.audit(
-          `token ${token.id} "${token.name}" opened an MCP session${token.readOnly ? " (read-only)" : ""}`,
-        );
+        options.audit(`token ${token.id} "${token.name}" opened an MCP session`);
       },
       onsessionclosed: (id) => {
         void end(id);

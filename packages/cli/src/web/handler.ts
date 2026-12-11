@@ -43,6 +43,7 @@ import {
   checkCardNote,
   type DecidedVia,
   type ForcedWarning,
+  isRightName,
   KodelError,
   LOG_PAGE,
   MODEL_NAME,
@@ -59,6 +60,7 @@ import type { ManualRestartResult } from "../manual-restart";
 import type { ManualCheck, ManualStartResult } from "../manual-start";
 import type { ManualStopResult } from "../manual-stop";
 import type { SelfUpdate } from "../node/self-update";
+import { plain } from "../plain";
 import type { DecisionRequest } from "../tui/decide";
 import { highlight, languageOf, parseDiff, placeOf } from "../tui/diffview";
 import type {
@@ -89,6 +91,7 @@ import {
 import type { NodeConnectors } from "./connectors";
 import type { Device, DeviceStore } from "./devices";
 import { ForwardRefusal, type WebForwards } from "./forwards-api";
+import type { NodeMcpAccess } from "./mcp-access";
 import type { NodeWebSource, SettleStatus } from "./node-web";
 import { redactDeep, type WebPipelines } from "./pipelines";
 import type { AddPluginBody, NodePlugins, PolicyBody } from "./plugins";
@@ -98,6 +101,7 @@ import {
   ADMIN_ROUTES,
   CONNECTOR_ROUTES,
   isMcpRoute,
+  MCP_ACCESS_ROUTES,
   matchRoute,
   PLUGIN_DEV_ROUTES,
   PLUGIN_ROUTES,
@@ -303,6 +307,8 @@ export interface HandlerOptions {
   plugins?: NodePlugins;
   /** The node's MCP connectors (TASK-YX58); without it the connector routes answer 404. */
   connectors?: NodeConnectors;
+  /** The node's MCP access (`web/mcp-access.ts`): its switch and its tokens; without it those routes answer 404. */
+  mcpAccess?: NodeMcpAccess;
   /** The node's voice providers (`docs/voice.md`); without it the voice routes answer 404. */
   voice?: NodeVoice;
   /** What was said with the voice of each conversation. */
@@ -535,6 +541,31 @@ const cloneBody = z
   })
   .strict();
 const nodeSettingsBody = z.object({ projects_folder: z.string().max(4096).nullable() }).strict();
+const mcpSwitchBody = z.object({ enabled: z.boolean() }).strict();
+const mcpRights = z.union([
+  z.literal("all"),
+  z
+    .array(z.string().max(80).refine(isRightName, "not a group of MCP access"))
+    .max(64)
+    .transform((list) => [...new Set(list)]),
+]);
+const mcpProjects = z.union([
+  z.literal("all"),
+  z
+    .array(z.string().regex(PROJECT_ID_PATTERN))
+    .max(500)
+    .transform((list) => [...new Set(list)]),
+]);
+const mcpTokenBody = z
+  .object({ name: z.string().trim().min(1).max(80), rights: mcpRights, projects: mcpProjects })
+  .strict();
+const mcpTokenChange = z
+  .object({
+    name: z.string().trim().min(1).max(80).optional(),
+    rights: mcpRights.optional(),
+    projects: mcpProjects.optional(),
+  })
+  .strict();
 const selfUpdateBody = z.object({ version: z.string().max(64) }).strict();
 const emptyBody = z.object({}).strict();
 const addBody = z.object({ path: z.string(), id: z.string().optional() }).strict();
@@ -3126,6 +3157,76 @@ export function createHandler(options: HandlerOptions): Handler {
     }
   };
 
+  const mcpAccessRoute = async (
+    key: RouteKey,
+    request: WebRequest,
+    device: Device,
+    params: Record<string, string>,
+  ): Promise<WebResponse> => {
+    const access = options.mcpAccess;
+    if (!access) return fail(404, "not_found", "This node serves no MCP access.");
+    const who = callerOf(device, request);
+    const id = params.token ?? "";
+    if (params.token !== undefined && !/^[0-9a-f]{12}$/.test(id))
+      return fail(404, "token_not_found", "No such token.");
+    const bad = () =>
+      fail(
+        400,
+        "bad_request",
+        "The request does not say what to do, or not as this node reads it.",
+      );
+    const answer = <T extends object>(r: AdminResult<T>, line?: string) => {
+      if (!r.ok) {
+        options.audit(`${who} was refused: ${r.code} (MCP access)`);
+        return fail(r.status, r.code, redactText(r.message));
+      }
+      if (line) options.audit(`${who} ${line}`);
+      const { ok: _ok, ...view } = r;
+      return json(200, { ok: true, ...view });
+    };
+    switch (key) {
+      case "GET /v1/node/mcp-access":
+        return answer(await access.view());
+      case "POST /v1/node/mcp-access": {
+        const body = parseStrict(mcpSwitchBody, request.body);
+        if (!body) return bad();
+        return answer(
+          await access.setEnabled(body.enabled),
+          `turned MCP access ${body.enabled ? "on" : "off"}`,
+        );
+      }
+      case "POST /v1/node/mcp-tokens": {
+        const body = parseStrict(mcpTokenBody, request.body);
+        if (!body) return bad();
+        const made = await access.add({
+          name: body.name,
+          rights: body.rights,
+          projects: body.projects,
+        });
+        return answer(
+          made,
+          made.ok ? `made MCP token ${made.info.id} "${plain(made.info.name)}"` : undefined,
+        );
+      }
+      case "POST /v1/node/mcp-tokens/{token}": {
+        const body = parseStrict(mcpTokenChange, request.body);
+        if (!body) return bad();
+        return answer(
+          await access.update(id, {
+            ...(body.name === undefined ? {} : { name: body.name }),
+            ...(body.rights === undefined ? {} : { rights: body.rights }),
+            ...(body.projects === undefined ? {} : { projects: body.projects }),
+          }),
+          `changed MCP token ${id}`,
+        );
+      }
+      case "DELETE /v1/node/mcp-tokens/{token}":
+        return answer(await access.revoke(id), `revoked MCP token ${id}`);
+      default:
+        return fail(404, "not_found", "No such thing.");
+    }
+  };
+
   const connectorRoute = async (
     key: RouteKey,
     request: WebRequest,
@@ -3325,6 +3426,7 @@ export function createHandler(options: HandlerOptions): Handler {
       if (ADMIN_ROUTES.has(key)) return await command(key, request, device, params);
       if (PLUGIN_ROUTES.has(key)) return await pluginRoute(key, request, device, params);
       if (CONNECTOR_ROUTES.has(key)) return await connectorRoute(key, request, device, params);
+      if (MCP_ACCESS_ROUTES.has(key)) return await mcpAccessRoute(key, request, device, params);
       if (PLUGIN_DEV_ROUTES.has(key)) return await pluginDevRoute(key, request, device, params);
       if (!project) return fail(404, "unknown_project", "No project is served under this id.");
       own = project.redact;

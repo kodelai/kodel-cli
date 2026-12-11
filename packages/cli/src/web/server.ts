@@ -15,6 +15,7 @@ import {
 } from "node:http";
 import type { Socket } from "node:net";
 import { redactText } from "@kodel-ai/pipeline-core";
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { ManagerService } from "../manager-service";
 import { clientAddress } from "./address";
 import { type AgentStream, parseCursor } from "./agent";
@@ -28,18 +29,22 @@ import {
   type ServedProject,
   type WebRequest,
 } from "./handler";
-import { createMcpEndpoint, createMcpGate, type McpEndpoint } from "./mcp-http";
-import type { NodeWebProject, NodeWebSource } from "./node-web";
+import { createMcpEndpoint, type McpEndpoint } from "./mcp-http";
+import type { NodeWebSource } from "./node-web";
 import { isMcpRoute, matchRoute, STREAM_ROUTES, TUNNEL_ROUTES, UPGRADE_ROUTES } from "./scope";
-import type { TokenStore } from "./tokens";
+import type { McpToken, TokenStore } from "./tokens";
 import { acceptWebSocket, refuseUpgrade, type WsConnection, websocketKey } from "./websocket";
 
 export interface WebServerMcp {
   tokens: TokenStore;
+  /** The node's manager server for one session of a token. */
+  serverFor(token: McpToken): Promise<McpServer>;
+  /** Whether MCP access is on now (the window's switch, or `--mcp`); off, the endpoint is not found. */
+  enabled(): Promise<boolean>;
   /** Whether a browser page at `origin` may call; a client that sends no Origin is not a page. */
   originAllowed(origin: string, host: string | undefined): boolean;
-  audit(line: string, project: string): void;
-  /** Sessions per project (32). */
+  audit(line: string): void;
+  /** Sessions at once (32). */
   maxSessions?: number;
   sweepMs?: number;
 }
@@ -51,7 +56,7 @@ export interface WebServerOptions {
   pollMs?: number;
   /** A comment line to keep proxies from closing a quiet stream. */
   keepAliveMs?: number;
-  /** `--mcp`: an endpoint per project; without it those paths are not found. */
+  /** The node's MCP endpoint (`/v1/node/mcp`); without it that path is not found. */
   mcp?: WebServerMcp;
   /** The proxy of the ports of workspaces (`ws-<id>.localhost`); without it such a host is not found. */
   forwards?: ForwardProxy;
@@ -151,12 +156,20 @@ export function startWebServer(options: WebServerOptions): WebServer {
   /** The calls being answered: a stop waits for them. */
   const inflight = new Set<ServerResponse>();
   let closing = false;
-  /** One MCP endpoint per project, made at its first call, with the server maker it was made from. */
-  const endpoints = new Map<
-    string,
-    { mcp: NonNullable<NodeWebProject["mcp"]>; endpoint: McpEndpoint }
-  >();
-  const mcpGate = options.mcp ? createMcpGate(options.mcp) : undefined;
+  /** The one MCP endpoint of the node: the manager of every project, as far as a token allows. */
+  const endpoint: McpEndpoint | undefined =
+    options.mcp === undefined
+      ? undefined
+      : createMcpEndpoint({
+          tokens: options.mcp.tokens,
+          serverFor: options.mcp.serverFor,
+          originAllowed: options.mcp.originAllowed,
+          audit: options.mcp.audit,
+          ...(options.mcp.maxSessions === undefined
+            ? {}
+            : { maxSessions: options.mcp.maxSessions }),
+          ...(options.mcp.sweepMs === undefined ? {} : { sweepMs: options.mcp.sweepMs }),
+        });
 
   const send = (res: ServerResponse, event: string, text: string) =>
     res.write(`event: ${event}\ndata: ${text}\n\n`);
@@ -521,59 +534,13 @@ export function startWebServer(options: WebServerOptions): WebServer {
     });
   };
 
-  const endpointOf = (id: string, mcp: NonNullable<NodeWebProject["mcp"]>): McpEndpoint => {
-    const kept = endpoints.get(id);
-    if (kept && kept.mcp === mcp) return kept.endpoint;
-    // The project was rebuilt without a word to this server: the old endpoint drains on its own.
-    if (kept) void kept.endpoint.retire(10_000);
-    const settings = options.mcp;
-    if (!settings) throw new Error("MCP is off");
-    const endpoint = createMcpEndpoint({
-      tokens: settings.tokens,
-      serverFor: mcp,
-      originAllowed: settings.originAllowed,
-      audit: (line) => settings.audit(line, id),
-      ...(settings.maxSessions === undefined ? {} : { maxSessions: settings.maxSessions }),
-      ...(settings.sweepMs === undefined ? {} : { sweepMs: settings.sweepMs }),
-    });
-    endpoints.set(id, { mcp, endpoint });
-    return endpoint;
-  };
-
-  /** The token first, then the project: an address without a token learns nothing of the projects. */
-  const mcpCall = async (
-    req: IncomingMessage,
-    res: ServerResponse,
-    params: Record<string, string>,
-  ) => {
-    if (!mcpGate) {
+  /** A call of the node's MCP endpoint: not found while MCP access is off; the endpoint checks the token. */
+  const mcpCall = async (req: IncomingMessage, res: ServerResponse) => {
+    if (endpoint === undefined || !(await options.mcp?.enabled().catch(() => false))) {
       refuse(res, 404, "not_found", "No such thing.");
       return;
     }
-    const token = await mcpGate.check(req, res);
-    if (!token) return;
-    let id = params.id;
-    if (id === undefined) {
-      const all = source.projects();
-      if (all.length !== 1) {
-        refuse(
-          res,
-          404,
-          "not_one_project",
-          all.length === 0
-            ? "No project is registered with this node: kodel project add, in a project."
-            : "More than one project is served here: connect to /v1/projects/<id>/mcp.",
-        );
-        return;
-      }
-      id = all[0]?.id ?? "";
-    }
-    const project = source.project(id);
-    if (!project?.mcp) {
-      refuse(res, 404, "unknown_project", "No project is served under this id.");
-      return;
-    }
-    await endpointOf(id, project.mcp).handle(req, res, token);
+    await endpoint.handle(req, res);
   };
 
   const listener = (local: boolean) => (req: IncomingMessage, res: ServerResponse) => {
@@ -604,7 +571,7 @@ export function startWebServer(options: WebServerOptions): WebServer {
           refuse(res, 401, "not_paired", "A token is not taken on the local socket.");
           return;
         }
-        await mcpCall(req, res, match.params);
+        await mcpCall(req, res);
         return;
       }
       if (match.found && match.key === "GET /v1/events") {
@@ -902,9 +869,8 @@ export function startWebServer(options: WebServerOptions): WebServer {
     last.delete(id);
     lastWorkers.delete(id);
     for (const [res, open] of [...agentStreams]) if (open.project === id) endAgent(res);
-    const kept = endpoints.get(id);
-    endpoints.delete(id);
-    await kept?.endpoint.retire(drainMs);
+    // The node's MCP sessions stay: a project gone from the registry is refused at their next call.
+    void drainMs;
   };
 
   return {
@@ -933,9 +899,7 @@ export function startWebServer(options: WebServerOptions): WebServer {
       const drained = (async () => {
         while (inflight.size > 0 && Date.now() < until) await sleep(10);
       })();
-      const sessions = [...endpoints.values()].map((e) => e.endpoint.retire(drainMs));
-      endpoints.clear();
-      await Promise.all([drained, ...sessions]);
+      await Promise.all([drained, ...(endpoint === undefined ? [] : [endpoint.retire(drainMs)])]);
       for (const res of [...inflight]) {
         if (res.headersSent) {
           res.end();

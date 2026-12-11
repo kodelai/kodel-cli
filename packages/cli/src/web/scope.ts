@@ -6,8 +6,8 @@
  * - `device`: a paired device, by its cookie or its credential as `Authorization: Bearer`: a person.
  * - `token`: an MCP client, by `Authorization: Bearer kodel_...`; a token opens nothing else.
  *
- * Nothing here changes the devices or the tokens: those are a person's commands at a terminal. A paired device
- * may issue a pairing code for another device (`POST /v1/pair/code`). The routes of `ADMIN_ROUTES` are the
+ * A paired device may issue a pairing code for another device (`POST /v1/pair/code`) and make, change and revoke the
+ * tokens of MCP clients (`/v1/node/mcp-tokens`), as a person does at a terminal; a token changes nothing of either. The routes of `ADMIN_ROUTES` are the
  * person's own commands as calls (`kodel project add|rm|pause|resume`, `kodel agent doctor`, a `git clone` of a project,
  * the project settings the window may change, the node's own settings and its sign-in to GitHub): a paired device has the rights of the node's socket
  * (TASK-PSBC), so they are open to it from anywhere, and every call is audited (`docs/web.md`).
@@ -219,12 +219,17 @@ export const SCOPE = [
   // A person's approval of a task an agent made or changed, as `kodel task approve` does.
   { method: "POST", path: `${P}/tasks/{key}/approve`, auth: "device" },
   { method: "POST", path: `${P}/tasks/{key}/start`, auth: "device" },
-  { method: "POST", path: `${P}/mcp`, auth: "token" },
-  { method: "GET", path: `${P}/mcp`, auth: "token" },
-  { method: "DELETE", path: `${P}/mcp`, auth: "token" },
-  { method: "POST", path: "/mcp", auth: "token" },
-  { method: "GET", path: "/mcp", auth: "token" },
-  { method: "DELETE", path: "/mcp", auth: "token" },
+  // The node's MCP access (`web/mcp-access.ts`): the person's, from the window, like `kodel web token`; a token never
+  // reaches it. `mcp-access` and `mcp-tokens` are literals of their own, not under `/v1/node/mcp`.
+  { method: "GET", path: "/v1/node/mcp-access", auth: "device" },
+  { method: "POST", path: "/v1/node/mcp-access", auth: "device" },
+  { method: "POST", path: "/v1/node/mcp-tokens", auth: "device" },
+  { method: "POST", path: "/v1/node/mcp-tokens/{token}", auth: "device" },
+  { method: "DELETE", path: "/v1/node/mcp-tokens/{token}", auth: "device" },
+  // The node's manager over MCP: a token and nothing else, served while MCP access is on.
+  { method: "POST", path: "/v1/node/mcp", auth: "token" },
+  { method: "GET", path: "/v1/node/mcp", auth: "token" },
+  { method: "DELETE", path: "/v1/node/mcp", auth: "token" },
 ] as const satisfies readonly ScopeRoute[];
 
 export type Route = (typeof SCOPE)[number];
@@ -329,8 +334,15 @@ export const PLUGIN_DEV_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
   "POST /v1/node/plugins/dev/{plugin}/sessions/{session}/interrupt",
   "POST /v1/node/plugins/dev/{plugin}/sessions/{session}/stop",
 ]);
-export const isMcpRoute = (key: RouteKey): boolean =>
-  key.endsWith(" /mcp") || key.endsWith("/{id}/mcp");
+export const isMcpRoute = (key: RouteKey): boolean => key.endsWith(" /v1/node/mcp");
+/** The routes of the node's MCP access: answered by `web/mcp-access.ts`. */
+export const MCP_ACCESS_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
+  "GET /v1/node/mcp-access",
+  "POST /v1/node/mcp-access",
+  "POST /v1/node/mcp-tokens",
+  "POST /v1/node/mcp-tokens/{token}",
+  "DELETE /v1/node/mcp-tokens/{token}",
+]);
 
 export type RouteMatch =
   | { found: true; route: Route; key: RouteKey; params: Record<string, string> }
