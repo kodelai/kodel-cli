@@ -117,7 +117,7 @@ async function main(): Promise<number> {
   }
   const port = options.port ?? (await pickPort(name));
   const registered = !options.fresh && existsSync(join(state, "projects.yaml"));
-  const env = { ...process.env, KODEL_STATE_DIR: state };
+  const env: Record<string, string | undefined> = { ...process.env, KODEL_STATE_DIR: state };
   delete env.KODEL_ENGINE;
 
   const plan = [

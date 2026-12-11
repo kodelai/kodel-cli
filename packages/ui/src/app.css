@@ -9924,3 +9924,119 @@ body:has(.ws.phone) {
   background: var(--ws-fail);
   color: #fff;
 }
+.ws-mcp-table {
+  width: 100%;
+  border-collapse: collapse;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 8px;
+  border-spacing: 0;
+  overflow: hidden;
+  background: var(--ws-bg);
+  font-size: 13px;
+}
+.ws-mcp-table th {
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--ws-line-2);
+  color: var(--ws-faint);
+  font-size: 12px;
+  font-weight: 500;
+  text-align: left;
+}
+.ws-mcp-table td {
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--ws-line);
+  vertical-align: middle;
+}
+.ws-mcp-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+.ws-mcp-table tbody tr:hover td {
+  background: var(--ws-hover);
+}
+.ws-mcp-tname {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ws-mcp-tprojects {
+  max-width: 200px;
+  overflow: hidden;
+  color: var(--ws-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ws-mcp-chip {
+  white-space: nowrap;
+}
+.ws-mcp-tmade {
+  white-space: nowrap;
+}
+.ws-mcp-tacts {
+  width: 1%;
+  text-align: right;
+  white-space: nowrap;
+}
+.ws-mcp-link {
+  width: auto;
+  margin-left: 4px;
+  padding: 2px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ws-muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.ws-mcp-link:hover:not(:disabled) {
+  background: var(--ws-sunk);
+  color: var(--ws-ink);
+}
+.ws-mcp-link.danger:hover:not(:disabled) {
+  color: var(--ws-fail);
+}
+.ws-mcp-link:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+@media (max-width: 640px) {
+  .ws-mcp-table,
+  .ws-mcp-table tbody {
+    display: block;
+  }
+  .ws-mcp-table thead {
+    display: none;
+  }
+  .ws-mcp-table tr {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 4px 8px;
+    padding: 9px 12px;
+    border-bottom: 1px solid var(--ws-line);
+  }
+  .ws-mcp-table tbody tr:last-child {
+    border-bottom: 0;
+  }
+  .ws-mcp-table td {
+    padding: 0;
+    border: 0;
+  }
+  .ws-mcp-table .ws-mcp-tprojects,
+  .ws-mcp-table .ws-mcp-tmade {
+    max-width: none;
+  }
+  .ws-mcp-table td:nth-child(3) {
+    grid-column: 1 / -1;
+  }
+  .ws-mcp-tacts {
+    grid-row: 1;
+    grid-column: 2;
+  }
+  .ws-mcp-tmade {
+    display: none;
+  }
+  .ws-mcp-table .ws-mcp-chips {
+    flex-wrap: wrap;
+  }
+}

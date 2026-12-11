@@ -25,6 +25,8 @@ import {
 import { SectionHead } from "./settings-frame";
 import { Modal, Switch } from "./ui";
 
+/** Groups a row shows before `+N`: the rest is in its tooltip and in Edit. */
+const CHIPS_SHOWN = 3;
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const day = (ms: number) =>
   new Date(ms).toLocaleDateString([], { day: "numeric", month: "short", year: "numeric" });
@@ -200,49 +202,67 @@ export function McpAccessSection() {
               No tokens yet. A token lets one MCP client connect; you choose what it may do.
             </p>
           ) : (
-            <div class="ws-cn-list" id="ws-mcp-list">
-              {view.tokens.map((t) => (
-                <article class="ws-cn-card" key={t.id} data-token={t.id}>
-                  <div class="ws-cn-row">
-                    <div class="ws-cn-name">
-                      <b>{t.name}</b>
-                    </div>
-                    <span class="ws-faint">made {day(t.createdAt)}</span>
-                  </div>
-                  <div class="ws-cn-quiet-line">{projectsLine(t)}</div>
-                  <div class="ws-mcp-chips">
-                    {rightsLabels(t, view.rights).map((label) => (
-                      <span
-                        key={label}
-                        class={`ws-mcp-chip ${label === "Everything" ? "strong" : ""}`}
-                      >
-                        {label}
-                      </span>
-                    ))}
-                  </div>
-                  <div class="ws-cn-row">
-                    <button
-                      type="button"
-                      class="ws-btn"
-                      disabled={busy}
-                      onClick={() => setEditing(t)}
-                    >
-                      Edit
-                    </button>
-                    <span class="ws-cn-end ws-cn-acts" style="flex:1">
-                      <button
-                        type="button"
-                        class="ws-btn ws-cn-danger"
-                        disabled={busy}
-                        onClick={() => setRevoking(t)}
-                      >
-                        Revoke
-                      </button>
-                    </span>
-                  </div>
-                </article>
-              ))}
-            </div>
+            <table class="ws-mcp-table" id="ws-mcp-list">
+              <thead>
+                <tr>
+                  <th>Name</th>
+                  <th>Projects</th>
+                  <th>May do</th>
+                  <th>Made</th>
+                  <th aria-label="Actions" />
+                </tr>
+              </thead>
+              <tbody>
+                {view.tokens.map((t) => {
+                  const labels = rightsLabels(t, view.rights);
+                  const shown = labels.slice(0, CHIPS_SHOWN);
+                  const more = labels.length - shown.length;
+                  const where = projectsLine(t);
+                  return (
+                    <tr key={t.id} data-token={t.id}>
+                      <td class="ws-mcp-tname">
+                        <b>{t.name}</b>
+                      </td>
+                      <td class="ws-mcp-tprojects" title={where}>
+                        {where}
+                      </td>
+                      <td>
+                        <span class="ws-mcp-chips" title={labels.join(", ")}>
+                          {shown.map((label) => (
+                            <span
+                              key={label}
+                              class={`ws-mcp-chip ${label === "Everything" ? "strong" : ""}`}
+                            >
+                              {label}
+                            </span>
+                          ))}
+                          {more > 0 ? <span class="ws-mcp-chip">+{more}</span> : null}
+                        </span>
+                      </td>
+                      <td class="ws-faint ws-mcp-tmade">{day(t.createdAt)}</td>
+                      <td class="ws-mcp-tacts">
+                        <button
+                          type="button"
+                          class="ws-mcp-link"
+                          disabled={busy}
+                          onClick={() => setEditing(t)}
+                        >
+                          Edit
+                        </button>
+                        <button
+                          type="button"
+                          class="ws-mcp-link danger"
+                          disabled={busy}
+                          onClick={() => setRevoking(t)}
+                        >
+                          Revoke
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
           )}
         </>
       )}
