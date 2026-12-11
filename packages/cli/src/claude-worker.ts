@@ -44,6 +44,7 @@ const WAIT_COMMAND_PATTERN = "wait r_*";
 /** The human-only commands, as `Bash` patterns refuse them: a verb after any spelling of the binary. */
 export const WORKER_DENIED_COMMANDS: readonly string[] = [
   "gate*",
+  "answer*",
   "ack*",
   "seal*",
   "resume*",
@@ -614,6 +615,7 @@ const KIND_WORDS: Record<WorkerDecision["kind"], string> = {
   gate: "gate",
   pause: "pause",
   pipeline_change: "pipeline change",
+  question: "question",
 };
 
 /** The reason of a decision as the question and the prompt show it: redacted, plain, cut. */

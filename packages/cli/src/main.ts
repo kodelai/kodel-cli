@@ -91,6 +91,15 @@ async function select(question: string, choices: Choice[]): Promise<string[]> {
   }
 }
 
+async function readLine(question: string): Promise<string> {
+  const lines = createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    return await lines.question(question);
+  } finally {
+    lines.close();
+  }
+}
+
 async function runKodel() {
   const { runCli } = await import("./cli");
   const { insideSessionOf, resolveBase } = await import("@kodel-ai/local");
@@ -109,6 +118,7 @@ async function runKodel() {
     outIsTerminal: process.stdout.isTTY === true,
     confirm,
     select,
+    readLine,
     environment: process.env,
     // Asked only by a person's command, so a read of the process table costs the other commands nothing.
     insideSession: () => {

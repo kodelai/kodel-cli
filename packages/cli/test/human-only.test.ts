@@ -27,6 +27,7 @@ const SESSION = "a_000000001_0000";
 /** Arguments that take each command of the registry to its guard, and no further than a harmless refusal. */
 const ARGS: Record<string, string[]> = {
   gate: ["gate", "approve", RUN],
+  answer: ["answer", RUN],
   resume: ["resume", RUN],
   migrate: ["migrate", RUN],
   ack: ["ack", RUN],

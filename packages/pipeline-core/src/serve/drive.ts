@@ -45,8 +45,10 @@ export type DriveIdle =
   | "given";
 
 /** The key of one attempt of one step, for the memory of the turns given. */
-export const turnKey = (runId: string, node: string, attempt: number): string =>
-  `${runId}:${node}#${attempt}`;
+export const turnKey = (runId: string, node: string, attempt: number, answered?: string): string =>
+  answered === undefined
+    ? `${runId}:${node}#${attempt}`
+    : `${runId}:${node}#${attempt}?${answered}`;
 
 /** The words of one step's turn. The agent reads the step itself (`pipeline_next_step`), so what it is shown is served and kept as always. */
 export function stepTurnText(runId: string, node: string, attempt: number, again: boolean): string {
@@ -82,10 +84,11 @@ export function planHostTurn(input: DriveInput): DriveAction {
   if ("stopped" in step) return { kind: "none", why: "stopped" };
   if ("waiting" in step) return { kind: "none", why: "waiting" };
   if ("running" in step) return { kind: "none", why: "running" };
-  const { slug, attempt, taken_by } = step.node;
+  const { slug, attempt, taken_by, answered_question } = step.node;
   // A step a worker of a fork holds is that worker's: the host gives it to nobody.
   if (taken_by !== undefined) return { kind: "none", why: "taken" };
-  const key = turnKey(runId, slug, attempt);
+  // A step handed back after the person answered its question is a new turn of the same attempt (TASK-F8Y4).
+  const key = turnKey(runId, slug, attempt, answered_question);
   const count = input.given(key);
   if (count >= HOST_TURNS_PER_ATTEMPT) return { kind: "none", why: "given" };
   return {
@@ -93,7 +96,12 @@ export function planHostTurn(input: DriveInput): DriveAction {
     key,
     node: slug,
     attempt,
-    text: stepTurnText(runId, slug, attempt, count > 0),
+    text:
+      answered_question !== undefined && count === 0
+        ? `Kodel run ${runId}: the person answered the question of step "${slug}" (attempt ${attempt}). ` +
+          `Call pipeline_next_step with run_id ${runId} and node_slug ${slug}: the answer is in \`question\`. ` +
+          "Go on with the step and hand it in with pipeline_complete_step. Never call pipeline_start."
+        : stepTurnText(runId, slug, attempt, count > 0),
   };
 }
 
