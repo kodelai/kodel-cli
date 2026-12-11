@@ -233,14 +233,25 @@ describe("review: the sweep of idle workspaces", () => {
     expect(logs.some((l) => l.includes("the idle workspaces were not swept"))).toBe(true);
   });
 
-  // Bug (review 2026-12-11): a session record that cannot be read (its status is not real) counts as over, so its workspace is swept; enable with the fix
-  test.skip("review_sweep_keeps_a_workspace_whose_session_record_cannot_be_read", async () => {
+  test("review_sweep_keeps_a_workspace_whose_session_record_cannot_be_read", async () => {
     const ws = idleWorkspace();
     const { runtime } = await open({
       sessions: async () => [session("w00000001", ws.path, "lost", "CANNOT_READ")],
     });
     expect(await runtime.sweepWorkspaces?.()).toEqual([]);
     expect(existsSync(ws.path)).toBe(true);
+  });
+
+  test("review_sweep_keeps_every_workspace_when_a_session_record_says_neither_its_name_nor_its_folder", async () => {
+    const ws = idleWorkspace();
+    const { runtime, logs } = await open({
+      sessions: async () => [
+        { id: "a_000000009_x", status: { state: "lost" }, problem: "CANNOT_READ" },
+      ],
+    });
+    expect(await runtime.sweepWorkspaces?.()).toEqual([]);
+    expect(existsSync(ws.path)).toBe(true);
+    expect(logs.some((l) => l.includes("cannot be read"))).toBe(true);
   });
 });
 

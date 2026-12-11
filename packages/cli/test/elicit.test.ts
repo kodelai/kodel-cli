@@ -187,6 +187,54 @@ describe("t_elicit: a person decides at a gate in the client's own dialog", () =
     await s.close();
   });
 
+  test("review_an_approval_in_the_dialog_keeps_the_commit_the_run_was_at", async () => {
+    const s = await connect(() => approve);
+    const runId = await start(s);
+    const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" }).trim();
+    const done = await toGate(s, runId);
+
+    expect(done.body.dialog).toMatchObject({ answer: "decided" });
+    const state = await (await s.host.open(runId))?.state();
+    expect(state?.nodes["approve"]?.approvedHead).toBe(head);
+    await s.close();
+  });
+
+  test("review_an_approval_in_the_dialog_is_stale_when_the_commit_moved_or_cannot_be_read", async () => {
+    for (const late of ["moved", "unreadable"] as const) {
+      let heads = 0;
+      const s = await connect(() => approve, {
+        humans: (host) => ({
+          open: async (id) => {
+            const run = await host.open(id);
+            if (!run) return undefined;
+            return new Proxy(run, {
+              get(target, key) {
+                if (key === "head") {
+                  return async () => {
+                    heads += 1;
+                    if (heads === 1) return "a".repeat(40);
+                    if (late === "moved") return "b".repeat(40);
+                    throw new Error("git failed");
+                  };
+                }
+                const value = Reflect.get(target, key);
+                return typeof value === "function" ? value.bind(target) : value;
+              },
+            });
+          },
+        }),
+      });
+      const runId = await start(s);
+      const done = await toGate(s, runId);
+
+      expect(done.body.dialog.answer).toBe("stale");
+      expect(await humanPhase(s, runId)).toEqual(["approve:human"]);
+      await s.close();
+      extraDirs.push(dir);
+      dir = await makeRepo();
+    }
+  });
+
   test("rejecting with a reason sends the run back to the step with that reason", async () => {
     const s = await connect(() => ({
       action: "accept",
@@ -506,6 +554,32 @@ describe("t_elicit: the agent has no way to give the answer", () => {
     expect(s.forms[1]?.message).toContain("say what becomes of the comments");
     expect(done.body.dialog).toMatchObject({ answer: "decided" });
     expect(await journalOf(runId)).toContain('"comments":{"count":1,"choice":"dropped"}');
+    await s.close();
+  });
+
+  test("review_comments_recorded_while_the_dialog_was_open_make_the_approval_stale", async () => {
+    await useComments();
+    const first = await connect();
+    const runId = await start(first);
+    await toGate(first, runId);
+    await first.call("pipeline_report_result", {
+      run_id: runId,
+      node_slug: "approve",
+      attempt: 1,
+      rows: [{ place: "out.txt", problem: "too short" }],
+    });
+    await first.close();
+
+    const s = await connect(async () => {
+      const late = await (await s.host.open(runId))?.reportResult("approve", 1, {
+        rows: [{ place: "out.txt", problem: "and a typo" }],
+      });
+      expect(late?.ok).toBe(true);
+      return { action: "accept", content: { decision: "approve", comments: "carry" } };
+    });
+    const done = await s.call("pipeline_next_step", { run_id: runId });
+    expect(done.body.dialog.answer).toBe("stale");
+    expect(await humanPhase(s, runId)).toEqual(["approve:human"]);
     await s.close();
   });
 

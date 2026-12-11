@@ -22,10 +22,12 @@ import {
   type ChangesData,
   type CommitDetail,
   type FileViewData,
+  isTerminalState,
   type LogPage,
   type ManagerCommandRecord,
   type ManagerHost,
   parseWorkspaceId,
+  type SessionListEntry,
   type TreeData,
   type WorkspacePlace,
   workspaceUserLabel,
@@ -70,6 +72,34 @@ export interface WorkspacePortsInput {
 }
 
 const ENDED = ["completed", "failed", "canceled"];
+
+/**
+ * The sessions started by hand (`kx-<wid>`) among the rows of the session records, as users of the folder each recorded.
+ * Fail closed: a row whose status is not real (it cannot be read, a newer kodel or another machine wrote it) still
+ * works in its folder; one that does not say which session or which folder it is may be any of them, so the whole
+ * list is refused and nothing is taken away on a guess.
+ */
+export function handSessionOccupants(rows: readonly SessionListEntry[]): WorkspaceOccupant[] {
+  const found: WorkspaceOccupant[] = [];
+  for (const row of rows) {
+    const wid = row.name === undefined ? undefined : workerSessionWidOf(row.name);
+    if (row.problem !== undefined) {
+      if (row.name !== undefined && wid === undefined) continue;
+      if (wid === undefined || row.cwd === undefined) {
+        throw new Error(`session record ${row.id} cannot be read`);
+      }
+      found.push({ user: { kind: "session", wid }, path: realOr(row.cwd), live: true });
+      continue;
+    }
+    if (wid === undefined || row.cwd === undefined) continue;
+    found.push({
+      user: { kind: "session", wid },
+      path: realOr(row.cwd),
+      live: !isTerminalState(row.status.state),
+    });
+  }
+  return found;
+}
 
 /**
  * The runs and sessions of a project that have a folder of their own: the worktree each run recorded in its state, the
@@ -147,29 +177,54 @@ const SESSION_OVER = ["exited", "killed", "lost"];
 
 /**
  * The runs and sessions of a project with the folder each works in, and whether it still works there (TASK-WS): a run
- * that has not ended, a session that is not over. What a workspace is asked before it is taken away.
+ * that has not ended, a session that is not over. What a workspace is asked before it is taken away, so it fails
+ * closed: a run or a session record that cannot be read, or session records that cannot be listed, throw, and the
+ * removal refuses. `lenient` (a list a person reads, never a removal) leaves out what cannot be read instead.
  */
 export function workspaceOccupants(
   input: Omit<WorkspacePortsInput, "dataDir" | "now">,
+  options: { lenient?: boolean } = {},
 ): () => Promise<WorkspaceOccupant[]> {
-  const locations = workspaceLocations(input);
-  return async () =>
-    (await locations()).flatMap((location): WorkspaceOccupant[] => {
-      const ref = location.ref;
-      if (ref.kind !== "run" && ref.kind !== "session") return [];
-      const user =
-        ref.kind === "run"
-          ? { kind: "run" as const, runId: ref.runId }
-          : { kind: "session" as const, wid: ref.wid };
-      const over = ref.kind === "run" ? ENDED : SESSION_OVER;
-      return [
-        {
-          user,
-          path: realOr(location.path),
-          live: location.state === undefined || !over.includes(location.state),
-        },
-      ];
-    });
+  if (options.lenient === true) {
+    const locations = workspaceLocations(input);
+    return async () =>
+      (await locations()).flatMap((location): WorkspaceOccupant[] => {
+        const ref = location.ref;
+        if (ref.kind !== "run" && ref.kind !== "session") return [];
+        const user =
+          ref.kind === "run"
+            ? { kind: "run" as const, runId: ref.runId }
+            : { kind: "session" as const, wid: ref.wid };
+        const over = ref.kind === "run" ? ENDED : SESSION_OVER;
+        return [
+          {
+            user,
+            path: realOr(location.path),
+            live: location.state === undefined || !over.includes(location.state),
+          },
+        ];
+      });
+  }
+  return async () => {
+    const found: WorkspaceOccupant[] = [];
+    for (const summary of await input.host.runSummaries()) {
+      const state = summary.state;
+      if (state === undefined) throw new Error(`run ${summary.meta.runId} cannot be read`);
+      if (state.workdir === undefined) continue;
+      found.push({
+        user: { kind: "run", runId: summary.meta.runId },
+        path: realOr(state.workdir),
+        live: !ENDED.includes(state.status),
+      });
+    }
+    if (input.platform === "win32") return found;
+    const rows = await pipesAdapter({
+      root: input.root,
+      environment: input.environment,
+      launcher: input.launcher,
+    }).list();
+    return [...found, ...handSessionOccupants(rows)];
+  };
 }
 
 /** A working copy as a person's page reads it (RWSP), by its id: `run:<id>`, `session:<wid>`, `ws:<id>` or `main`. */
@@ -207,7 +262,7 @@ export function webWorkspaces(input: Omit<WorkspacePortsInput, "dataDir" | "now"
     async list() {
       const base = resolveBase(input.environment);
       const project = realOr(input.root);
-      const occupants = await workspaceOccupants(input)();
+      const occupants = await workspaceOccupants(input, { lenient: true })();
       return listWorkspaceRecords(base, project)
         .filter((r) => r.status !== "deleted")
         .map((r): WorkspaceItemView => {
@@ -239,10 +294,27 @@ export function webWorkspaces(input: Omit<WorkspacePortsInput, "dataDir" | "now"
         };
       }
       const occupants = workspaceOccupants(input);
+      // Who works there that cannot be told is not "nobody": the removal refuses, unless the person removes it anyway.
+      let unreadable: string | undefined;
       const result = await removeWorkspace(base, id, {
-        liveUsers: async (r) => liveUsersAmong(r, await occupants()),
+        liveUsers: async (r) => {
+          try {
+            return liveUsersAmong(r, await occupants());
+          } catch (error) {
+            if (options.force === true) return [];
+            unreadable = error instanceof Error ? error.message : String(error);
+            throw error;
+          }
+        },
         ...(options.force === true ? { force: true } : {}),
         ...(options.deleteBranch === true ? { deleteBranch: true } : {}),
+      }).catch((error: unknown) => {
+        if (unreadable === undefined) throw error;
+        return {
+          ok: false as const,
+          code: "in_use" as const,
+          message: `who works in workspace ${id} cannot be told (${unreadable}): end them first, or remove it anyway`,
+        };
       });
       return result.ok ? { ok: true } : { ok: false, code: result.code, message: result.message };
     },
@@ -268,10 +340,11 @@ export function managerWorkspacePorts(
     workspaceExec: adapters.exec,
     projectCommands: () => committedCommands({ root: input.root, storeRoot: input.dataDir }),
     async recordCommand(record: ManagerCommandRecord) {
+      // Redacted before it is cut: a command line can carry a token, and the audit is outside the history's redaction.
       const what =
         record.kind === "named"
-          ? `command ${record.name ?? "?"}`
-          : `exec "${record.command.slice(0, 200)}"`;
+          ? `command ${input.host.historyRedact(record.name ?? "?")}`
+          : `exec "${input.host.historyRedact(record.command).slice(0, 200)}"`;
       // The audit line is written first and whatever the journal says: it is the record of every command.
       await appendAuditLine(
         resolveBase(input.environment),

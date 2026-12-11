@@ -3,8 +3,9 @@
  * error, a package too large or not an archive, two installs at once, and a file that cannot be put in place. Each
  * leaves the node's own files as they were.
  */
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
+import * as fsp from "node:fs/promises";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -236,8 +237,7 @@ describe("review: putting the files in place", () => {
     expect(first).not.toMatchObject({ ok: true });
   });
 
-  // Bug (review 2026-12-11): a rename that fails midway throws out of install and leaves the new hook and plugin host beside the old program; enable with the fix
-  test.skip("review_node_update_answers_a_failure_and_keeps_one_version_when_a_rename_fails", async () => {
+  test("review_node_update_answers_a_failure_and_keeps_one_version_when_a_rename_fails", async () => {
     await blockTheProgram();
     const bytes = packageOf(V);
     const self = nodeWith((url) =>
@@ -250,5 +250,26 @@ describe("review: putting the files in place", () => {
       "// old kodel-plugin-host.js\n",
     );
     expect((await readdir(dist)).filter((name) => name.includes(".update-"))).toEqual([]);
+  });
+
+  test("review_node_update_puts_the_renamed_files_back_when_the_last_rename_fails", async () => {
+    const bytes = packageOf(V);
+    const self = nodeWith((url) =>
+      url === DOC_URL ? Response.json(documentOf(bytes)) : new Response(bytes),
+    );
+    // The program is renamed over last: the two files before it are already the new ones when it fails.
+    const real = fsp.rename;
+    const spy = spyOn(fsp, "rename").mockImplementation(async (from, to) => {
+      if (String(from).includes(".kodel.js.update-")) throw new Error("EXDEV: rename refused");
+      return real(from, to);
+    });
+    try {
+      const r = await self.install(V);
+      expect(r).toMatchObject({ ok: false, code: "install_failed" });
+      expect(r.ok === false && r.message).toContain("the installed version is kept");
+    } finally {
+      spy.mockRestore();
+    }
+    await expectOldFiles();
   });
 });

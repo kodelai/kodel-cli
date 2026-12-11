@@ -7,6 +7,7 @@
  * one made elsewhere. codex and opencode: their own login runs with their folder moved there.
  */
 import { spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline/promises";
@@ -114,8 +115,9 @@ export async function runAgentLogin(
       );
     }
     const file = join(home, CLAUDE_TOKEN_FILE);
-    const tmp = `${file}.tmp`;
-    writeFileSync(tmp, `${token}\n`, { mode: 0o600 });
+    // A name of its own, created only if nothing is there: a link left in the folder is never written through.
+    const tmp = `${file}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
+    writeFileSync(tmp, `${token}\n`, { mode: 0o600, flag: "wx" });
     renameSync(tmp, file);
     ctx.out(`${plain(engine)}: signed in for the sandbox (${plain(file)})\n`);
     return;

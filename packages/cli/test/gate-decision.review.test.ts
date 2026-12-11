@@ -138,14 +138,40 @@ describe("review: the commit an approval records", () => {
     expect(run.heads).toEqual([undefined]);
   });
 
-  // Bug (review 2026-12-11): a head that cannot be read lets the shown commit be approved unchecked (gate-decision.ts headToApprove); enable with the fix
-  test.skip("review_approval_when_the_head_cannot_be_read_is_refused_fail_closed", async () => {
+  test("review_approval_when_the_head_cannot_be_read_is_refused_fail_closed", async () => {
     const run = fake({
       head: async () => {
         throw new Error("git failed");
       },
     });
     await refusal(prepareGateDecision(run, { decision: "approve", node: "g", head: SHOWN }));
+    expect(run.calls).not.toContain("decide");
+  });
+
+  test("review_approval_of_a_shown_head_when_the_run_has_none_now_is_refused", async () => {
+    const run = fake({ head: async () => undefined });
+    const error = await refusal(
+      prepareGateDecision(run, { decision: "approve", node: "g", head: SHOWN }),
+    );
+    expect(error.message).toContain("could not be read");
+    expect(run.calls).not.toContain("decide");
+  });
+
+  test("review_recheck_refuses_when_the_head_cannot_be_read_any_more", async () => {
+    let fail = false;
+    const run = fake({
+      head: async () => {
+        if (fail) throw new Error("git failed");
+        return SHOWN;
+      },
+    });
+    const prepared = await prepareGateDecision(run, {
+      decision: "approve",
+      node: "g",
+      head: SHOWN,
+    });
+    fail = true;
+    await refusal(commitGateDecision(run, prepared, undefined, { recheck: true }));
     expect(run.calls).not.toContain("decide");
   });
 });
