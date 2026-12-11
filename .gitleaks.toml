@@ -57,6 +57,8 @@ description = "Made-up secrets of the tests added by the review of alpha (2026-1
 condition = "AND"
 paths = [
   '''^packages/cli/test/manager-workspaces\.review\.test\.ts$''',
+  # The redaction of a manager's command line before the audit.
+  '''^packages/cli/test/manager-workspaces\.test\.ts$''',
   '''^packages/cli/test/ui-pipelines-plugins-models\.review\.test\.ts$''',
   '''^packages/pipeline-core/test/redact-events\.review\.test\.ts$''',
   '''^packages/cli/test/web-server\.review\.test\.ts$''',
