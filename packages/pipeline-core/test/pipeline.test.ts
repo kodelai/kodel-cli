@@ -447,7 +447,7 @@ describe("diff check", () => {
   });
 
   test("an unknown check kind lists the registered ones", () => {
-    expectIssue(withCheck("{ kind: vibes }"), "registered: command, diff, result");
+    expectIssue(withCheck("{ kind: vibes }"), "registered: agent, command, diff, result");
   });
 });
 

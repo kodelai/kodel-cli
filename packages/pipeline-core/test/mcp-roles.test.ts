@@ -178,6 +178,7 @@ describe("5m9d the role tables", () => {
         "pipeline_plan",
         "pipeline_docs",
         "pipeline_feedback",
+        "pipeline_ask",
         "pipeline_propose_change",
         "pipeline_propose_plugin",
         "pipeline_attachment_write",
@@ -427,6 +428,7 @@ describe("5m9d the marks", () => {
         "pipeline_report_result",
         "pipeline_complete_step",
         "pipeline_feedback",
+        "pipeline_ask",
         "pipeline_propose_change",
         "pipeline_propose_plugin",
         "pipeline_decide_gate",
@@ -473,7 +475,7 @@ describe("5m9d the marks", () => {
   });
 
   test("5m9d_fingerprint_covers_the_role_and_the_final_set", () => {
-    expect(CONTRACT_VERSION).toBe(16);
+    expect(CONTRACT_VERSION).toBe(17);
     const hash = (setup: Setup, header: { role: ServerRole | "all"; readOnly: boolean }) =>
       createHash("sha256")
         .update(toolsFingerprint(surface(setup).tools, header))

@@ -153,6 +153,7 @@ export const ROLE_TOOLS: Readonly<Record<ServerRole, readonly string[]>> = {
     "pipeline_plan",
     "pipeline_docs",
     "pipeline_feedback",
+    "pipeline_ask",
     "pipeline_propose_change",
     "pipeline_propose_plugin",
     ...ATTACHMENT_TOOL_NAMES,

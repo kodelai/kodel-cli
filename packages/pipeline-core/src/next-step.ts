@@ -9,6 +9,7 @@ import { gateCommentsBlock } from "./engine-launch";
 import { KodelError } from "./errors";
 import type { PipelineSpec } from "./pipeline";
 import type { AcceptEffect, NodeDiff } from "./pipeline-diff";
+import type { Question, QuestionAnswer } from "./questions";
 import {
   defaultRegistry,
   type InstructionMode,
@@ -122,6 +123,8 @@ export interface AgentStep {
   rounds?: { check_id: string; round: number; max_rounds: number; can_stop: boolean };
   /** The question of this attempt the person answered; the host adds its text and the answer. */
   answered_question?: string;
+  /** The question and its answer, added by the host from the journal. */
+  question?: AnsweredQuestion;
   result_spec?: Record<string, unknown>;
   /** How to do the step (as opposed to what to do), when the node asks for something special. */
   execution?: { instruction: string };
@@ -134,6 +137,17 @@ export interface AgentStep {
   workdir?: string;
   /** A worker holds this step (a mark of the hold, not of who the worker is); leave it to them. */
   taken_by?: string;
+}
+
+/** A question of the step and the person's answer, as the agent is handed them. */
+export interface AnsweredQuestion {
+  id: string;
+  message?: string;
+  questions: Question[];
+  reply?: string;
+  answers: QuestionAnswer[];
+  /** `agent`: a manager answered, as the project lets it (`decisions.agent.answer_question`). */
+  decided_by: "person" | "agent";
 }
 
 /** A decision of a person that waits besides what the answer is about. */
@@ -181,6 +195,9 @@ export type NextStep =
         /** With `question`: the open question, and who asked it (the step's agent, or the engine). */
         question_id?: string;
         question_from?: "agent" | "engine";
+        /** With `question`: what was asked, added by the host from the journal. */
+        message?: string;
+        questions?: Question[];
         /** With `pipeline_changed`: what the run was waiting for besides. */
         behind?: "gate" | "paused" | "step";
         pipeline_change?: PipelineChange;

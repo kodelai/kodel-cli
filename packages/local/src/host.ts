@@ -99,6 +99,8 @@ import {
   type ProjectIdentity,
   type ProposeOutcome,
   parsePipeline,
+  type Question,
+  type QuestionAnswer,
   type RecordStamp,
   type RecordVersion,
   type RedactRule,
@@ -4015,6 +4017,7 @@ export class LocalRun {
         }
       }
     }
+    await this.withQuestionTexts(step);
     if ("waiting" in step && step.waiting.reason === "gate") {
       const comments = await this.gateResults(step.waiting.node_slug);
       if (comments) step.waiting.results = comments.csv;
@@ -5255,6 +5258,83 @@ export class LocalRun {
       return { attachment: attachmentInfoOf(written, "ok") };
     });
     return step;
+  }
+
+  /**
+   * The texts of a question the answer names (TASK-F8Y4): the state keeps ids only, the journal keeps what was
+   * asked and answered. A waiting answer gets the message and the questions; a step handed back after an
+   * answer gets the question and the answer.
+   */
+  private async withQuestionTexts(step: NextStep): Promise<void> {
+    const waitingId =
+      "waiting" in step && step.waiting.reason === "question"
+        ? step.waiting.question_id
+        : undefined;
+    const steps: AgentStep[] =
+      "node" in step ? [step.node, ...((step.node as { steps?: AgentStep[] }).steps ?? [])] : [];
+    const answered = steps.filter((s) => s.answered_question !== undefined);
+    if (waitingId === undefined && answered.length === 0) return;
+    const journal = await this.host.store.readJournal(this.runId);
+    const opened = (id: string) =>
+      journal.find((r) => r.event === "question_opened" && r.question === id);
+    if (waitingId !== undefined && "waiting" in step) {
+      const record = opened(waitingId);
+      if (typeof record?.message === "string") step.waiting.message = record.message;
+      if (Array.isArray(record?.questions)) step.waiting.questions = record.questions as Question[];
+    }
+    for (const s of answered) {
+      const id = s.answered_question as string;
+      const asked = opened(id);
+      const answer = [...journal]
+        .reverse()
+        .find((r) => r.event === "question_answered" && r.question === id);
+      if (asked === undefined || answer === undefined) continue;
+      s.question = {
+        id,
+        ...(typeof asked.message === "string" ? { message: asked.message } : {}),
+        questions: Array.isArray(asked.questions) ? (asked.questions as Question[]) : [],
+        ...(typeof answer.reply === "string" ? { reply: answer.reply } : {}),
+        answers: Array.isArray(answer.answers) ? (answer.answers as QuestionAnswer[]) : [],
+        decided_by: answer.decided_by === "agent" ? "agent" : "person",
+      };
+    }
+  }
+
+  /** The agent of a step asks the person (TASK-F8Y4); the step waits for the answer. */
+  async ask(input: {
+    node?: string;
+    attempt?: number;
+    claimToken?: string;
+    message: string;
+    questions: Question[];
+  }): Promise<Decision> {
+    await this.assertOurs();
+    const decision = await this.apply({
+      type: "question_asked",
+      ...(input.node === undefined ? {} : { node: input.node }),
+      ...(input.attempt === undefined ? {} : { attempt: input.attempt }),
+      ...(input.claimToken === undefined ? {} : { claimToken: hashSource(input.claimToken) }),
+      message: input.message,
+      questions: input.questions,
+    });
+    if (!decision.ok) await this.recordRefusal("ask", input.node, input.attempt, decision.error);
+    return decision;
+  }
+
+  /**
+   * The answer to the open question of a step: a person's (by default), or a manager's that the project lets
+   * answer (`byAgent`). The engine fills an unanswered question with its recommendation.
+   */
+  async answerQuestion(input: {
+    node: string;
+    question: string;
+    reply?: string;
+    answers: { question: string; option?: string; comment?: string }[];
+    byAgent?: AgentDecision;
+    source?: DecidedVia;
+  }): Promise<Decision> {
+    await this.assertOurs();
+    return this.apply({ type: "question_answered", ...input });
   }
 
   async feedback(input: {

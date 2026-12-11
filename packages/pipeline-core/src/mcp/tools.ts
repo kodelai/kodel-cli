@@ -41,7 +41,7 @@ import { START_WORKSPACES } from "../workspace-template";
  * 15: `workspace_add_repo` (TASK-WS): the agent adds a repository of the project's catalog to its workspace of clones.
  * 16: `workspace_open_port`, `workspace_list_ports`, `workspace_close_port` (TASK-WS): the ports of the run's workspace.
  */
-export const CONTRACT_VERSION = 16;
+export const CONTRACT_VERSION = 17;
 
 /**
  * What the agent is told about this server when it connects (the MCP `instructions` field), so the
@@ -716,11 +716,97 @@ export const TOOLS: ToolDescriptor[] = [
         .describe(
           "The token pipeline_take_step gave you for this step, if you took it. With it you are a worker: `next` tells you to report back instead of writing to the person.",
         ),
+      recheck: z
+        .boolean()
+        .optional()
+        .describe(
+          "Only for a step whose last hand-in failed a check judged in rounds (`rounds` in the step, `can_stop: true`): false says the reviewer need not look again. Then reply to every finding of the last round in `replies`; the rejected ones go to the person at the gate.",
+        ),
+      replies: z
+        .array(
+          z
+            .object({
+              check: z
+                .string()
+                .min(1)
+                .max(LIMITS.name)
+                .describe("The check_id, such as impl/agent#1."),
+              finding: z.string().min(1).max(64).describe("The id of the finding, such as F1.2."),
+              status: z.enum(["fixed", "rejected"]),
+              reason: z
+                .string()
+                .max(2_000)
+                .optional()
+                .describe("Why the finding does not hold; required for rejected."),
+            })
+            .strict(),
+        )
+        .max(200)
+        .optional()
+        .describe(
+          "Your replies to the findings of the last round of a check judged in rounds: fixed, or rejected with a reason.",
+        ),
     },
     readOnly: false,
     idempotent: true,
     run: (service, input) =>
       service.completeStep(input as Parameters<PipelineService["completeStep"]>[0]),
+  },
+  {
+    name: "pipeline_ask",
+    title: "Ask the person",
+    description:
+      "Stop and ask the person when you cannot go on well without them: a fork in the work that neither the " +
+      "plan nor the code settles and the result depends on, a contradiction between the task, the plan and " +
+      "the code, or being stuck on the same error. Not to confirm what the plan already decided, nor for " +
+      "what the repository can tell you. `message` says what is going on, what you tried and what you need. " +
+      "When the answer is a choice, add `questions`: each with 2 to 5 options and your recommendation, which " +
+      "is taken for a question the person leaves unanswered. The step then waits (a `waiting` answer, reason " +
+      "`question`): tell the person and end your turn as for a gate. Once answered, the same step comes back " +
+      "to you with `question` (the person's reply and answers). One question at a time per step.",
+    shape: {
+      run_id: runId,
+      node_slug: nodeSlug
+        .optional()
+        .describe("The step that asks; only needed when several steps are open (a fork)."),
+      attempt: attempt.optional(),
+      claim_token: z.string().min(1).max(LIMITS.name).optional(),
+      message: z.string().min(1).max(LIMITS.text).describe("What is going on and what you need."),
+      questions: z
+        .array(
+          z
+            .object({
+              id: z.string().describe("Q-1 … Q-10"),
+              question: z.string().min(1).max(1_000),
+              context: z
+                .string()
+                .max(2_000)
+                .optional()
+                .describe(
+                  "What part of the project this is about and where it comes from, readable without the code.",
+                ),
+              options: z
+                .array(
+                  z
+                    .object({
+                      id: z.string().describe("A letter A-E or a short lowercase word."),
+                      label: z.string().min(1).max(200),
+                      leads_to: z.string().max(1_000).optional().describe("What follows from it."),
+                    })
+                    .strict(),
+                )
+                .min(2)
+                .max(5),
+              recommendation: z.string().describe("The id of the option you would choose."),
+            })
+            .strict(),
+        )
+        .max(10)
+        .optional(),
+    },
+    readOnly: false,
+    idempotent: false,
+    run: (service, input) => service.ask(input as Parameters<PipelineService["ask"]>[0]),
   },
   {
     name: "pipeline_feedback",
