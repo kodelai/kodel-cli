@@ -113,8 +113,7 @@ describe("review the secrets of a project", () => {
     expect(await s.forAgents()).toEqual({ GOOD: "g" });
   });
 
-  // Bug (review 2026-12-11): an entry `read` skips (of a newer shape) is dropped from disk by the next write; enable with the fix
-  test.skip("review_secrets_an_entry_that_cannot_be_read_survives_a_write_of_another", async () => {
+  test("review_secrets_an_entry_that_cannot_be_read_survives_a_write_of_another", async () => {
     const s = new ProjectSecrets(base, "projects/p");
     await writeRaw(s, {
       v: 1,
@@ -125,8 +124,7 @@ describe("review the secrets of a project", () => {
     expect(Object.keys(raw.secrets).sort()).toEqual(["LATER", "OTHER"]);
   });
 
-  // Bug (review 2026-12-11): set is read-modify-write without a lock and with one tmp per pid, so concurrent sets lose secrets; enable with the fix
-  test.skip("review_secrets_two_sets_at_the_same_time_keep_both", async () => {
+  test("review_secrets_two_sets_at_the_same_time_keep_both", async () => {
     const s = new ProjectSecrets(base, "projects/p");
     await s.set("FIRST", { value: "1", ...at });
     const names = ["A", "B", "C", "D", "E"];

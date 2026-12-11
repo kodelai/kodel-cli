@@ -117,8 +117,7 @@ describe("review connectMcp over http", () => {
     expect(posts.every((s) => s.auth === `Bearer ${SECRET}`)).toBe(true);
   });
 
-  // Bug (review 2026-12-11): the SDK's StreamableHTTPError message has no status, so the /40[13]/ test misses and a 401 is retried over SSE; enable with the fix
-  test.skip("review_http_a_401_is_reported_without_the_secret_and_without_an_sse_retry", async () => {
+  test("review_http_a_401_is_reported_without_the_secret_and_without_an_sse_retry", async () => {
     const { url, seen } = serve(true);
     const e = await connectMcp({
       id: "web",

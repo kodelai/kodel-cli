@@ -118,6 +118,13 @@ describe("review the node's GitHub sign-in", () => {
     expect(await readGitHubCredential(base)).toBeUndefined();
   });
 
+  test("review_ghcred_a_disconnect_of_a_node_that_never_signed_in_says_none", async () => {
+    // No `secrets/node` folder yet: the disconnect's lock has nowhere to go, and that is not a failure.
+    const fresh = join(base, "fresh");
+    expect(await removeGitHubCredential(fresh)).toBe(false);
+    expect(await readGitHubCredential(fresh)).toBeUndefined();
+  });
+
   test("review_ghcred_due_only_inside_the_margin_and_before_the_refresh_token_ends", () => {
     const c = credential({ expires_at: NOW + GITHUB_REFRESH_MARGIN_MS });
     expect(githubTokenDue(c, NOW - 1)).toBe(false);
@@ -206,8 +213,7 @@ describe("review the node's GitHub sign-in", () => {
     expect(gh.bodies).toHaveLength(0);
   });
 
-  // Bug (review 2026-12-11): a disconnect made while a renewal is in flight is undone when the renewal writes; enable with the fix
-  test.skip("review_ghcred_a_disconnect_during_a_renewal_stays_a_disconnect", async () => {
+  test("review_ghcred_a_disconnect_during_a_renewal_stays_a_disconnect", async () => {
     await writeGitHubCredential(base, credential());
     const gh = github(async () => {
       // The person disconnects GitHub while GitHub answers the renewal.

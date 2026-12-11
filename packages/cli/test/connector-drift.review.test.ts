@@ -108,8 +108,7 @@ describe("review connector drift", () => {
     expect(after.exit).toBe(0);
   }, 60_000);
 
-  // Bug (review 2026-12-11): doctor counts the served tools from the approval, the changed ones it says are not served included; enable with the fix
-  test.skip("review_connector_doctor_counts_only_the_tools_it_serves", async () => {
+  test("review_connector_doctor_counts_only_the_tools_it_serves", async () => {
     await addEcho();
     await setVariant("same");
     await cli(["connector", "approve", "echo"], { interactive: true });
@@ -186,8 +185,7 @@ describe("review connector drift", () => {
     expect((await cli(["connector", "ls"])).out).toContain("no connector in the node's catalog");
   });
 
-  // Bug (review 2026-12-11): `connector add --cwd` keeps a relative folder as given, so the server starts elsewhere later; enable with the fix
-  test.skip("review_connector_add_keeps_cwd_as_an_absolute_folder", async () => {
+  test("review_connector_add_keeps_cwd_as_an_absolute_folder", async () => {
     const r = await cli(["connector", "add", "x1", "--cwd", "rel", "--", "cmd"], {
       interactive: true,
     });
@@ -196,8 +194,7 @@ describe("review connector drift", () => {
     expect(catalog).toContain(join(dir, "rel"));
   });
 
-  // Bug (review 2026-12-11): `connector approve` of a plugin does not show the variables (secrets) and hosts it reads; enable with the fix
-  test.skip("review_connector_approve_of_a_plugin_shows_what_it_reads", async () => {
+  test("review_connector_approve_of_a_plugin_shows_what_it_reads", async () => {
     const add = await cli(["connector", "add", "mytools", "--plugin", TOOLS_PLUGIN], {
       interactive: true,
     });

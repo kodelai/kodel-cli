@@ -76,8 +76,7 @@ describe("review openCodeHost", () => {
     }
   });
 
-  // Bug (review 2026-12-11): a plugin whose manifest names the host but whose folder is refused (a link) is skipped and the bundled plugin is used; enable with the fix
-  test.skip("review_code_host_a_broken_plugin_that_names_the_host_is_not_replaced_by_the_bundled_one", async () => {
+  test("review_code_host_a_broken_plugin_that_names_the_host_is_not_replaced_by_the_bundled_one", async () => {
     const folder = await addGithubPlugin();
     writeFileSync(join(dir, "elsewhere.txt"), "x");
     symlinkSync(join(dir, "elsewhere.txt"), join(folder, "link.txt"));

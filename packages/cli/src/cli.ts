@@ -1817,12 +1817,15 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
   /** `kodel mcp --role manager --node --session-required`: the server of a manager session of the node. */
   /** The server of a session that develops a plugin on the node (TASK-YX58): run by its holder, outside the sandbox. */
   async function servePluginDev(plugin: string): Promise<void> {
+    const { PLUGIN_ID } = await import("@kodel-ai/pipeline-core/plugins");
+    if (!PLUGIN_ID.test(plugin))
+      throw new UserError(`--plugin takes a plugin's id, not "${plain(plugin)}"`);
     const environment = env.environment ?? process.env;
     const base = resolveBase(environment);
     const { devPaths, listVersions, snapshotDevPlugin, tryPluginTool } = await import(
       "@kodel-ai/local"
     );
-    const { createPluginDevServer } = await import("./plugin-dev-server");
+    const { createPluginDevServer, pluginTrySandbox } = await import("./plugin-dev-server");
     const { StdioServerTransport } = await import("@modelcontextprotocol/sdk/server/stdio.js");
     const work = devPaths(base, plugin).work;
     const server = createPluginDevServer({
@@ -1846,13 +1849,15 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
           await snap.dispose();
         }
       },
-      tryTool: (input) =>
+      // The agent's code: a private copy of the folder, in the node's sandbox, never with this holder's rights.
+      tryTool: async (input) =>
         tryPluginTool({
           folder: work,
           tool: input.tool,
           args: input.args,
           ...(input.options === undefined ? {} : { options: input.options }),
           hostEnv: environment,
+          sandbox: await pluginTrySandbox(base, environment),
           signal: input.signal,
         }),
       versions: async () =>

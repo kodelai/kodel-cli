@@ -25,7 +25,11 @@ import {
 } from "@kodel-ai/pipeline-core";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { createPluginDevServer, type PluginDevServerDeps } from "../src/plugin-dev-server";
+import {
+  createPluginDevServer,
+  type PluginDevServerDeps,
+  pluginTrySandbox,
+} from "../src/plugin-dev-server";
 import {
   claudePluginDevEngine,
   createPluginDevSessions,
@@ -195,8 +199,7 @@ describe("review plugin-dev sessions", () => {
     await expect(sessions.of("weather")).rejects.toThrow('plugin "weather" is not developed');
   });
 
-  // Bug (review 2026-12-11): with the sandbox off a plugin-dev session still gets Bash under dontAsk outside any sandbox; enable with the fix
-  test.skip("review_plugin_dev_session_without_a_sandbox_does_not_get_a_shell", async () => {
+  test("review_plugin_dev_session_without_a_sandbox_does_not_get_a_shell", async () => {
     await createDevPlugin(base, "weather");
     const engine = claudePluginDevEngine(
       deps(takenSessions([], [], []), {
@@ -213,8 +216,7 @@ describe("review plugin-dev sessions", () => {
 });
 
 describe("review plugin try", () => {
-  // Bug (review 2026-12-11): a link made in the folder after inspectPlugin lets the tried plugin read any file of the user; enable with the fix
-  test.skip("review_plugin_try_does_not_follow_a_link_made_after_the_inspection", async () => {
+  test("review_plugin_try_does_not_follow_a_link_made_after_the_inspection", async () => {
     const folder = join(base, "leaky");
     const storage = join(base, "scratch");
     mkdirSync(folder);
@@ -251,8 +253,7 @@ export default { setup(host) { host.tools.handle("read", async () => {
     expect(JSON.stringify(tried)).not.toContain("SECRET");
   }, 30_000);
 
-  // Bug (review 2026-12-11): tryPluginTool drops the tool's isError, so plugin_try_tool and `plugin test` report an error as ok; enable with the fix
-  test.skip("review_plugin_try_keeps_the_tools_is_error", async () => {
+  test("review_plugin_try_keeps_the_tools_is_error", async () => {
     const folder = join(base, "erring");
     mkdirSync(folder);
     writeFileSync(
@@ -275,4 +276,44 @@ export default { setup(host) { host.tools.handle("read", async () => {
     expect(tried.ok).toBe(true);
     expect(tried.result?.isError).toBe(true);
   }, 30_000);
+});
+
+describe("review the sandbox of plugin_try_tool", () => {
+  // The agent's plugin runs under Node's --permission, which does not fence a unix socket: never without the sandbox.
+  test("review_plugin_try_tool_is_refused_with_the_sandbox_off", async () => {
+    const made: unknown[] = [];
+    const make = ((input: unknown) => {
+      made.push(input);
+      throw new Error("not reached");
+    }) as unknown as Parameters<typeof pluginTrySandbox>[2];
+    const e = await pluginTrySandbox(base, { KODEL_SANDBOX: "none" }, make).catch(
+      (x: unknown) => x,
+    );
+    expect(e).toBeInstanceOf(KodelError);
+    expect((e as KodelError).code).toBe("PLUGIN_FAILED");
+    expect((e as KodelError).message).toContain("sandbox is off");
+    expect(made).toEqual([]);
+  });
+
+  test("review_plugin_try_tool_is_refused_when_the_sandbox_does_not_work_here", async () => {
+    const make = (() => {
+      throw new Error("sandbox-exec cannot apply a profile");
+    }) as unknown as Parameters<typeof pluginTrySandbox>[2];
+    const e = await pluginTrySandbox(base, { KODEL_SANDBOX: "disk" }, make).catch(
+      (x: unknown) => x,
+    );
+    expect((e as KodelError).code).toBe("PLUGIN_FAILED");
+    expect((e as KodelError).message).toContain("sandbox-exec cannot apply a profile");
+  });
+
+  test("review_plugin_try_tool_gets_the_nodes_sandbox_with_the_mode_in_force", async () => {
+    const seen: { mode: string; stateBase: string }[] = [];
+    const sandbox = { mode: "disk" } as unknown as Awaited<ReturnType<typeof pluginTrySandbox>>;
+    const make = ((input: { settings: { mode: string }; stateBase: string }) => {
+      seen.push({ mode: input.settings.mode, stateBase: input.stateBase });
+      return sandbox;
+    }) as unknown as Parameters<typeof pluginTrySandbox>[2];
+    expect(await pluginTrySandbox(base, { KODEL_SANDBOX: "disk" }, make)).toBe(sandbox);
+    expect(seen).toEqual([{ mode: "disk", stateBase: base }]);
+  });
 });

@@ -5,7 +5,7 @@
  * host of a remote: a trusted plugin source of the project whose manifest names it, else the bundled GitHub plugin
  * for `github.com`.
  */
-import { appendFile, mkdir } from "node:fs/promises";
+import { appendFile, mkdir, readFile } from "node:fs/promises";
 import { join, relative, sep } from "node:path";
 import {
   type CallOptions,
@@ -26,8 +26,13 @@ import {
   readRepoRef,
   redactText,
 } from "@kodel-ai/pipeline-core";
-import { manifestSurfaces } from "@kodel-ai/pipeline-core/plugins";
-import { readGitHubCredential } from "../github-credential";
+import {
+  MANIFEST_FILE,
+  manifestSurfaces,
+  parseFrom,
+  parseManifest,
+} from "@kodel-ai/pipeline-core/plugins";
+import { githubToken } from "../github-credential";
 import { ProjectSecrets } from "../project-secrets";
 import { projectHome, readProjectSettings } from "../project-settings";
 import { GITHUB_API_ENV, projectRepos } from "./bundled";
@@ -127,7 +132,7 @@ class PluginCodeHostAdapter implements OpenedCodeHost {
           const token = await (this.o.credential
             ? this.o.credential(name)
             : name === "github"
-              ? readGitHubCredential(this.o.store.base).then((c) => c?.token)
+              ? githubToken(this.o.store.base)
               : Promise.resolve(undefined));
           if (token !== undefined && !this.secretValues.includes(token)) {
             this.secretValues = [...this.secretValues, token];
@@ -279,7 +284,10 @@ export async function openCodeHost(o: OpenCodeHostOptions): Promise<OpenedCodeHo
     let hosts: string[] | undefined;
     try {
       hosts = (await store.inspect(project, id, entry)).manifest.code?.hosts;
-    } catch {
+    } catch (error) {
+      // A source refused as a whole (a link in its folder, an import that leaves it) whose manifest still names the
+      // host is the person's choice of code host: its reason is the answer, never the bundled plugin in its place.
+      if (await namesHost(store, id, entry, remote.host)) throw error;
       continue; // a source that cannot be read is said by the task source and by doctor
     }
     if (hosts?.includes(remote.host)) return pluginCodeHost({ ...common, id, entry });
@@ -288,4 +296,20 @@ export async function openCodeHost(o: OpenCodeHostOptions): Promise<OpenedCodeHo
     return pluginCodeHost({ ...common, id: "github", entry: BUNDLED_GITHUB_ENTRY });
   }
   return undefined;
+}
+
+/** Whether the manifest of a source, read alone, names the host among its code hosts. */
+async function namesHost(
+  store: PluginStore,
+  id: string,
+  entry: PluginEntry,
+  host: string,
+): Promise<boolean> {
+  try {
+    const dir = store.sourceDir(id, parseFrom(entry.from));
+    const manifest = parseManifest(await readFile(join(dir, MANIFEST_FILE), "utf8"));
+    return manifest.code?.hosts.includes(host) === true;
+  } catch {
+    return false;
+  }
 }

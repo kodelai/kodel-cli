@@ -145,8 +145,7 @@ describe("review the catalog of connectors", () => {
     expect(await codeOf(store.put("aa", stdioEntry()))).toBe("CONFIG_INVALID");
   });
 
-  // Bug (review 2026-12-11): put/remove are read-modify-write of catalog.yaml without a lock, so one of two puts is lost; enable with the fix
-  test.skip("review_connectors_two_puts_at_the_same_time_keep_both", async () => {
+  test("review_connectors_two_puts_at_the_same_time_keep_both", async () => {
     const store = new ConnectorStore(base);
     await Promise.all(["aa", "bb", "cc", "dd"].map((id) => store.put(id, stdioEntry())));
     expect(Object.keys((await store.readCatalog()).connectors).sort()).toEqual([
@@ -378,8 +377,7 @@ describe("review a plugin connector's code", () => {
     expect((await hashTree(copy)).hash).toBe(approvedTree);
   });
 
-  // Bug (review 2026-12-11): keepVerifiedCopy copies the folder as it is now into verified/<hash of what was shown>; enable with the fix
-  test.skip("review_connectors_a_verified_copy_always_has_the_hash_it_is_named_by", async () => {
+  test("review_connectors_a_verified_copy_always_has_the_hash_it_is_named_by", async () => {
     const folder = join(dir, "src", "mytools");
     cpSync(FIXTURE, folder, { recursive: true });
     const inspected = await inspectToolsPlugin("mytools", { kind: "plugin", from: folder }, base);
@@ -388,8 +386,7 @@ describe("review a plugin connector's code", () => {
     if (dest !== undefined) expect((await hashTree(dest)).hash).toBe(inspected.tree.hash);
   });
 
-  // Bug (review 2026-12-11): open() checks the approval, then connectToolsPlugin reads the folder again and runs what it finds; enable with the fix
-  test.skip("review_connectors_code_swapped_after_the_approval_check_never_runs", async () => {
+  test("review_connectors_code_swapped_after_the_approval_check_never_runs", async () => {
     const { folder, store } = await setUp();
     let secretsCalls = 0;
     let swapped = false;

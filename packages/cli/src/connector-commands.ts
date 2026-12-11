@@ -7,9 +7,12 @@
 import { resolve } from "node:path";
 import {
   type ConnectorPlace,
+  connectorConfigHash,
   connectorPlace,
   connectorStatuses,
   grantConnector,
+  inspectToolsPlugin,
+  pluginConfigHash,
   revokeConnector,
   servedTools,
   setManagerConnectorGrant,
@@ -40,6 +43,8 @@ export interface ConnectorContext {
   out(text: string): void;
   environment: Record<string, string | undefined>;
   root(): Promise<string>;
+  /** The folder the command runs in, which a relative `--cwd` is of; the project's root when absent. */
+  cwd?: string;
   fail(message: string): never;
   requireHuman(): void;
   mustConfirm(question: string): Promise<void>;
@@ -179,7 +184,10 @@ export function registerConnectorCommands(program: Command, ctx: ConnectorContex
         try {
           const live = await p.source.probe(cid, p.scope, timeout());
           const diff = diffTools(approval.tools, live);
-          const served = servedTools(cid, entry, approval).length;
+          // What a call reaches: approved, let through by the entry, and given by the server as it was approved.
+          const served = servedTools(cid, entry, approval).filter(
+            (t) => !diff.changed.includes(t.name) && !diff.removed.includes(t.name),
+          ).length;
           ctx.out(`${cid}  answers; ${served} tool${served === 1 ? "" : "s"} served\n`);
           if (diff.changed.length + diff.added.length + diff.removed.length > 0) {
             bad = true;
@@ -292,7 +300,10 @@ export function registerConnectorCommands(program: Command, ctx: ConnectorContex
                     kind: "stdio",
                     command,
                     ...(Object.keys(env).length ? { env } : {}),
-                    ...(typeof opts.cwd === "string" ? { cwd: opts.cwd } : {}),
+                    // Kept absolute: the server starts later, from the node, not from this folder.
+                    ...(typeof opts.cwd === "string"
+                      ? { cwd: resolve(ctx.cwd ?? (await ctx.root()), opts.cwd) }
+                      : {}),
                   },
           ...(seconds === undefined ? {} : { timeout_s: seconds }),
           ...(Array.isArray(opts.allow) && opts.allow.length > 0
@@ -301,7 +312,10 @@ export function registerConnectorCommands(program: Command, ctx: ConnectorContex
         };
         const p = await place();
         await guard(() => p.store.put(id, entry));
-        const secrets = secretRefsOf(entry);
+        const secrets =
+          entry.transport.kind === "plugin"
+            ? await guard(async () => p.store.secretNames(id, entry))
+            : secretRefsOf(entry);
         ctx.out(
           `added ${id} to the node's catalog; it serves nothing until you approve it: kodel connector approve ${id}\n`,
         );
@@ -335,10 +349,25 @@ export function registerConnectorCommands(program: Command, ctx: ConnectorContex
       ctx.requireHuman();
       const p = await place();
       const entry = await entryOf(p, id);
-      const config = await guard(() => p.store.configHash(id, entry));
+      // A plugin is read once: what is shown is what the approval pins.
+      const t = entry.transport;
+      const inspected =
+        t.kind === "plugin"
+          ? await guard(() => inspectToolsPlugin(id, t, p.store.base))
+          : undefined;
+      const config =
+        inspected === undefined ? connectorConfigHash(entry) : pluginConfigHash(entry, inspected);
       const before = await p.store.readApproval(id).catch(() => undefined);
       ctx.out(`${id}${entry.title ? `  ${entry.title}` : ""}  ${entry.transport.kind}\n`);
       for (const line of transportLines(entry)) ctx.out(`${line}\n`);
+      if (inspected !== undefined) {
+        // What the plugin's code may read and where it says it talks: the person approves that too.
+        const m = inspected.manifest;
+        ctx.out(
+          `  reads      ${m.env.length === 0 ? "no variable" : `${m.env.join(", ")} (secrets of the project or the node)`}\n`,
+        );
+        ctx.out(`  talks to   ${m.network.length === 0 ? "no host" : m.network.join(", ")}\n`);
+      }
       if (before !== undefined && before.config !== config) {
         ctx.out("  changed since the last approval: how it is reached\n");
       }

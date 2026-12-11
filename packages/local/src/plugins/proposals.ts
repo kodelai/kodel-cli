@@ -75,7 +75,7 @@ export async function proposePlugin(
       `${MAX_PLUGIN_PROPOSALS} proposals of plugins already wait for the person; propose more after they decided`,
     );
   }
-  const record: PluginProposal = recordSchema.parse({
+  const parsed = recordSchema.safeParse({
     v: PLUGIN_PROPOSAL_VERSION,
     id: `pp_${randomBytes(6).toString("hex")}`,
     kind: input.kind,
@@ -85,6 +85,14 @@ export async function proposePlugin(
     by: input.by,
     proposed_at: (options.now?.() ?? new Date()).toISOString(),
   });
+  if (!parsed.success) {
+    const first = parsed.error.issues[0];
+    throw new KodelError(
+      "INVALID_ARGUMENTS",
+      `the proposal cannot be kept: ${[...(first?.path ?? [])].join(".") || "it"}: ${first?.message ?? "invalid"}`,
+    );
+  }
+  const record: PluginProposal = parsed.data;
   await mkdir(folderOf(base), { recursive: true, mode: 0o700 });
   await writeAtomic(fileOf(base, record.id), `${JSON.stringify(record, null, 1)}\n`);
   return record;

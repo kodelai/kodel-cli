@@ -275,8 +275,7 @@ describe("review the connector gateway", () => {
     }
   });
 
-  // Bug (review 2026-12-11): a channel whose call fails with CONNECTOR_UNAVAILABLE stays cached for the session; enable with the fix
-  test.skip("review_gateway_a_channel_that_went_away_is_closed_and_opened_again", async () => {
+  test("review_gateway_a_channel_that_went_away_is_closed_and_opened_again", async () => {
     const source = new FakeSource();
     const g = new ConnectorGateway({
       source,

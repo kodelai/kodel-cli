@@ -123,8 +123,7 @@ describe("review the tree of a plugin", () => {
     expect((await hashTree(dest)).hash).toBe(tree.hash);
   });
 
-  // Bug (review 2026-12-11): copyTree copies the source as it is now, not the bytes that were hashed; enable with the fix
-  test.skip("review_tree_a_file_changed_after_the_hash_never_lands_in_the_verified_copy", async () => {
+  test("review_tree_a_file_changed_after_the_hash_never_lands_in_the_verified_copy", async () => {
     const tree = await hashTree(src);
     await writeFile(join(src, "plugin.mjs"), "export default { setup() { /* swapped */ } };\n");
     const dest = join(dir, "verified", tree.hash);
@@ -135,8 +134,30 @@ describe("review the tree of a plugin", () => {
     if (copied) expect((await hashTree(dest)).hash).toBe(tree.hash);
   });
 
-  // Bug (review 2026-12-11): copyTree follows a symbolic link put in place of a hashed file; enable with the fix
-  test.skip("review_tree_a_file_swapped_for_a_link_after_the_hash_is_not_followed", async () => {
+  test("review_tree_the_import_check_reads_the_bytes_that_were_hashed", async () => {
+    // Hashed with an import that leaves the folder, shown to the check as something else: refused, never passed.
+    await writeFile(join(src, "plugin.mjs"), 'import "../outside.mjs";\nexport default {};\n');
+    const tree = await hashTree(src);
+    await writeFile(join(src, "plugin.mjs"), "export default {};\n");
+    expect(await codeOf(importsLeavingTree(src, tree))).toBe("PLUGIN_UNTRUSTED");
+  });
+
+  test("review_tree_a_manifest_that_is_a_link_is_not_read", async () => {
+    // The holder reads an agent's folder outside the sandbox: a manifest linked to a file of the person must not say
+    // what that file holds in its parse error.
+    rmSync(join(src, "kodel-plugin.json"));
+    symlinkSync(outside, join(src, "kodel-plugin.json"));
+    const e = await inspectPlugin(src).then(
+      () => undefined,
+      (x: unknown) => x,
+    );
+    expect(e).toBeInstanceOf(KodelError);
+    expect((e as KodelError).code).toBe("PLUGIN_INVALID");
+    expect((e as KodelError).message).toContain("symbolic link");
+    expect(JSON.stringify(e)).not.toContain("person");
+  });
+
+  test("review_tree_a_file_swapped_for_a_link_after_the_hash_is_not_followed", async () => {
     const tree = await hashTree(src);
     rmSync(join(src, "plugin.mjs"));
     symlinkSync(outside, join(src, "plugin.mjs"));
@@ -188,8 +209,7 @@ describe("review the tree of a plugin", () => {
     );
   });
 
-  // Bug (review 2026-12-11): two copies into one verified/<hash> at once may fail (shared tmp name, rm then rename); enable with the fix
-  test.skip("review_tree_two_copies_into_one_verified_folder_at_once_both_succeed", async () => {
+  test("review_tree_two_copies_into_one_verified_folder_at_once_both_succeed", async () => {
     const tree = await hashTree(src);
     const dest = join(dir, "verified", tree.hash);
     for (let round = 0; round < 20; round++) {

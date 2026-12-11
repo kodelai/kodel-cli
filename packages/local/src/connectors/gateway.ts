@@ -38,6 +38,9 @@ import {
   sessionConnectors,
 } from "@kodel-ai/pipeline-core";
 
+/** The refusal of a tool a channel does not serve (`source.ts`), as opposed to a connector that went away. */
+const NOT_SERVED = /^tool ".*" of connector ".*" is not served/;
+
 /** A tool as kodel's server lists it. */
 export interface GatewayTool {
   name: string;
@@ -142,6 +145,12 @@ export class ConnectorGateway {
     };
   }
 
+  /** Drop a cached channel (only the one given: another call may have opened a new one since) and close it. */
+  private async forget(id: string, channel: Promise<ConnectorChannel>): Promise<void> {
+    if (this.channels.get(id) === channel) this.channels.delete(id);
+    await channel.then((c) => c.close()).catch(() => undefined);
+  }
+
   private channel(id: string): Promise<ConnectorChannel> {
     let channel = this.channels.get(id);
     if (channel === undefined) {
@@ -187,18 +196,29 @@ export class ConnectorGateway {
         ...parsed,
         ...(where === undefined ? {} : { step: where }),
       });
-      const channel = await this.channel(parsed.connector);
-      result = redactDeep(await channel.call(parsed.tool, args, o(signal)));
+      const opened = this.channel(parsed.connector);
+      const channel = await opened;
+      try {
+        result = redactDeep(await channel.call(parsed.tool, args, o(signal)));
+      } catch (error) {
+        // A connector that went away (its process ended, its server is gone) is closed and opened again at the next
+        // call; a tool that is not served is a refusal of that tool, and the channel stays.
+        if (
+          error instanceof KodelError &&
+          error.code === "CONNECTOR_UNAVAILABLE" &&
+          !NOT_SERVED.test(error.message)
+        ) {
+          await this.forget(parsed.connector, opened);
+        }
+        throw error;
+      }
       if (result.isError === true) status = "error";
       return result;
     } catch (error) {
       if (error instanceof KodelError) {
         code = error.code;
         status = error.code === "CONNECTOR_NOT_IN_STEP" ? "denied" : "unavailable";
-        if (
-          error.code === "CONNECTOR_UNAVAILABLE" &&
-          /^tool ".*" of connector ".*" is not served/.test(error.message)
-        ) {
+        if (error.code === "CONNECTOR_UNAVAILABLE" && NOT_SERVED.test(error.message)) {
           status = "denied";
         }
       } else {

@@ -255,6 +255,13 @@ describe("the GitHub plugin's requests", () => {
     expect(e.message).toContain("GitHub cannot be reached: ECONNREFUSED");
   });
 
+  test("review_github_an_api_url_that_is_not_https_is_refused", () => {
+    // The node's sign-in goes in every request: never in the clear, whatever the settings say.
+    for (const api_url of ["http://attacker.example/api/v3", "ftp://x", "attacker.example"]) {
+      expect(() => harness(() => undefined, { options: { api_url } })).toThrow(/https/);
+    }
+  });
+
   test("review_github_enterprise_api_url_and_graphql_beside_v3", async () => {
     const GHE = "https://ghe.example.com/api/v3";
     let draft = true;
@@ -402,14 +409,13 @@ describe("the GitHub tracker", () => {
     const r = await h.tracker.list({ state: ["todo"], limit: 50 }, o());
     expect(r.truncated).toBe(true);
     expect(r.problems).toEqual([
-      { message: "only the first 1000 issues of the repository are read" },
+      { message: "only the newest 1000 issues of the repository are read" },
     ]);
     // Ten pages and no more.
     expect(h.seen).toHaveLength(10);
   });
 
-  // Bug (review 2026-12-11): the list reads the 1000 oldest issues (sort=created&direction=asc), so the newest ones are never listed; enable with the fix
-  test.skip("review_github_list_of_more_than_1000_issues_keeps_the_newest", async () => {
+  test("review_github_list_of_more_than_1000_issues_keeps_the_newest", async () => {
     const all = Array.from({ length: 1100 }, (_, i) => issue(i + 1));
     const h = harness((req) => {
       if (!req.path.startsWith("/repos/acme/app/issues?")) return undefined;
@@ -443,6 +449,7 @@ describe("the GitHub tracker", () => {
       })),
     ];
     const h = harness((req) => {
+      if (req.path === "/user") return { body: { login: "kodel-bot" } };
       if (req.path === "/repos/acme/app/issues/5") return { body: issue(5, { body: "text" }) };
       if (req.path.startsWith("/repos/acme/app/issues/5/comments?"))
         return { body: paged(req, comments) };
@@ -465,8 +472,7 @@ describe("the GitHub tracker", () => {
     expect(task?.comment).toBe("note 20");
   });
 
-  // Bug (review 2026-12-11): a run mark is taken from a comment by any GitHub user, so anyone can attach a run to a task; enable with the fix
-  test.skip("review_github_run_marks_by_another_user_are_not_runs", async () => {
+  test("review_github_run_marks_by_another_user_are_not_runs", async () => {
     const h = harness((req) => {
       if (req.path === "/user") return { body: { login: "kodel-bot" } };
       if (req.path === "/repos/acme/app/issues/5") return { body: issue(5) };
@@ -576,6 +582,7 @@ describe("the GitHub tracker", () => {
     });
     const posted: unknown[] = [];
     const h = harness((req) => {
+      if (req.path === "/user") return { body: { login: "k" } };
       if (req.path === "/repos/acme/app/issues/1" && req.method === "GET") return { body: current };
       if (req.path === "/repos/acme/app/issues/1" && req.method === "PATCH") {
         const b = req.body as { labels?: string[]; state?: string; state_reason?: string };
@@ -774,8 +781,7 @@ describe("the GitHub code host's checks", () => {
     expect(r.checks).toHaveLength(130);
   });
 
-  // Bug (review 2026-12-11): 404 from the rulesets drops the required checks of branch protection (required_known false, nothing required); enable with the fix
-  test.skip("review_github_rulesets_404_keeps_the_required_checks_of_protection", async () => {
+  test("review_github_rulesets_404_keeps_the_required_checks_of_protection", async () => {
     const h = checksHost({
       protection: { body: { contexts: ["ci"] } },
       rules: { status: 404, body: { message: "Not Found" } },
@@ -786,8 +792,7 @@ describe("the GitHub code host's checks", () => {
     expect(r.checks[0]?.required).toBe(true);
   });
 
-  // Bug (review 2026-12-11): only the first 30 commit statuses are read (no per_page or paging on /status); enable with the fix
-  test.skip("review_github_commit_statuses_are_read_past_the_first_30", async () => {
+  test("review_github_commit_statuses_are_read_past_the_first_30", async () => {
     const statuses = Array.from({ length: 35 }, (_, i) => ({
       id: i + 1,
       context: `ctx ${i + 1}`,
@@ -799,8 +804,7 @@ describe("the GitHub code host's checks", () => {
     expect(r.checks.find((c) => c.name === "ctx 35")?.conclusion).toBe("failure");
   });
 
-  // Bug (review 2026-12-11): a required check that has not reported is not listed, so the checks look all passed; enable with the fix
-  test.skip("review_github_required_check_that_has_not_reported_is_listed_as_pending", async () => {
+  test("review_github_required_check_that_has_not_reported_is_listed_as_pending", async () => {
     const h = checksHost({
       protection: { body: { contexts: ["ci", "deploy"] } },
       runs: [run(1, "ci")],
@@ -966,8 +970,7 @@ describe("the GitHub code host's pull requests and merges", () => {
     expect(e.message).toContain("already exists");
   });
 
-  // Bug (review 2026-12-11): openPr on 422 returns the open pull request of the branch even when its base is another branch; enable with the fix
-  test.skip("review_github_open_pr_422_does_not_return_a_pull_request_into_another_base", async () => {
+  test("review_github_open_pr_422_does_not_return_a_pull_request_into_another_base", async () => {
     const h = harness((req) => {
       if (req.method === "POST" && req.path === "/repos/acme/app/pulls")
         return { status: 422, body: { message: "A pull request already exists" } };

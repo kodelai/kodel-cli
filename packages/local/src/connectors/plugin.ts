@@ -10,14 +10,16 @@
  *   writes its own storage folder, with only the variables its manifest declares, from the secrets by those names.
  */
 import { createHash } from "node:crypto";
-import { homedir } from "node:os";
-import { join } from "node:path";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
+import { basename, join } from "node:path";
 import {
   type CatalogEntry,
   type ConnectorCallResult,
   type ConnectorTool,
   connectorConfigText,
   KodelError,
+  type ProcessSandbox,
 } from "@kodel-ai/pipeline-core";
 import {
   PLUGIN_VERSION_REF,
@@ -82,7 +84,10 @@ export const pluginTools = (manifest: PluginManifest): ConnectorTool[] =>
     ...(t.read_only === undefined ? {} : { read_only: t.read_only }),
   }));
 
-/** Keep the copy of the code the person approved: the one that runs. */
+/**
+ * Keep the copy of the code the person approved: the one that runs. It is made of the bytes `inspected` hashed (a file
+ * changed since is refused, `PLUGIN_UNTRUSTED`), so `verified/<hash>` always holds the tree of that hash.
+ */
 export async function keepVerifiedCopy(base: string, inspected: InspectedPlugin): Promise<string> {
   const dest = new PluginStore(base).verifiedDir(inspected.tree.hash);
   let have: string | undefined;
@@ -99,6 +104,8 @@ export interface PluginConnectInput {
   id: string;
   entry: CatalogEntry;
   base: string;
+  /** The hash the person's approval pins (`ConnectorApproval.config`): the code that runs must be of it. */
+  approved: string;
   /** The values of the variables the manifest declares, by name, from the secrets. */
   secrets(names: readonly string[]): Promise<Record<string, string>>;
   env?: Record<string, string | undefined>;
@@ -109,15 +116,31 @@ export interface PluginConnectInput {
 export async function connectToolsPlugin(input: PluginConnectInput): Promise<McpConnection> {
   const t = input.entry.transport;
   if (t.kind !== "plugin") throw new Error("not a plugin connector");
-  const inspected = await inspectToolsPlugin(input.id, t, input.base);
-  const checked = validateOptions(inspected.manifest.options, t.options);
-  if (!checked.ok) {
-    throw new KodelError(
-      "CONNECTOR_UNAVAILABLE",
-      `connector "${input.id}": its options do not fit its plugin: ${checked.issues.join("; ")}`,
+  const unavailable = (why: string) =>
+    new KodelError("CONNECTOR_UNAVAILABLE", `connector "${input.id}": ${why}`);
+  // One reading of the folder is checked against the approval and is what is copied and run: code swapped after the
+  // check never runs.
+  let inspected: InspectedPlugin;
+  try {
+    inspected = await inspectToolsPlugin(input.id, t, input.base);
+  } catch (error) {
+    throw unavailable(error instanceof Error ? error.message : String(error));
+  }
+  if (pluginConfigHash(input.entry, inspected) !== input.approved) {
+    throw unavailable(
+      `its plugin changed since the person approved it: kodel connector approve ${input.id}`,
     );
   }
-  const root = await keepVerifiedCopy(input.base, inspected);
+  const checked = validateOptions(inspected.manifest.options, t.options);
+  if (!checked.ok) {
+    throw unavailable(`its options do not fit its plugin: ${checked.issues.join("; ")}`);
+  }
+  let root: string;
+  try {
+    root = await keepVerifiedCopy(input.base, inspected);
+  } catch (error) {
+    throw unavailable(error instanceof Error ? error.message : String(error));
+  }
   const store = new PluginStore(input.base);
   const { mkdir } = await import("node:fs/promises");
   await mkdir(store.storageDir(input.id), { recursive: true, mode: 0o700 });
@@ -160,7 +183,10 @@ export async function connectToolsPlugin(input: PluginConnectInput): Promise<Mcp
           Math.min(o.timeoutMs, timeouts.get(tool) ?? o.timeoutMs),
           o.signal,
         )) as ConnectorCallResult;
-        return { content: Array.isArray(result?.content) ? result.content : [] };
+        return {
+          content: Array.isArray(result?.content) ? result.content : [],
+          ...(result?.isError === true ? { isError: true } : {}),
+        };
       } catch (error) {
         // The tool's own failure is its error answer, with its message; the process going away is the connector's.
         if (error instanceof KodelError && error.code === "PLUGIN_FAILED") {
@@ -182,7 +208,7 @@ export async function connectToolsPlugin(input: PluginConnectInput): Promise<Mcp
 }
 
 export interface TryToolInput {
-  /** The plugin's folder as it is: nothing is approved or copied. */
+  /** The plugin's folder as it is: nothing is approved. It is read once, and that reading is copied and run. */
   folder: string;
   tool: string;
   args: Record<string, unknown>;
@@ -191,8 +217,14 @@ export interface TryToolInput {
   env?: Record<string, string>;
   /** The variables the host script and Node are found by (`KODEL_PLUGIN_HOST`, `KODEL_NODE`). */
   hostEnv?: Record<string, string | undefined>;
-  /** Its scratch folder (`host.storageDir`); a fresh one in the system's temporary folder when absent. */
+  /** Its scratch folder (`host.storageDir`); one in the try's own folder when absent (always, in a sandbox). */
   storageDir?: string;
+  /**
+   * The sandbox the try runs in, its area the try's own folder (the copy of the plugin, its host script, its scratch
+   * folder): an agent's plugin never runs with the node's rights (`plugin_try_tool`). Absent: Node's `--permission`
+   * alone, for the person's own `kodel plugin test`.
+   */
+  sandbox?: ProcessSandbox;
   signal?: AbortSignal;
 }
 
@@ -207,9 +239,11 @@ export interface TryToolResult {
 }
 
 /**
- * One call of a tool of a plugin folder, untrusted (TASK-YX58, `kodel plugin test --tool`, `plugin_try_tool` of the session that develops a plugin): the
- * process reads the folder as it is and writes a scratch folder, under Node's `--permission`, with only the variables
- * given. The arguments are checked against the tool's declared input first. Nothing is recorded or approved.
+ * One call of a tool of a plugin folder, untrusted (TASK-YX58, `kodel plugin test --tool`, `plugin_try_tool` of the
+ * session that develops a plugin). The folder is read once; a private copy of exactly those bytes runs (a link made in
+ * the folder afterwards is never followed), in the given sandbox and under Node's `--permission`, reading that copy and
+ * writing a scratch folder, with only the variables given. The arguments are checked against the tool's declared
+ * input first. Nothing is recorded or approved, and the try's folder is removed after it.
  */
 export async function tryPluginTool(input: TryToolInput): Promise<TryToolResult> {
   const started = Date.now();
@@ -237,50 +271,82 @@ export async function tryPluginTool(input: TryToolInput): Promise<TryToolResult>
   const options = validateOptions(manifest.options, input.options ?? {});
   if (!options.ok)
     return done({ ok: false, problem: `the options do not fit: ${options.issues.join("; ")}` });
-  const { mkdtemp } = await import("node:fs/promises");
-  const { tmpdir } = await import("node:os");
-  const storageDir =
-    input.storageDir ?? (await mkdtemp(join(tmpdir(), `kodel-try-${manifest.id}-`)));
   const env: Record<string, string> = {};
   for (const name of manifest.env) {
     const v = input.env?.[name];
     if (v !== undefined) env[name] = v;
   }
-  const proc = new PluginProcess({
-    plugin: manifest.id,
-    hostScript: defaultPluginHost(input.hostEnv ?? process.env),
-    root: inspected.root,
-    entry: join(inspected.root, ...manifest.entry.split("/")),
-    storageDir,
-    env,
-    options: options.options,
-    surfaces: ["tools"],
-    serve: ["tools"],
-    tools: (manifest.tools ?? []).map((t) => t.name),
-    onLog: (line) => log.push(line),
-  });
+  const area = await realpath(await mkdtemp(join(tmpdir(), `kodel-try-${manifest.id}-`)));
+  const sandbox = input.sandbox;
   try {
-    await proc.start();
-  } catch (error) {
-    return done({
-      ok: false,
-      problem: `it did not start: ${error instanceof Error ? error.message : String(error)}`,
+    const root = join(area, "plugin");
+    await copyTree(inspected.root, inspected.tree, root);
+    const storageDir =
+      sandbox === undefined && input.storageDir !== undefined
+        ? input.storageDir
+        : join(area, "storage");
+    await mkdir(storageDir, { recursive: true, mode: 0o700 });
+    let hostScript = defaultPluginHost(input.hostEnv ?? process.env);
+    if (sandbox !== undefined) {
+      // kodel's own folder may be closed to the sandbox (a checkout in the home folder): the host goes with the copy,
+      // named as the module it is, since no package.json beside it says so.
+      const copied = join(
+        area,
+        "host",
+        basename(hostScript).replace(/\.js$/, ".mjs").replace(/\.ts$/, ".mts"),
+      );
+      await mkdir(join(area, "host"), { recursive: true });
+      await writeFile(copied, await readFile(hostScript));
+      hostScript = copied;
+    }
+    const proc = new PluginProcess({
+      plugin: manifest.id,
+      hostScript,
+      root,
+      entry: join(root, ...manifest.entry.split("/")),
+      storageDir,
+      env,
+      options: options.options,
+      surfaces: ["tools"],
+      serve: ["tools"],
+      tools: (manifest.tools ?? []).map((t) => t.name),
+      onLog: (line) => log.push(line),
+      ...(sandbox === undefined
+        ? {}
+        : {
+            wrap: (spawn: { argv: string[]; cwd: string; env: Record<string, string> }) =>
+              sandbox.wrap({ ...spawn, area }),
+          }),
     });
-  }
-  try {
-    const result = (await proc.request(
-      "tools.call",
-      { name: input.tool, args: args.options },
-      (decl.timeout_s ?? 60) * 1000,
-      input.signal,
-    )) as ConnectorCallResult;
-    return done({
-      ok: true,
-      result: { content: Array.isArray(result?.content) ? result.content : [] },
-    });
-  } catch (error) {
-    return done({ ok: false, problem: error instanceof Error ? error.message : String(error) });
+    try {
+      await proc.start();
+    } catch (error) {
+      return done({
+        ok: false,
+        problem: `it did not start: ${error instanceof Error ? error.message : String(error)}`,
+      });
+    }
+    try {
+      const result = (await proc.request(
+        "tools.call",
+        { name: input.tool, args: args.options },
+        (decl.timeout_s ?? 60) * 1000,
+        input.signal,
+      )) as ConnectorCallResult;
+      return done({
+        ok: true,
+        result: {
+          content: Array.isArray(result?.content) ? result.content : [],
+          ...(result?.isError === true ? { isError: true } : {}),
+        },
+      });
+    } catch (error) {
+      return done({ ok: false, problem: error instanceof Error ? error.message : String(error) });
+    } finally {
+      await proc.stop();
+    }
   } finally {
-    await proc.stop();
+    await rm(area, { recursive: true, force: true });
+    await sandbox?.release(area).catch(() => undefined);
   }
 }
