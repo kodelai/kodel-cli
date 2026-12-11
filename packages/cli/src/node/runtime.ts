@@ -71,13 +71,12 @@ export interface BuiltWeb {
   api: WebApi;
   work: WorkHandle;
   redact: (text: string) => string;
-  mcp?: NodeWebProject["mcp"];
 }
 
 export interface OpenRuntimeInput<S extends RuntimeScope> {
   entry: RegistryEntry;
   scope: S;
-  /** Builds the page's API and MCP servers of the project (`projectWeb`). */
+  /** Builds the page's API of the project (`projectWeb`). */
   web(scope: S): Promise<BuiltWeb>;
   platform: NodeJS.Platform;
   environment: Record<string, string | undefined>;
@@ -173,7 +172,6 @@ export async function openProjectRuntime<S extends RuntimeScope>(
     id: entry.id,
     api: built.api,
     redact: built.redact,
-    ...(built.mcp === undefined ? {} : { mcp: built.mcp }),
     inbox: async (): Promise<InboxItem[]> => {
       const data = await reads.inbox?.();
       return redactDeep(

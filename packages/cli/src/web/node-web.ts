@@ -21,6 +21,7 @@ import {
   redactText,
 } from "@kodel-ai/pipeline-core";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { ManagerNodeToken } from "../manager-node-server";
 import type { ManagerService } from "../manager-service";
 import { plain } from "../plain";
 import type { AdminFailure, NodeAdmin } from "./admin";
@@ -37,6 +38,8 @@ import type { NodeConnectors } from "./connectors";
 import { DeviceStore } from "./devices";
 import { createForwardProxy } from "./forwards";
 import { type Assets, createHandler, type HandlerOptions, sameSite, type WebApi } from "./handler";
+import { McpSwitch, nodeMcpAccess } from "./mcp-access";
+import { NODE_MCP_PATH } from "./mcp-http";
 import type { NodePlugins } from "./plugins";
 import { startWebServer } from "./server";
 import { type McpToken, TokenStore } from "./tokens";
@@ -50,8 +53,6 @@ export interface NodeWebProject {
   api: WebApi;
   /** The project's redaction, its own rules included. */
   redact: (text: string) => string;
-  /** A manager server for one session of a token; present only when the node runs with `--mcp`. */
-  mcp?: (token: McpToken) => Promise<McpServer>;
   /** What waits for a person in this project. */
   inbox(): Promise<NodeInboxEntry[]>;
 }
@@ -132,7 +133,16 @@ export interface NodeWebOptions {
   port: number;
   /** The address the server is opened at from outside, behind a proxy or Tailscale. */
   url?: string;
+  /** `--mcp`: MCP access is on until the person switches it in the window (`web/mcp.json`). */
   mcp: boolean;
+  /**
+   * The node's manager over MCP (`/v1/node/mcp`) and what the window lists of it. Absent for `--demo`: the endpoint and
+   * the MCP access routes are then not found.
+   */
+  managerMcp?: {
+    serverFor(token: ManagerNodeToken): Promise<McpServer>;
+    catalog(): Promise<{ tools: { name: string; right: string }[]; connectors: string[] }>;
+  };
   /** Whether a person is at the terminal (a pairing code is shown only then); `io.interactive` when absent. */
   interactive?: boolean;
   /** The caller calls `announce` itself once the projects are open (`kodel daemon run`). */
@@ -235,7 +245,7 @@ export function fixedSource(
       started,
       build: "",
       url: "",
-      mcp: projects.some((p) => p.mcp !== undefined),
+      mcp: false,
       ask: false,
       ...node,
     }),
@@ -280,6 +290,10 @@ export async function startNodeWeb(io: WebIo, options: NodeWebOptions): Promise<
     void appendFile(auditFile, `${stamped}\n`, { mode: 0o600 }).catch(() => undefined);
   };
   const { source } = options;
+  const tokens = new TokenStore(dir);
+  const mcpSwitch = new McpSwitch(dir, options.mcp);
+  /** The address clients reach the node at, once it listens. */
+  let mainAddress: string | undefined;
   const handler = createHandler({
     source,
     devices,
@@ -295,9 +309,20 @@ export async function startNodeWeb(io: WebIo, options: NodeWebOptions): Promise<
     ...(options.readiness === undefined ? {} : { readiness: options.readiness }),
     ...(options.autostart === undefined ? {} : { autostart: options.autostart }),
     ...(options.selfUpdate === undefined ? {} : { selfUpdate: options.selfUpdate }),
+    ...(options.managerMcp === undefined
+      ? {}
+      : {
+          mcpAccess: nodeMcpAccess({
+            dir,
+            flag: options.mcp,
+            url: () => mainAddress,
+            catalog: options.managerMcp.catalog,
+            tokens,
+            mcpSwitch,
+          }),
+        }),
     remoteUrl: options.url !== undefined,
   });
-  const tokens = new TokenStore(dir);
   const loopbackHost = (host: string | undefined) =>
     host !== undefined && /^(localhost|127\.0\.0\.1|\[::1\])(:\d{1,5})?$/i.test(host);
   const hostAllowed =
@@ -317,16 +342,31 @@ export async function startNodeWeb(io: WebIo, options: NodeWebOptions): Promise<
     ...(hostAllowed === undefined ? {} : { hostAllowed }),
     ...(options.pollMs === undefined ? {} : { pollMs: options.pollMs }),
     ...(options.keepAliveMs === undefined ? {} : { keepAliveMs: options.keepAliveMs }),
-    ...(options.mcp
-      ? {
-          mcp: {
-            tokens,
-            originAllowed: (origin: string, host: string | undefined) =>
-              sameSite(origin, host, publicUrl),
-            audit,
-          },
-        }
-      : {}),
+    ...(options.managerMcp === undefined
+      ? {}
+      : (() => {
+          const managerMcp = options.managerMcp;
+          return {
+            mcp: {
+              tokens,
+              enabled: () => mcpSwitch.enabled(),
+              // What the token allows is read again at every call: a change in the window applies at the next one.
+              serverFor: (token: McpToken) =>
+                managerMcp.serverFor({
+                  snapshot: { rights: token.rights, projects: token.projects },
+                  current: async () => {
+                    const now = await tokens.get(token.id).catch(() => undefined);
+                    return now === undefined
+                      ? undefined
+                      : { rights: now.rights, projects: now.projects };
+                  },
+                }),
+              originAllowed: (origin: string, host: string | undefined) =>
+                sameSite(origin, host, publicUrl),
+              audit: (line: string) => audit(line),
+            },
+          };
+        })()),
   });
   try {
     await new Promise<void>((resolve, reject) => {
@@ -346,6 +386,7 @@ export async function startNodeWeb(io: WebIo, options: NodeWebOptions): Promise<
   })();
   const addresses = publicUrl ? [publicUrl.origin] : addressesOf(options.host, port);
   const main = addresses[0] ?? `http://127.0.0.1:${port}`;
+  mainAddress = main;
   await mkdir(dir, { recursive: true, mode: 0o700 });
   await rememberAddress(dir, main);
 
@@ -373,10 +414,10 @@ export async function startNodeWeb(io: WebIo, options: NodeWebOptions): Promise<
         "kodel: this address is not encrypted. Over Tailscale that is fine; on the open internet put a TLS proxy in front and pass --url https://... (docs/web.md)\n",
       );
     }
-    if (options.mcp) {
+    if (options.managerMcp !== undefined && (await mcpSwitch.enabled())) {
       const count = (await tokens.list().catch(() => [])).length;
       io.out(
-        `MCP (manager tools): ${main}/v1/projects/<id>/mcp for every project · ${count === 0 ? "no token yet: kodel web token add --name <client>" : `${count} token(s)`}\n`,
+        `MCP (the node's manager): ${main}${NODE_MCP_PATH} · ${count === 0 ? "no token yet: make one in the window (MCP access) or with kodel web token add --name <client>" : `${count} token(s)`}\n`,
       );
     }
     if (local?.ok) io.out(`local sign-in: ${plain(local.path)}\n`);

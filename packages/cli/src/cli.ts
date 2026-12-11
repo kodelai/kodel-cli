@@ -41,6 +41,7 @@ import {
   nodeProjectFolder,
   openTaskService,
   type ProjectRoot,
+  projectStamp,
   proposePlugin,
   readNodeRecord,
   readPluginProposal,
@@ -66,6 +67,7 @@ import {
 } from "@kodel-ai/local";
 import { MAX_PAYLOAD_BYTES, runHook } from "@kodel-ai/local/hooks";
 import {
+  connectorRight,
   connectorsOfStep,
   type Decision,
   deadBranchNote,
@@ -74,6 +76,7 @@ import {
   type JournalRecord,
   KodelError,
   type ManagerHost,
+  MCP_RIGHTS,
   type NewTask,
   NO_MANAGER_RIGHTS,
   needsApproval,
@@ -1213,6 +1216,11 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       scope?: ProjectScope;
       /** Never ask the client in a dialog, whatever `decisions.dialog` says (MCP over HTTP, TASK-JEGN AC-6). */
       noDialog?: boolean;
+      /**
+       * Build every decision tool of a manager, whatever `decisions.agent` says: the node's manager server checks who
+       * may call one (the committed config for this machine's manager, the token for a client over HTTP).
+       */
+      allDecisions?: boolean;
     },
   ) {
     const { role, readOnly, toolSet } = input;
@@ -1302,7 +1310,20 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
             dialog: readOnly ? false : fromConfig.dialog,
             agentDecisions: NO_AGENT_DECISIONS,
           }
-        : { waitHint, ...fromConfig };
+        : input.allDecisions === true && role === "manager"
+          ? {
+              waitHint,
+              ...fromConfig,
+              agentDecisions: {
+                gate: true,
+                pipelineChange: true,
+                cancelRun: true,
+                startTask: true,
+                stopAgent: true,
+                exec: true,
+              },
+            }
+          : { waitHint, ...fromConfig };
     if (noDecisions) {
       env.err(
         "kodel: --no-decisions: this server serves no decision tool and shows no dialog; a decisions.agent allowance of the project does not apply to it\n",
@@ -1512,12 +1533,11 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
    */
   async function projectWeb(
     scope: ProjectScope,
-    opts: { base: string; ask: boolean; mcp: boolean },
+    opts: { base: string; ask: boolean },
   ): Promise<{
     api: import("./web/handler").WebApi;
     work: import("./tui/decide").WorkHandle;
     redact: (text: string) => string;
-    mcp?: import("./web/command").ProjectMcp;
   }> {
     const { projectApi } = await import("./web/command");
     const { createDecisionTools } = await import("./tui/decide");
@@ -1728,47 +1748,10 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         }),
       };
     }
-    let mcp: import("./web/command").ProjectMcp | undefined;
-    if (opts.mcp) {
-      // The manager role, read-only for a read-only token: a client on another machine works
-      // no run. Each kind is built once, at its first session; every session gets its own server.
-      // The node builds this anew when the project's config changes (AC-22).
-      const resolved = await scope.project();
-      const kinds = new Map<boolean, ReturnType<typeof projectMcp>>();
-      const { createServer } = await import("./mcp-server");
-      mcp = async (token) => {
-        let parts = kinds.get(token.readOnly);
-        if (parts === undefined) {
-          parts = projectMcp(resolved, {
-            role: "manager",
-            readOnly: token.readOnly,
-            decisions: true,
-            waitHint: false,
-            noEngine: true,
-            // The HTTP client is on another machine: it is never shown a decision dialog.
-            noDialog: true,
-            toolSet: toolSetFor("manager", token.readOnly),
-            scope,
-          });
-          kinds.set(token.readOnly, parts);
-          // A server that could not be built is built again at the next session, and the
-          // person sees why where the server was started.
-          parts.catch((error: unknown) => {
-            kinds.delete(token.readOnly);
-            env.err(
-              `kodel: the MCP tools cannot be served: ${plain(error instanceof Error ? error.message : String(error))}\n`,
-            );
-          });
-        }
-        const p = await parts;
-        return createServer(p.host, pkg.version, p.tasks, p.runLink, p.options);
-      };
-    }
     return {
       api,
       work: tools.work,
       redact: (text) => h.historyRedact(text),
-      ...(mcp === undefined ? {} : { mcp }),
     };
   }
 
@@ -1889,6 +1872,127 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     });
   }
 
+  /**
+   * What the node's manager server has of every project, the same for the manager session of this machine (stdio) and
+   * for a client over HTTP (`/v1/node/mcp`): the registry read at each call, each project's manager host, tasks,
+   * history, pipelines and decisions, the rights of the committed config, and the node's proposals of plugins. The
+   * caller adds who may call (a live holder or a token) and, for a session, its cards.
+   */
+  async function managerNodeDeps(input: {
+    base: string;
+    environment: Record<string, string | undefined>;
+    /** The manager session the server serves, for the journal of connector calls and the proposals; none over HTTP. */
+    session?: string;
+  }): Promise<
+    Omit<import("./manager-node-server").ManagerNodeDeps, "refusal" | "session" | "showCard"> & {
+      /** The connectors' tools as granted now, through the same gateway: a long-lived node lists them per session. */
+      connectorsNow?: () => Promise<ServedConnectors | undefined>;
+    }
+  > {
+    const { base, environment } = input;
+    type ProjectParts = {
+      host: ManagerHost;
+      tasks: TaskService | undefined;
+      pipeline: import("./manager-node-server").ProjectPipeline;
+    };
+    // Kept per project, and built again when its config or its settings change (AC-22): a node runs for days.
+    const { stampedCache } = await import("./stamped-cache");
+    const partsOf = stampedCache<{ id: string; path: string }, ProjectParts>({
+      key: (entry) => `${entry.id}\0${entry.path}`,
+      stamp: (entry) => projectStamp(entry.path, base),
+      build: async (entry) => {
+        const scope = scopeOfEntry({ id: entry.id, path: entry.path });
+        const made = await projectMcp(await scope.project(), {
+          role: "manager",
+          readOnly: false,
+          decisions: true,
+          // Every decision tool is built: the node's server says who may call one (the config or a token).
+          allDecisions: true,
+          waitHint: false,
+          noEngine: true,
+          noDialog: true,
+          toolSet: toolSetFor("manager", false),
+          scope,
+        });
+        const { managerPipeline } = await import("./mcp-server");
+        return {
+          host: (made.options.manager ?? {}) as ManagerHost,
+          tasks: made.tasks,
+          pipeline: managerPipeline(made.host, pkg.version, made.options),
+        };
+      },
+    });
+    // TASK-YX58: the connectors granted to the node's manager, called through the same gateway as a worker's.
+    let connectors: ServedConnectors | undefined;
+    let connectorsNow: (() => Promise<ServedConnectors | undefined>) | undefined;
+    try {
+      const { managerConnectorSource, ConnectorGateway } = await import("@kodel-ai/local");
+      const manager = managerConnectorSource(base, environment);
+      const gateway = new ConnectorGateway({
+        source: manager.source,
+        scope: manager.scope,
+        granted: async () =>
+          (await manager.source.list(manager.scope, { signal: AbortSignal.timeout(30_000) }))
+            .filter((c) => c.facts.grant !== undefined)
+            .map((c) => c.id),
+        journalDir: join(base, "connectors", "calls", "manager"),
+        ...(input.session === undefined ? {} : { session: input.session }),
+      });
+      connectors = { gateway, tools: await gateway.tools(AbortSignal.timeout(30_000)) };
+      const kept = connectors;
+      connectorsNow = async () => ({
+        gateway,
+        tools: await gateway.tools(AbortSignal.timeout(30_000)).catch(() => kept.tools),
+      });
+    } catch (error) {
+      env.err(
+        `kodel: the connectors are not served: ${plain(error instanceof Error ? error.message : String(error))}\n`,
+      );
+    }
+    return {
+      ...(connectors === undefined ? {} : { connectors }),
+      ...(connectorsNow === undefined ? {} : { connectorsNow }),
+      version: pkg.version,
+      projects: async () =>
+        (await readRegistry(base)).projects.map(({ id, path }) => ({ id, path })),
+      hostFor: async (entry) => (await partsOf(entry)).host,
+      tasksFor: async (entry) => (await partsOf(entry)).tasks,
+      pipelineFor: async (entry) => (await partsOf(entry)).pipeline,
+      rights: async (id) => {
+        const entry = (await readRegistry(base)).projects.find((p) => p.id === id);
+        if (entry === undefined)
+          return { rights: { ...NO_MANAGER_RIGHTS }, note: "not registered" };
+        return committedAgentRights({
+          root: entry.path,
+          storeRoot: nodeProjectFolder(base, entry.id),
+        });
+      },
+      pluginProposal: async (id) => {
+        const p = await readPluginProposal(base, id);
+        return p === undefined
+          ? undefined
+          : {
+              id: p.id,
+              kind: p.kind,
+              idea: p.idea,
+              why: p.why,
+              ...(p.project === undefined ? {} : { project: p.project }),
+              by: p.by.role,
+              ...(p.by.run === undefined ? {} : { run: p.by.run }),
+              proposed_at: p.proposed_at,
+            };
+      },
+      proposePlugin: (ask) =>
+        proposePlugin(base, {
+          ...ask,
+          by: {
+            role: "manager",
+            ...(input.session === undefined ? {} : { session: input.session }),
+          },
+        }),
+    };
+  }
+
   async function serveManagerNode(): Promise<void> {
     const environment = env.environment ?? process.env;
     const base = resolveBase(environment);
@@ -1902,76 +2006,18 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       if (!own.ok) return own.reason;
       return holderAlive(own.session.holder) ? undefined : holderGone(own.session.id).message;
     };
-    // What the manager server of one project has: its manager host and, when its tasks can be opened, its task service.
-    type ProjectParts = { host: ManagerHost; tasks: TaskService | undefined };
-    const parts = new Map<string, Promise<ProjectParts>>();
-    const partsOf = (entry: { id: string; path: string }): Promise<ProjectParts> => {
-      const key = `${entry.id}\0${entry.path}`;
-      let found = parts.get(key);
-      if (found === undefined) {
-        const scope = scopeOfEntry({ id: entry.id, path: entry.path });
-        found = (async () => {
-          const made = await projectMcp(await scope.project(), {
-            role: "manager",
-            readOnly: false,
-            decisions: true,
-            waitHint: false,
-            noEngine: true,
-            noDialog: true,
-            toolSet: toolSetFor("manager", false),
-            scope,
-          });
-          return {
-            host: (made.options.manager ?? {}) as ManagerHost,
-            tasks: made.tasks,
-          };
-        })();
-        found.catch(() => parts.delete(key));
-        parts.set(key, found);
-      }
-      return found;
-    };
-    // TASK-YX58: the connectors granted to the node's manager, called through the same gateway as a worker's.
-    let connectors: ServedConnectors | undefined;
     // Finds the session this server serves, for the records of its calls.
     refusal();
-    try {
-      const { managerConnectorSource, ConnectorGateway } = await import("@kodel-ai/local");
-      const manager = managerConnectorSource(base, environment);
-      const gateway = new ConnectorGateway({
-        source: manager.source,
-        scope: manager.scope,
-        granted: async () =>
-          (await manager.source.list(manager.scope, { signal: AbortSignal.timeout(30_000) }))
-            .filter((c) => c.facts.grant !== undefined)
-            .map((c) => c.id),
-        journalDir: join(base, "connectors", "calls", "manager"),
-        ...(own?.ok ? { session: own.session.id } : {}),
-      });
-      connectors = { gateway, tools: await gateway.tools(AbortSignal.timeout(30_000)) };
-    } catch (error) {
-      env.err(
-        `kodel: the connectors are not served: ${plain(error instanceof Error ? error.message : String(error))}\n`,
-      );
-    }
+    // A stdio server lives as long as its session: the connectors it found at start are the ones it lists.
+    const { connectorsNow: _, ...shared } = await managerNodeDeps({
+      base,
+      environment,
+      ...(own?.ok ? { session: own.session.id } : {}),
+    });
     const testSleepS = managerTestSleepFrom(process.env);
     const server = createManagerNodeServer({
-      ...(connectors === undefined ? {} : { connectors }),
+      ...shared,
       ...(testSleepS === undefined ? {} : { testSleepS }),
-      version: pkg.version,
-      projects: async () =>
-        (await readRegistry(base)).projects.map(({ id, path }) => ({ id, path })),
-      hostFor: async (entry) => (await partsOf(entry)).host,
-      tasksFor: async (entry) => (await partsOf(entry)).tasks,
-      rights: async (id) => {
-        const entry = (await readRegistry(base)).projects.find((p) => p.id === id);
-        if (entry === undefined)
-          return { rights: { ...NO_MANAGER_RIGHTS }, note: "not registered" };
-        return committedAgentRights({
-          root: entry.path,
-          storeRoot: nodeProjectFolder(base, entry.id),
-        });
-      },
       refusal,
       session: () => (own?.ok ? own.session.id : undefined),
       // The holder above this server keeps the card in its feed; it is reached on its socket, as `kodel agent` does.
@@ -1990,29 +2036,6 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         });
         await sessions.showCard(own.session.id, card);
       },
-      pluginProposal: async (id) => {
-        const p = await readPluginProposal(base, id);
-        return p === undefined
-          ? undefined
-          : {
-              id: p.id,
-              kind: p.kind,
-              idea: p.idea,
-              why: p.why,
-              ...(p.project === undefined ? {} : { project: p.project }),
-              by: p.by.role,
-              ...(p.by.run === undefined ? {} : { run: p.by.run }),
-              proposed_at: p.proposed_at,
-            };
-      },
-      proposePlugin: (input) =>
-        proposePlugin(base, {
-          ...input,
-          by: {
-            role: "manager",
-            ...(own?.ok ? { session: own.session.id } : {}),
-          },
-        }),
     });
     await server.connect(new StdioServerTransport());
     await new Promise<void>((resolve) => {
@@ -2660,7 +2683,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     )
     .option(
       "--mcp",
-      "serve the manager's MCP tools at /v1/projects/<id>/mcp to clients that carry a token (kodel web token add)",
+      "turn MCP access on (the node's manager at /v1/node/mcp, for clients with a token) until it is switched in the window",
     )
     .option("--demo", "serve sample runs on the page; reads and writes no registry and no record")
     .option(
@@ -2796,8 +2819,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
             openProjectRuntime({
               entry,
               scope: scopeOfEntry(entry),
-              web: (scope) =>
-                projectWeb(scope, { base, ask: opts.ask === true, mcp: opts.mcp === true }),
+              web: (scope) => projectWeb(scope, { base, ask: opts.ask === true }),
               platform,
               environment,
               base,
@@ -2948,6 +2970,52 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                   )?.path,
                 secretsChanged: () => refreshWithheldVariables(base, environment),
               }),
+              // MCP access (`/v1/node/mcp`): the node's manager for a client with a token, as far as the token allows.
+              managerMcp: (() => {
+                type Shared = Awaited<ReturnType<typeof managerNodeDeps>>;
+                let shared: Promise<Shared> | undefined;
+                const deps = (): Promise<Shared> =>
+                  (shared ??= managerNodeDeps({ base, environment }).catch((error: unknown) => {
+                    shared = undefined;
+                    throw error;
+                  }));
+                return {
+                  serverFor: async (token) => {
+                    const { createManagerNodeServer } = await import("./manager-node-server");
+                    const { connectorsNow, ...shared } = await deps();
+                    // A connector granted or taken away since the node started is listed as it is now.
+                    const connectors = (await connectorsNow?.()) ?? shared.connectors;
+                    return createManagerNodeServer({
+                      ...shared,
+                      ...(connectors === undefined ? {} : { connectors }),
+                      // The token is the right to call; there is no holder to be alive.
+                      refusal: () => undefined,
+                      token,
+                    });
+                  },
+                  catalog: async () => {
+                    const { MANAGER_NODE_TOOL_NAMES, rightOfTool } = await import(
+                      "./manager-node-server"
+                    );
+                    const shared = await deps();
+                    const connectorTools =
+                      (await shared.connectorsNow?.())?.tools ?? shared.connectors?.tools ?? [];
+                    return {
+                      tools: [
+                        ...MANAGER_NODE_TOOL_NAMES.flatMap((name) => {
+                          const right = rightOfTool(name);
+                          return right === undefined ? [] : [{ name, right }];
+                        }),
+                        ...connectorTools.map((tool) => ({
+                          name: tool.name,
+                          right: connectorRight(tool.connector),
+                        })),
+                      ],
+                      connectors: [...new Set(connectorTools.map((tool) => tool.connector))].sort(),
+                    };
+                  },
+                };
+              })(),
               autostart: async (input) => {
                 const paused = await setAutostartPause(base, input);
                 // Held at once, by a cycle already going too: the next look would read it up to 5 s later.
@@ -3661,22 +3729,51 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
   const token = web
     .command("token")
     .description(
-      "The tokens MCP clients send to the node's MCP endpoints (kodel daemon run --mcp)",
+      "The tokens MCP clients send to the node's MCP endpoint (/v1/node/mcp); the window's MCP access does the same",
     );
 
   token
     .command("add")
     .description("Make a token for one MCP client; it is shown once")
     .requiredOption("--name <name>", "what the client is, to know it again in the list")
-    .option("--read-only", "serve the client only the manager's tools that write nothing")
-    .action(async (opts: { name: string; readOnly?: boolean }) => {
-      requireHuman();
-      const { tokenAddCommand } = await import("./web/command");
-      await tokenAddCommand(env, resolveBase(env.environment ?? process.env), {
-        name: opts.name,
-        readOnly: opts.readOnly === true,
-      });
-    });
+    .option(
+      "--allow <groups>",
+      `what the client may do, comma-separated (${MCP_RIGHTS.join(", ")}, connector:<id>); everything by default, the tools a new kodel adds included`,
+    )
+    .option("--read-only", "let the client only see: the same as --allow see")
+    .option("--project <ids>", "the projects it sees, comma-separated; every one by default")
+    .action(
+      async (opts: { name: string; allow?: string; readOnly?: boolean; project?: string }) => {
+        requireHuman();
+        const { tokenAddCommand } = await import("./web/command");
+        const { cleanProjects, cleanRights } = await import("./web/tokens");
+        const list = (text: string) =>
+          text
+            .split(",")
+            .map((part) => part.trim())
+            .filter((part) => part !== "");
+        if (opts.allow !== undefined && opts.readOnly === true)
+          throw new UserError("--allow and --read-only say the same thing twice: give one");
+        const rights =
+          opts.readOnly === true
+            ? ["see"]
+            : opts.allow === undefined
+              ? "all"
+              : cleanRights(list(opts.allow));
+        if (rights === undefined)
+          throw new UserError(
+            `--allow takes groups of ${MCP_RIGHTS.join(", ")} or connector:<id>, comma-separated`,
+          );
+        const projects = opts.project === undefined ? "all" : cleanProjects(list(opts.project));
+        if (projects === undefined)
+          throw new UserError("--project takes project ids, comma-separated");
+        await tokenAddCommand(env, resolveBase(env.environment ?? process.env), {
+          name: opts.name,
+          rights,
+          projects,
+        });
+      },
+    );
 
   token
     .command("ls")

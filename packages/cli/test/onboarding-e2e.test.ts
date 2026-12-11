@@ -123,7 +123,7 @@ describe("onboard the desktop's first steps against a real node", () => {
       const folder = join(outside, "app");
       mkdirSync(folder);
       const tokens = new TokenStore(join(stateDir, "web"));
-      const { token } = await tokens.add({ name: "laptop", readOnly: false });
+      const { token } = await tokens.add({ name: "laptop", rights: "all", projects: "all" });
       const env = { ...withoutEngine(process.env), KODEL_STATE_DIR: stateDir };
       child = spawn("bun", [main, "daemon", "run", "--mcp", "--port", "0", "--host", "127.0.0.1"], {
         env,
@@ -139,7 +139,7 @@ describe("onboard the desktop's first steps against a real node", () => {
       let base = "";
       await until("the node's address and socket", () => {
         socket = /local sign-in: (\S+)/.exec(out)?.[1] ?? "";
-        base = /MCP \(manager tools\): (\S+)\/v1\/projects\/<id>\/mcp/.exec(out)?.[1] ?? "";
+        base = /MCP \(the node's manager\): (\S+)\/v1\/node\/mcp/.exec(out)?.[1] ?? "";
         return socket !== "" && base !== "" && existsSync(socket);
       });
 
@@ -177,10 +177,10 @@ describe("onboard the desktop's first steps against a real node", () => {
         "ready",
       ]);
 
-      // A manager session opens on the new project (its MCP endpoint takes the token).
+      // A manager session opens on the node (its MCP endpoint takes the token) and sees the new project.
       const manager = new Client({ name: "test", version: "1" });
       await manager.connect(
-        new StreamableHTTPClientTransport(new URL(`${base}/v1/projects/app/mcp`), {
+        new StreamableHTTPClientTransport(new URL(`${base}/v1/node/mcp`), {
           requestInit: { headers: { authorization: `Bearer ${token}` } },
         }),
       );

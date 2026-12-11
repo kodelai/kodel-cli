@@ -1,7 +1,7 @@
 /**
- * The manager's tools over HTTP (T-44): a client carries a token a person made at a terminal; a token is
- * kept only as a hash; a session belongs to the token that opened it; a page of another site, a wrong
- * token and a revoked one are refused; the server a token gets is the manager, read-only when the token is.
+ * The node's manager over HTTP (T-44, `/v1/node/mcp`): a client carries a token a person made in the window or at a
+ * terminal; a token is kept only as a hash; a session belongs to the token that opened it; a page of another site, a
+ * wrong token and a revoked one are refused; the server a token gets is the node's manager, as far as the token allows.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
@@ -30,14 +30,49 @@ afterEach(async () => {
 describe("tokens", () => {
   test("t44_mcp_token_is_kept_only_as_a_hash", async () => {
     const store = new TokenStore(dir);
-    const { token, info } = await store.add({ name: "laptop", readOnly: true });
+    const { token, info } = await store.add({ name: "laptop", rights: ["see"], projects: "all" });
     expect(token.startsWith("kodel_")).toBe(true);
     expect(await readFile(join(dir, "tokens.json"), "utf8")).not.toContain(token.split("_")[2]);
-    expect(await store.verify(token)).toMatchObject({ id: info.id, readOnly: true });
+    expect(await store.verify(token)).toMatchObject({
+      id: info.id,
+      rights: ["see"],
+      projects: "all",
+    });
     expect(await store.verify(`${token}x`)).toBeUndefined();
     expect(await store.verify(undefined)).toBeUndefined();
     expect(await store.revoke(info.id)).toBe(true);
     expect(await store.verify(token)).toBeUndefined();
+  });
+
+  test("mcpa_token_rights_and_projects_change_in_place", async () => {
+    const store = new TokenStore(dir);
+    const { token, info } = await store.add({ name: "laptop", rights: "all", projects: "all" });
+    const changed = await store.update(info.id, { rights: ["tasks"], projects: ["etude"] });
+    expect(changed).toMatchObject({ id: info.id, rights: ["tasks"], projects: ["etude"] });
+    // the same secret still works, with what it allows now
+    expect(await store.verify(token)).toMatchObject({ rights: ["tasks"], projects: ["etude"] });
+    expect(await store.update("000000000000", { name: "x" })).toBeUndefined();
+  });
+
+  test("mcpa_a_token_kept_before_rights_is_read_narrowly", async () => {
+    const at = 1_765_000_000_000;
+    await writeFile(
+      join(dir, "tokens.json"),
+      JSON.stringify({
+        v: 1,
+        tokens: [
+          { id: "aaaaaaaaaaaa", name: "phone", hash: "00", createdAt: at, readOnly: true },
+          { id: "bbbbbbbbbbbb", name: "laptop", hash: "00", createdAt: at, readOnly: false },
+          { id: "cccccccccccc", name: "odd", hash: "00", createdAt: at, rights: ["root"] },
+        ],
+      }),
+    );
+    const list = await new TokenStore(dir).list();
+    expect(list.map((t) => [t.name, t.rights, t.projects])).toEqual([
+      ["phone", [], "all"],
+      ["laptop", [], "all"],
+      ["odd", [], "all"],
+    ]);
   });
 
   test("t44_mcp_token_file_of_a_newer_kodel_is_refused", async () => {
@@ -71,7 +106,9 @@ async function endpoint(audit: string[] = [], sweepMs?: number) {
       made.push(token);
       const server = new McpServer({ name: "kodel", version: "test" });
       server.registerTool("who", { description: "who" }, async () => ({
-        content: [{ type: "text", text: `${token.name}${token.readOnly ? " read-only" : ""}` }],
+        content: [
+          { type: "text", text: `${token.name}${token.rights === "all" ? "" : " limited"}` },
+        ],
       }));
       return server;
     },
@@ -89,7 +126,7 @@ async function endpoint(audit: string[] = [], sweepMs?: number) {
   await new Promise<void>((resolve) => http.listen(0, "127.0.0.1", () => resolve()));
   const address = http.address();
   const port = typeof address === "object" && address !== null ? address.port : 0;
-  const url = new URL(`http://127.0.0.1:${port}/mcp`);
+  const url = new URL(`http://127.0.0.1:${port}/v1/node/mcp`);
   const close = async () => {
     await mcp.close();
     http.closeAllConnections();
@@ -130,7 +167,7 @@ const INIT = {
   },
 };
 
-describe("the /mcp endpoint", () => {
+describe("the /v1/node/mcp endpoint", () => {
   test("t44_mcp_needs_a_token_and_says_so", async () => {
     const e = await endpoint();
     try {
@@ -161,7 +198,7 @@ describe("the /mcp endpoint", () => {
   test("t44_mcp_page_of_another_site_is_refused", async () => {
     const e = await endpoint();
     try {
-      const { token } = await e.tokens.add({ name: "laptop", readOnly: false });
+      const { token } = await e.tokens.add({ name: "laptop", rights: "all", projects: "all" });
       const answer = await post(
         e.url,
         { authorization: `Bearer ${token}`, origin: "https://evil.example" },
@@ -178,11 +215,11 @@ describe("the /mcp endpoint", () => {
     const audit: string[] = [];
     const e = await endpoint(audit);
     try {
-      const { token } = await e.tokens.add({ name: "laptop", readOnly: true });
+      const { token } = await e.tokens.add({ name: "laptop", rights: ["see"], projects: "all" });
       const client = await connect(e.url, token);
       const answer = await client.callTool({ name: "who", arguments: {} });
-      expect(JSON.stringify(answer.content)).toContain("laptop read-only");
-      expect(e.made.map((t) => t.readOnly)).toEqual([true]);
+      expect(JSON.stringify(answer.content)).toContain("laptop limited");
+      expect(e.made.map((t) => t.rights)).toEqual([["see"]]);
       expect(audit.some((l) => l.includes("opened an MCP session"))).toBe(true);
       expect(audit.some((l) => l.endsWith("called who"))).toBe(true);
       expect(e.mcp.size()).toBe(1);
@@ -196,7 +233,11 @@ describe("the /mcp endpoint", () => {
     const audit: string[] = [];
     const e = await endpoint(audit);
     try {
-      const { info, token } = await e.tokens.add({ name: "laptop", readOnly: false });
+      const { info, token } = await e.tokens.add({
+        name: "laptop",
+        rights: "all",
+        projects: "all",
+      });
       const id = info.id;
       const client = await connect(e.url, token);
       // The fake server does not serve the tool: the call is audited all the same, before it is answered.
@@ -224,8 +265,8 @@ describe("the /mcp endpoint", () => {
   test("t44_mcp_session_belongs_to_the_token_that_opened_it", async () => {
     const e = await endpoint();
     try {
-      const mine = await e.tokens.add({ name: "laptop", readOnly: false });
-      const other = await e.tokens.add({ name: "other", readOnly: false });
+      const mine = await e.tokens.add({ name: "laptop", rights: "all", projects: "all" });
+      const other = await e.tokens.add({ name: "other", rights: "all", projects: "all" });
       const opened = await post(e.url, { authorization: `Bearer ${mine.token}` }, INIT);
       const sid = opened.headers.get("mcp-session-id") ?? "";
       expect(sid).not.toBe("");
@@ -254,7 +295,11 @@ describe("revoking a token", () => {
   test("t44_mcp_revoked_token_loses_its_open_sessions", async () => {
     const e = await endpoint([], 20);
     try {
-      const { token, info } = await e.tokens.add({ name: "laptop", readOnly: true });
+      const { token, info } = await e.tokens.add({
+        name: "laptop",
+        rights: ["see"],
+        projects: "all",
+      });
       const client = await connect(e.url, token);
       expect(e.mcp.size()).toBe(1);
       await e.tokens.revoke(info.id);
@@ -279,8 +324,8 @@ describe("kodel daemon run --mcp", () => {
   });
 
   /**
-   * The node over the one project at `root`, registered first as a person does; the address of `/mcp`,
-   * which serves that one project, and what the node printed so far.
+   * The node over the one project at `root`, registered first as a person does; the address of `/v1/node/mcp` and what
+   * the node printed so far.
    */
   const startNode = async (root: string, state: string) => {
     const registered = await runCli(["--root", root, "project", "add"], {
@@ -308,11 +353,11 @@ describe("kodel daemon run --mcp", () => {
     const url = await new Promise<URL>((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error(`no address: ${out}`)), 20_000);
       const look = setInterval(() => {
-        const m = /MCP \(manager tools\): (\S+)\/v1\/projects\/<id>\/mcp/.exec(out);
+        const m = /MCP \(the node's manager\): (\S+\/v1\/node\/mcp)/.exec(out);
         if (m?.[1]) {
           clearTimeout(timer);
           clearInterval(look);
-          resolve(new URL(`${m[1]}/mcp`));
+          resolve(new URL(m[1]));
         }
       }, 50);
     });
@@ -328,8 +373,8 @@ describe("kodel daemon run --mcp", () => {
       await writeFile(join(root, ".kodel", "config.yaml"), "version: 1\n");
       const state = join(dir, "state");
       const tokens = new TokenStore(join(state, "web"));
-      const full = await tokens.add({ name: "laptop", readOnly: false });
-      const reader = await tokens.add({ name: "phone", readOnly: true });
+      const full = await tokens.add({ name: "laptop", rights: "all", projects: "all" });
+      const reader = await tokens.add({ name: "phone", rights: ["see"], projects: "all" });
       const { url } = await startNode(root, state);
       const names = async (token: string) => {
         const client = await connect(url, token);
@@ -340,8 +385,8 @@ describe("kodel daemon run --mcp", () => {
       const manager = await names(full.token);
       // TASK-VAKC: a manager on another machine is not told to start `kodel monitor` here.
       const remote = await connect(url, full.token);
-      expect(remote.getInstructions() ?? "").toContain("manager_inbox lists");
-      expect(remote.getInstructions() ?? "").not.toMatch(/\bmonitor\b/);
+      expect(remote.getInstructions() ?? "").toContain("MCP access");
+      expect(remote.getInstructions() ?? "").not.toContain("--initial");
       await remote.close();
       expect(manager).toContain("manager_inbox");
       expect(manager).toContain("pipeline_propose_change");
@@ -350,15 +395,19 @@ describe("kodel daemon run --mcp", () => {
       }
       const readOnly = await names(reader.token);
       expect(readOnly).toContain("manager_inbox");
+      expect(readOnly).toContain("history_runs");
       expect(readOnly).not.toContain("pipeline_propose_change");
-      // without decisions.agent.cancel_run no token gets the cancel
-      expect(manager).not.toContain("manager_cancel_run");
+      // the token decides, not decisions.agent: everything includes the cancel, a token that only sees does not
+      expect(manager).toContain("manager_cancel_run");
+      expect(readOnly).not.toContain("manager_cancel_run");
+      // no card: a client over HTTP has no feed to show one in
+      expect(manager).not.toContain("show_inbox");
     },
     60_000,
   );
 
   daemonTest(
-    "tne3n_web_mcp_cancel_only_for_a_full_token_with_the_key",
+    "tne3n_web_mcp_cancel_only_for_a_token_that_allows_it",
     async () => {
       const root = join(dir, "project");
       await mkdir(join(root, ".kodel", "pipelines"), { recursive: true });
@@ -369,8 +418,8 @@ describe("kodel daemon run --mcp", () => {
       );
       const state = join(dir, "state");
       const tokens = new TokenStore(join(state, "web"));
-      const full = await tokens.add({ name: "laptop", readOnly: false });
-      const reader = await tokens.add({ name: "phone", readOnly: true });
+      const full = await tokens.add({ name: "laptop", rights: "all", projects: "all" });
+      const reader = await tokens.add({ name: "phone", rights: ["see"], projects: "all" });
       const node = await startNode(root, state);
       const { url } = node;
       const readerClient = await connect(url, reader.token);
@@ -417,8 +466,8 @@ describe("kodel daemon run --mcp", () => {
       );
       const state = join(dir, "state");
       const tokens = new TokenStore(join(state, "web"));
-      const full = await tokens.add({ name: "laptop", readOnly: false });
-      const reader = await tokens.add({ name: "phone", readOnly: true });
+      const full = await tokens.add({ name: "laptop", rights: "all", projects: "all" });
+      const reader = await tokens.add({ name: "phone", rights: ["see"], projects: "all" });
       const { url } = await startNode(root, state);
       const names = async (token: string) => {
         const client = await connect(url, token);

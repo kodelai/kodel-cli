@@ -948,6 +948,7 @@ describe("mstart the manager's acting tools", () => {
     let ran = 0;
     const tool: ManagerToolDescriptor = {
       name: "manager_start_task",
+      right: "start",
       title: "start",
       description: "start",
       shape: {},

@@ -244,7 +244,8 @@ until a person there runs `kodel web revoke <device>`, which the window names.
   adding a project and its settings, and a project's plugins): a paired device has the rights of the node's socket
   (TASK-PSBC), so "Add project" on a remote node opens a folder or clones a repository on that machine, with a token
   for a private one, and its folder field takes a path typed in (the folder chooser shows this computer's folders).
-  The node's settings make a pairing code for another device (`POST /v1/pair/code`). The answers, the streams and the errors are those of the socket; a 401 is
+  The node's settings make a pairing code for another device (`POST /v1/pair/code`) and manage its MCP access (the
+  switch of `/v1/node/mcp` and the tokens of MCP clients, `docs/web.md`). The answers, the streams and the errors are those of the socket; a 401 is
   passed through, and the window then says the device was revoked there. The errors of its own: `BAD_NODE_ADDRESS`,
   `NODE_PAIR_REFUSED` (a wrong, used or old code, or too many tries: the node's words), `NODE_UNKNOWN` (no node of
   that id), `NODE_NOT_PAIRED` (the keychain has no credential for it any more: pair it again), `NODES_STORE_FAILED`

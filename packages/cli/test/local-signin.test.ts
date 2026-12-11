@@ -613,6 +613,10 @@ describe("lsok the unix socket of the node", () => {
         ? {
             mcp: {
               tokens: { verify: async () => undefined, list: async () => [] } as never,
+              enabled: async () => true,
+              serverFor: async () => {
+                throw new Error("no session is opened here");
+              },
               originAllowed: () => true,
               audit: () => undefined,
             },
@@ -651,7 +655,7 @@ describe("lsok the unix socket of the node", () => {
         });
         expect(write.status).toBe(200);
         expect(audit).toContain("local created task T-2");
-        for (const path of ["/v1/projects/a/mcp", "/mcp"]) {
+        for (const path of ["/v1/node/mcp"]) {
           for (const headers of [{}, { authorization: "Bearer kodel_x" }] as Record<
             string,
             string

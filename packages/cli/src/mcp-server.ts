@@ -28,6 +28,7 @@ import {
   type SessionTaskHint,
   serverInstructions,
   sessionTaskRule,
+  type ToolDescriptor,
   taskInstructions,
   toolsFor,
 } from "@kodel-ai/pipeline-core/mcp";
@@ -332,6 +333,39 @@ export function createServer(
   if (tasks) registerTaskTools(server, tasks, { only: served });
   if (options.connectors !== undefined) registerConnectorTools(server, options.connectors);
   return server;
+}
+
+/**
+ * The history, pipeline and decision tools of one project for the node's manager server (`PROJECT_TOOLS`), bound to a
+ * service of their own: the node's server checks who may call each (the committed config, or a token), so the decision
+ * tools here are every one `options.agentDecisions` turns on, built as a manager's: no step is handed after a decision.
+ */
+export function managerPipeline(
+  host: PipelineHost,
+  version: string,
+  options: ServerOptions,
+): { service: PipelineService; tools: ToolDescriptor[] } {
+  const service = new PipelineService(host, { engineVersion: version });
+  const lookWith = "manager_inbox" as const;
+  const decisions =
+    options.humans === undefined
+      ? []
+      : decisionTools(
+          options.agentDecisions ?? {},
+          createAgentDecider(options.humans, newDialogState(), {
+            lookWith,
+            ...(options.cancel === undefined ? {} : { cancel: options.cancel }),
+          }),
+          { lookWith },
+        );
+  return {
+    service,
+    tools: [
+      ...HISTORY_TOOLS,
+      ...toolsFor({ attachments: host.attachments === true, role: "manager" }),
+      ...decisions,
+    ],
+  };
 }
 
 /**

@@ -1,14 +1,16 @@
 /**
- * The tokens an MCP client sends to the web server's `/mcp` endpoint (`Authorization: Bearer ...`).
- * A person makes one at a terminal (`kodel web token add`) and sees it once; only its hash is kept. A
- * token serves the manager role, and only the tools that write nothing when it is read-only: a client
- * on another machine works no run (T-44).
+ * The tokens an MCP client sends to the node's `/v1/node/mcp` (`Authorization: Bearer ...`). A person makes one in the
+ * window (MCP access) or at a terminal (`kodel web token add`) and sees it once; only its hash is kept. A token is
+ * served the node's manager, and only what it allows: the groups of `mcp-rights.ts` (or everything, the tools a new
+ * kodel adds included) in its projects (or every one). A client works no run (T-44).
  *
  * Machine-local state, beside the devices: `<state base>/web/tokens.json`, written with a `v`.
  */
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { isRightName, type TokenRights } from "@kodel-ai/pipeline-core";
+import { PROJECT_ID_PATTERN } from "@kodel-ai/pipeline-core/node";
 import { cleanName } from "./devices";
 import { withFileLock } from "./file-lock";
 
@@ -20,10 +22,34 @@ export const TOKEN_PREFIX = "kodel_";
 export interface McpToken {
   id: string;
   name: string;
-  /** Only the tools that write nothing. */
-  readOnly: boolean;
+  /** What it may do: everything, or the groups the person chose (`see` always). */
+  rights: TokenRights;
+  /** The projects it sees: every one, or these ids. */
+  projects: "all" | readonly string[];
   createdAt: number;
   lastUsedAt?: number;
+}
+
+/** What a person sets on a token. */
+export interface TokenAccess {
+  rights: TokenRights;
+  projects: "all" | readonly string[];
+}
+
+/** The rights as kept: everything, or known groups once each; anything else is no group. */
+export function cleanRights(value: unknown): TokenRights | undefined {
+  if (value === "all") return "all";
+  if (!Array.isArray(value)) return undefined;
+  if (!value.every((v) => typeof v === "string" && isRightName(v))) return undefined;
+  return [...new Set(value as string[])];
+}
+
+/** The projects as kept: every one, or project ids once each. */
+export function cleanProjects(value: unknown): "all" | string[] | undefined {
+  if (value === "all") return "all";
+  if (!Array.isArray(value)) return undefined;
+  if (!value.every((v) => typeof v === "string" && PROJECT_ID_PATTERN.test(v))) return undefined;
+  return [...new Set(value as string[])];
 }
 
 interface StoredToken extends McpToken {
@@ -67,13 +93,16 @@ function decode(text: string): TokenFile {
       ) {
         return [];
       }
+      // A token kept before it had rights only sees, whatever its `readOnly` said: what it could do then was bounded by
+      // each project's `decisions.agent`, which no longer applies to a token, so the person widens it in the window.
+      const rights = cleanRights(r.rights) ?? [];
       return [
         {
           id: r.id,
           name: r.name,
           hash: r.hash,
-          // A token that does not say is read-only: the narrower reading of what it may do.
-          readOnly: r.readOnly !== false,
+          rights,
+          projects: cleanProjects(r.projects) ?? "all",
           createdAt: r.createdAt,
           ...(typeof r.lastUsedAt === "number" ? { lastUsedAt: r.lastUsedAt } : {}),
         },
@@ -136,13 +165,14 @@ export class TokenStore {
   }
 
   /** A new token; the token itself is returned once and never kept. */
-  add(input: { name: string; readOnly: boolean }): Promise<{ token: string; info: McpToken }> {
+  add(input: { name: string } & TokenAccess): Promise<{ token: string; info: McpToken }> {
     const id = this.random(6).toString("hex");
     const secret = this.random(32).toString("base64url");
     const stored: StoredToken = {
       id,
       name: cleanName(input.name),
-      readOnly: input.readOnly,
+      rights: input.rights,
+      projects: input.projects,
       hash: sha256(secret),
       createdAt: this.clock(),
     };
@@ -180,6 +210,33 @@ export class TokenStore {
 
   async list(): Promise<McpToken[]> {
     return (await this.read()).tokens.map(({ hash: _, ...info }) => info);
+  }
+
+  /** The token of an id, as kept now; nothing once it is revoked. */
+  async get(id: string): Promise<McpToken | undefined> {
+    return (await this.list()).find((t) => t.id === id);
+  }
+
+  /** Changes a token's name or what it allows; a client that holds it gets the change at its next call. */
+  update(
+    id: string,
+    change: { name?: string; rights?: TokenRights; projects?: "all" | readonly string[] },
+  ): Promise<McpToken | undefined> {
+    return this.change((data) => {
+      const found = data.tokens.find((t) => t.id === id);
+      if (found === undefined) return { value: undefined };
+      const next: StoredToken = {
+        ...found,
+        ...(change.name === undefined ? {} : { name: cleanName(change.name) }),
+        ...(change.rights === undefined ? {} : { rights: change.rights }),
+        ...(change.projects === undefined ? {} : { projects: change.projects }),
+      };
+      const { hash: _, ...info } = next;
+      return {
+        data: { ...data, tokens: data.tokens.map((t) => (t.id === id ? next : t)) },
+        value: info,
+      };
+    });
   }
 
   /** Takes a token out; a client that holds it is refused at its next call. Whether there was one. */

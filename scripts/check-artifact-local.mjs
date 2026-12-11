@@ -139,10 +139,7 @@ export async function checkLocalSignin(artifact, { fail, runtime = process.execP
     if (projects.status !== 200 || JSON.parse(projects.body).ok !== true) {
       fail(`GET /v1/projects over the socket answered ${projects.status}: ${projects.body}`);
     }
-    for (const [method, route] of [
-      ["POST", "/mcp"],
-      ["POST", "/v1/projects/x/mcp"],
-    ]) {
+    for (const [method, route] of [["POST", "/v1/node/mcp"]]) {
       const mcp = await over(path, method, route, {});
       if (mcp.status !== 401) fail(`${method} ${route} over the socket answered ${mcp.status}`);
     }

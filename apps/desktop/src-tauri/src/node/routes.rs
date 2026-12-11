@@ -92,6 +92,12 @@ pub const ROUTES: &[Route] = &[
     json("POST", "/v1/node/connectors/{connector}/unapprove"),
     json("POST", "/v1/node/connectors/{connector}/manager"),
     json("DELETE", "/v1/node/connectors/{connector}/manager"),
+    // The node's MCP access: its switch and the tokens of MCP clients, made, changed and revoked from the window.
+    json("GET", "/v1/node/mcp-access"),
+    json("POST", "/v1/node/mcp-access"),
+    json("POST", "/v1/node/mcp-tokens"),
+    json("POST", "/v1/node/mcp-tokens/{token}"),
+    json("DELETE", "/v1/node/mcp-tokens/{token}"),
     json("GET", "/v1/node/plugins/proposals"),
     json("DELETE", "/v1/node/plugins/proposals/{proposal}"),
     json("GET", "/v1/node/plugins/dev"),
@@ -363,6 +369,7 @@ mod tests {
         for (method, target) in [
             ("POST", "/v1/pair"),
             ("POST", "/mcp"),
+            ("POST", "/v1/node/mcp"),
             ("GET", "/v1/projects/etude/mcp"),
             ("GET", "/"),
             ("GET", "/app.js"),
