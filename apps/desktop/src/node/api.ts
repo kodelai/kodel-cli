@@ -39,6 +39,9 @@ async function fetchWithin(doFetch: Fetch, url: string, ms: number): Promise<Res
   }
 }
 
+/** What a proxy answers for a server behind it that is not there: a node that is down or restarting. */
+const GATEWAY_DOWN = new Set([502, 503, 504]);
+
 /** The shell's codes that mean nothing answers there, as against a fault of the window or the shell. */
 const NOT_THERE = new Set(["NODE_UNREACHABLE", "NODE_TIMEOUT", "NODE_BAD_ANSWER"]);
 
@@ -70,6 +73,15 @@ async function get(where: string, path: string, doFetch: Fetch, ms: number): Pro
     body = undefined;
   }
   const got = res.headers.get(API_HEADER);
+  // A proxy in front of a node (Tailscale serve, a reverse proxy) answers 502-504 for it while the node is down or
+  // restarting: nothing that speaks an API answered, so the node is away, not of another version, and is asked again.
+  if (got === null && GATEWAY_DOWN.has(res.status)) {
+    return {
+      kind: "unreachable",
+      where,
+      detail: `the address answers ${res.status}: no node behind it`,
+    };
+  }
   if (got !== API_VERSION || body?.code === "unknown_api_version") {
     return { kind: "api_mismatch", where, got };
   }
