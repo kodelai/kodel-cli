@@ -595,6 +595,8 @@ function itemsOf(
   const starts: number[] = [];
   for (let i = list.from; i <= list.to; i++) if (LIST.test(lines[i]?.text ?? "")) starts.push(i);
   if (starts.length !== list.items.length) return [list];
+  // An ordered list counts on from its first number, whatever the others say (`1.` on every item is common).
+  const first = Number(LIST.exec(lines[starts[0] ?? list.from]?.text ?? "")?.[2] ?? 1);
   return list.items.map((text, k) => {
     const from = starts[k] ?? list.from;
     let to = (starts[k + 1] ?? list.to + 1) - 1;
@@ -603,7 +605,7 @@ function itemsOf(
       kind: "list",
       ordered: list.ordered,
       items: [text],
-      ...(list.ordered ? { start: Number(LIST.exec(lines[from]?.text ?? "")?.[2] ?? k + 1) } : {}),
+      ...(list.ordered ? { start: first + k } : {}),
       from,
       to,
     };
@@ -617,16 +619,21 @@ export const isImagePath = (path: string): boolean =>
 
 /**
  * The visit of a gate a waiting gate shows the run's attachments against: the gate the person looked at before (the
- * one its changed files count from), else this visit, where nothing has changed yet. Not the version before: what the
- * steps between two looks wrote is one change to the person. A step's own version opens without one: its change.
+ * one its changed files count from), else the attempt of this gate before, else this visit, where nothing has changed
+ * yet. Not the version before: what the steps between two looks wrote is one change to the person. The steps are
+ * enough without the change windows (a project without git, windows not read yet): attachments need no git. A step's
+ * own version opens without one: its change.
  */
 export function attachmentsSinceOf(
   files: ReviewFiles | undefined,
   gate: { slug: string; attempt: number },
+  steps: readonly RunStep[] = [],
 ): { node: string; attempt: number } {
-  return files?.since
-    ? { node: files.since.node, attempt: files.since.attempt }
-    : { node: gate.slug, attempt: gate.attempt };
+  if (files?.since) return { node: files.since.node, attempt: files.since.attempt };
+  const before = steps.findLast(
+    (s) => s.slug === gate.slug && s.attempt < gate.attempt && s.status !== "waiting",
+  );
+  return { node: gate.slug, attempt: before?.attempt ?? gate.attempt };
 }
 
 /**

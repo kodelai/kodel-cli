@@ -4868,8 +4868,9 @@ export class LocalRun {
       const reached = journal.find(
         (r) => r.event === "gate_waiting" && r.node === node && r.attempt === attempt,
       );
-      if (reached === undefined) return undefined;
-      base = history.slice(0, at + 1).findLast((r) => r.seq < reached.seq);
+      // A visit the journal does not have: the version before, rather than nothing to read.
+      if (reached !== undefined)
+        base = history.slice(0, at + 1).findLast((r) => r.seq < reached.seq);
     }
     const verified = async (of: AttachmentRecord | undefined): Promise<string | undefined> => {
       if (of === undefined || of.type !== "text") return undefined;

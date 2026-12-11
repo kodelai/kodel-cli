@@ -586,6 +586,8 @@ export function Viewer(props: {
   bare?: boolean;
   /** The diff, read by the caller; without it the viewer reads it. */
   diff?: WebDiff | undefined;
+  /** The name of the step `since` names, for the line that says what the changes count from. */
+  sinceLabel?: string | undefined;
   /** A place to show: scrolled to and flashed each time its `seq` changes. */
   place?: { from?: number; to?: number; seq: number } | undefined;
   aside?: ComponentChildren;
@@ -676,7 +678,7 @@ export function Viewer(props: {
         </div>
       ) : since && changed ? (
         <div class="rv-since ws-faint tf-small" id="rv-since-gate">
-          Changes since you saw it at {since.node}
+          Changes since the run reached {props.sinceLabel ?? since.node}
           {since.attempt > 1 ? `, attempt ${since.attempt}` : ""}.
         </div>
       ) : null}

@@ -355,9 +355,9 @@ describe("t45 an attachment at the gate, against the look before", () => {
     const own = await run.attachmentDiff("plan.md", 4);
     expect(own?.text).toContain(" 2\n+three\n");
     expect(own?.text).not.toContain("-two");
-    // A gate the run never reached has nothing to count from.
+    // A gate the run never reached: the version before, not nothing to read.
     expect(
       await run.attachmentDiff("plan.md", 4, { since: { node: "approval", attempt: 9 } }),
-    ).toBeUndefined();
+    ).toEqual(own);
   });
 });

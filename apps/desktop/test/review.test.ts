@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createNodeClient, type WebDiffRow } from "@kodel-ai/node-client";
-import { pendingGate, type RunView } from "@kodel-ai/run-feed";
+import { pendingGate, type RunStep, type RunView } from "@kodel-ai/run-feed";
 import { readDraft, writeDraft } from "@kodel-ai/ui/draft-store";
 import {
   addComment,
@@ -439,7 +439,7 @@ describe("run_feed what a review shows", () => {
       row("add", "- two", undefined, 3),
       row("ctx", "", 3, 4),
       row("ctx", "3. third", 4, 5),
-      row("ctx", "4. fourth", 5, 6),
+      row("ctx", "3. fourth", 5, 6),
     ]);
     const blocks = markdownBlocksOf(lines);
     // An item over two lines is one place; only the item that changed is marked.
@@ -450,7 +450,7 @@ describe("run_feed what a review shows", () => {
       [6, 6, false],
     ]);
     expect(blocks[0]?.block).toMatchObject({ kind: "list", items: ["one more of one"] });
-    // An ordered list keeps the numbers of its source.
+    // An ordered list counts on from its first number, as Markdown does with `1.` on every item.
     expect(blocks.slice(2).map((b) => (b.block.kind === "list" ? b.block.start : 0))).toEqual([
       3, 4,
     ]);
@@ -671,6 +671,15 @@ describe("an attachment at a gate is shown against the person's look before", ()
       attempt: 1,
     });
     expect(attachmentsSinceOf(undefined, gate)).toEqual({ node: "plan-approval", attempt: 2 });
+    // Without the change windows (no git, not read yet) the attempt of this gate before is found from the steps.
+    const steps = [
+      { slug: "plan-approval", name: "Plan approval", status: "failed", attempt: 1, holder: null },
+      { slug: "plan-approval", name: "Plan approval", status: "waiting", attempt: 2, holder: null },
+    ] as RunStep[];
+    expect(attachmentsSinceOf(undefined, gate, steps)).toEqual({
+      node: "plan-approval",
+      attempt: 1,
+    });
   });
   test("t45_a_comment_opens_its_file_over_what_the_gate_shows", () => {
     const files = changed({ node: "plan-approval", attempt: 1 });

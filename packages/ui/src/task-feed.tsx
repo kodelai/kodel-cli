@@ -1952,7 +1952,7 @@ export function TaskFeedScreen(props: {
       comments: gateComments,
       files,
       artifacts: known.flatMap((a) => (a.fileId === undefined ? [] : [{ ...a, fileId: a.fileId }])),
-      artifactsSince: attachmentsSinceOf(files, gateStep),
+      artifactsSince: attachmentsSinceOf(files, gateStep, run.steps),
       ...previousOf(run.steps, gateStep),
       ...(detail?.kind === "gate" && detail.node === gateStep.slug && detail.head !== undefined
         ? { head: detail.head }

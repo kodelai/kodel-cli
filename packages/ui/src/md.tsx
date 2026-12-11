@@ -268,7 +268,7 @@ export function BlockView(props: { b: Block; linker?: Linker }): JSX.Element {
               <tr>
                 {b.head.map((c, k) => (
                   <th key={k} {...(b.align[k] ? { style: { textAlign: b.align[k] } } : {})}>
-                    {inline(c, linker)}
+                    <div class="md-cell">{inline(c, linker)}</div>
                   </th>
                 ))}
               </tr>
@@ -278,7 +278,7 @@ export function BlockView(props: { b: Block; linker?: Linker }): JSX.Element {
                 <tr key={j}>
                   {r.map((c, k) => (
                     <td key={k} {...(b.align[k] ? { style: { textAlign: b.align[k] } } : {})}>
-                      {inline(c, linker)}
+                      <div class="md-cell">{inline(c, linker)}</div>
                     </td>
                   ))}
                 </tr>

@@ -609,7 +609,6 @@ h5 {
   /* Words keep whole in a cell; only a word longer than the cell breaks. */
   overflow-wrap: break-word;
   word-break: normal;
-  max-width: 24em;
   border: 1px solid var(--line);
   padding: 4px 8px;
   text-align: left;
@@ -617,6 +616,10 @@ h5 {
 }
 .md th {
   background: var(--band);
+}
+/* A cell's text wraps at a readable width: a block's max-width, which every engine honours (a cell's own does not). */
+.md-cell {
+  max-width: 24em;
 }
 .md hr {
   border: 0;

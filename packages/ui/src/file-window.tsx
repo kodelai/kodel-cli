@@ -109,7 +109,13 @@ export function FileWindow(props: {
               type="button"
               class="ws-btn"
               data-open-latest={older.latestPath}
-              onClick={() => openFileWindow(project, { run: file.run, path: older.latestPath })}
+              onClick={() =>
+                openFileWindow(project, {
+                  run: file.run,
+                  path: older.latestPath,
+                  ...(file.since ? { since: file.since } : {}),
+                })
+              }
             >
               Open the latest
             </button>
@@ -119,6 +125,7 @@ export function FileWindow(props: {
           runId={file.run}
           file={{ path: file.path, artifact: true }}
           since={since}
+          sinceLabel={since ? run?.steps.find((s) => s.slug === since.node)?.name : undefined}
           diff={diff}
           bare
           at={at}
