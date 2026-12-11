@@ -16,7 +16,9 @@ const go = (hash: string) =>
 
 const card = (key: string) => $(`#tf-feed [data-card="${key}"]`);
 const runWindow = (run: string) => $(`[data-window="run:${run}"]`);
-const fileWindow = (path: string) => $(`[data-window="file:${path}"]`);
+// A file's panel is named by its run, its path and the attempt it is seen since (`fileWinId`): found by the path.
+const fileSel = (path: string) => `[data-window^="file:"][data-window*="${path}"]`;
+const fileWindow = (path: string) => $(fileSel(path));
 
 /**
  * A selection made in the page, as a person's drag leaves it: WebKitGTK's driver cannot drag over text or hold Shift
@@ -134,7 +136,7 @@ describe("the task screen", () => {
     await expect(doc.$(".ws-wt")).toHaveText(expect.stringContaining("discount-code.md"));
     // The same file again is the same window.
     await chip.click();
-    await expect($$('[data-window="file:docs/plans/discount-code.md"]')).toBeElementsArrayOfSize(1);
+    await expect($$(fileSel("docs/plans/discount-code.md"))).toBeElementsArrayOfSize(1);
     await doc.$(".ws-wx").click();
     await expect(doc).not.toBeExisting();
     // A tool reads in words; its raw name stays in the tooltip.
@@ -163,7 +165,9 @@ describe("the task screen", () => {
     await $('#tf-files .tf-file[data-path="src/cart.js"]').click();
     const cart = fileWindow("src/cart.js");
     await expect(cart.$(".rv-code")).toHaveText(expect.stringContaining("applyDiscount"));
-    await cart.$(".ws-wx").click();
+    // A file of the run's window opens in that panel, over the run: back leads to the run again.
+    await cart.$(".ws-pback").click();
+    await expect(runWindow("r-feed").$("#tf-panel")).toBeDisplayed();
   });
 
   it("shows the technical details on demand, in the feed and the run's window", async () => {
@@ -286,8 +290,8 @@ describe("the task screen", () => {
     await review.$('[data-files="artifacts"] .tf-art[data-file="/attachment:plan.md@1"]').click();
     const plan = fileWindow("/attachment:plan.md@1");
     await expect(plan.$(".rv-md h3")).toHaveText("Discount codes");
-    // A word of a list item, selected: a Comment button by it opens the editor there.
-    await selectIn('[data-window="file:/attachment:plan.md@1"] [data-block="7-9"] .md', "rounded");
+    // A word of a list item (each item is a block of its own), selected: a Comment button by it opens the editor there.
+    await selectIn(`${fileSel("/attachment:plan.md@1")} [data-block="9-9"] .md`, "rounded");
     await $("#rv-sel-comment").click();
     await plan.$(".rv-pop textarea").setValue("Say to which side.");
     await plan.$(".rv-pop [data-save-comment]").click();
@@ -297,14 +301,14 @@ describe("the task screen", () => {
     await expect(first).toHaveText(expect.stringContaining("Say to which side."));
     await expect(first).toHaveElementClass("draft");
     await expect(plan.$(".rv-count")).toHaveText("1");
-    await expect(plan.$('[data-block="7-9"]')).toHaveElementClass("noted");
+    await expect(plan.$('[data-block="9-9"]')).toHaveElementClass("noted");
     // Lines of code: a selection over three of them.
     await review.$('#tf-gate-files .tf-file[data-path="src/cart.js"]').click();
     const cart = fileWindow("src/cart.js");
     await expect(cart.$(".rv-code")).toHaveText(expect.stringContaining("applyDiscount"));
     await selectAcross(
-      '[data-window="file:src/cart.js"] .rv-row[data-line="8"] .d-code',
-      '[data-window="file:src/cart.js"] .rv-row[data-line="10"] .d-code',
+      `${fileSel("src/cart.js")} .rv-row[data-line="8"] .d-code`,
+      `${fileSel("src/cart.js")} .rv-row[data-line="10"] .d-code`,
     );
     await $("#rv-sel-comment").click();
     await cart.$(".rv-pop textarea").setValue("Let the caller round.");
@@ -313,7 +317,7 @@ describe("the task screen", () => {
     await expect(review.$("#tf-gate-comments")).toHaveAttribute("data-count", "2");
     // A press on a comment in the card shows its place in the window.
     await first.click();
-    await expect(plan.$('[data-block="7-9"]')).toHaveElementClass("tf-flash");
+    await expect(plan.$('[data-block="9-9"]')).toHaveElementClass("tf-flash");
     // Send back asks first: every comment, each opening its place, and an overall comment.
     await $("#tf-gate-reject").click();
     const panel = $("#tf-gate-confirm-panel");
