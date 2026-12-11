@@ -33,6 +33,15 @@ import {
 import { useClient } from "./context";
 import { useDraft } from "./draft";
 import { Icon } from "./icons";
+import {
+  effortsOf,
+  keepChoice,
+  type ManagerChoice,
+  readChoice,
+  resolveChoice,
+  startOptions,
+} from "./manager-choice";
+import { ManagerOptions } from "./manager-options";
 import { TitleText } from "./md";
 import type { NodeData } from "./node-data";
 import { Picker } from "./picker";
@@ -490,17 +499,17 @@ function Composer(props: {
   /** The tasks picked on the board for the manager's context. */
   refs: readonly ManagerRef[];
   onUnpick: (ref: ManagerRef) => void;
-  /** The engines the node starts a manager with (empty: none; absent: not read yet), and the one picked. */
+  /** The engines the node starts a manager with (empty: none; absent: not read yet), and what is picked. */
   engines: readonly ManagerEngine[] | undefined;
-  engine: string | undefined;
-  setEngine: (name: string) => void;
-  /** Starts the manager where this screen stands (`session-place.tsx`): the words, the tasks picked, the engine. */
-  onStartManager: (text: string, refs: readonly ManagerRef[], engine: string | undefined) => void;
+  choice: ManagerChoice;
+  setChoice: (choice: ManagerChoice) => void;
+  /** Starts the manager where this screen stands (`session-place.tsx`): the words, the tasks picked, the choice. */
+  onStartManager: (text: string, refs: readonly ManagerRef[], choice: ManagerStart) => void;
   /** A worker's session was opened with these words. */
   onWorkerOpened: (project: string, wid: string, text: string) => void;
 }) {
   const api = useClient();
-  const { data, filter, mode, setMode, refs, engines, engine } = props;
+  const { data, filter, mode, setMode, refs, engines, choice } = props;
   const served = data.projects.filter(isServed);
   const [project, setProject] = useState(filter.all ? "" : filter.project);
   // What was typed survives a node that drops and a reload (draft.ts); sending clears it.
@@ -549,7 +558,7 @@ function Composer(props: {
     if (!canSend) return;
     // The words stay in the field's draft until the session exists: a start that fails gives them back.
     if (worker) session.open();
-    else props.onStartManager(text.trim(), refs, engine);
+    else props.onStartManager(text.trim(), refs, startOptions(engines ?? [], choice));
   };
 
   return (
@@ -585,16 +594,6 @@ function Composer(props: {
               onChange={setWorkerEngine}
             />
           ) : null}
-          {!worker && engines !== undefined && engines.length > 1 ? (
-            <Picker
-              id="ws-new-engine"
-              class="ws-opt"
-              value={engine}
-              label="Engine of the manager"
-              options={engines.map((e) => ({ value: e.name, label: e.name }))}
-              onChange={props.setEngine}
-            />
-          ) : null}
           <Picker
             id="ws-new-project"
             class="ws-opt"
@@ -622,6 +621,42 @@ function Composer(props: {
           hintId="ws-new-hint"
           hint={hint}
           {...(worker || !managers ? {} : { tools: <MicButton manager={VOICE_NEW} /> })}
+          {...(worker || !managers || engines === undefined
+            ? {}
+            : {
+                options: (
+                  <ManagerOptions
+                    pre="ws-new"
+                    engine={{
+                      pick: engines.map((e) => ({ value: e.name, label: e.name })),
+                      value: choice.engine,
+                      // another engine starts from its own defaults
+                      onChange: (name) => props.setChoice({ engine: name }),
+                    }}
+                    models={engineOf(engines, choice.engine)?.models ?? []}
+                    {...(choice.model === undefined ? {} : { model: choice.model })}
+                    onModel={(model) =>
+                      props.setChoice({
+                        ...choice,
+                        model,
+                        // an effort the new model does not take is dropped
+                        ...(choice.effort !== undefined &&
+                        !effortsOf(engineOf(engines, choice.engine), model).includes(choice.effort)
+                          ? { effort: undefined }
+                          : {}),
+                      })
+                    }
+                    efforts={effortsOf(engineOf(engines, choice.engine), choice.model)}
+                    {...(choice.effort === undefined ? {} : { effort: choice.effort })}
+                    onEffort={(effort) =>
+                      props.setChoice({
+                        ...choice,
+                        ...(effort === undefined ? { effort: undefined } : { effort }),
+                      })
+                    }
+                  />
+                ),
+              })}
           above={
             !worker && refs.length > 0 ? (
               <div class="ws-ctxrow" id="ws-new-refs">
@@ -699,25 +734,16 @@ function useWorkerEngines(
   return [engines, engine, pick];
 }
 
-/** The engine picked last for a manager session, kept on this device. */
-const ENGINE_KEY = "kodel.manager.engine";
-
 /**
- * The engines the node starts a manager with, and the one picked: the one picked last on this device if the node
- * still has it, else the node's default.
+ * The engines the node starts a manager with (the ready ones), and the choice a new conversation starts with: the last
+ * one on this device as long as the node still offers it (`manager-choice.ts`).
  */
-function useManagerEngines(
+function useManagerChoice(
   supported: boolean,
-): [readonly ManagerEngine[] | undefined, string | undefined, (name: string) => void] {
+): [readonly ManagerEngine[] | undefined, ManagerChoice, (choice: ManagerChoice) => void] {
   const api = useClient();
   const [engines, setEngines] = useState<readonly ManagerEngine[] | undefined>();
-  const [picked, setPicked] = useState<string | undefined>(() => {
-    try {
-      return localStorage.getItem(ENGINE_KEY) ?? undefined;
-    } catch {
-      return undefined;
-    }
-  });
+  const [saved, setSaved] = useState<ManagerChoice>(readChoice);
   useEffect(() => {
     if (!supported) return;
     // the node lists every engine kodel knows; only a ready one starts a conversation
@@ -726,18 +752,12 @@ function useManagerEngines(
       .then((all) => setEngines(all.filter((e) => e.ready)))
       .catch(() => setEngines([]));
   }, [supported]);
-  const engine = engines?.some((e) => e.name === picked)
-    ? picked
-    : (engines?.find((e) => e.default)?.name ?? engines?.[0]?.name);
-  const pick = (name: string) => {
-    setPicked(name);
-    try {
-      localStorage.setItem(ENGINE_KEY, name);
-    } catch {
-      // Kept for this page only.
-    }
+  const choice = resolveChoice(engines ?? [], saved);
+  const pick = (next: ManagerChoice) => {
+    setSaved(next);
+    keepChoice(next);
   };
-  return [engines, engine, pick];
+  return [engines, choice, pick];
 }
 
 /** How often the board asks the node's doctor again: it starts each trusted plugin to ask its tracker. */
@@ -788,13 +808,19 @@ function PluginBanners(props: { projects: readonly string[] }) {
   );
 }
 
+/** What a new manager conversation starts with, as the node takes it. */
+export type ManagerStart = ReturnType<typeof startOptions>;
+
+const engineOf = (engines: readonly ManagerEngine[], name: string | undefined) =>
+  engines.find((e) => e.name === name);
+
 /** The draft of the field that starts a session. */
 export const COMPOSER_DRAFT = "composer";
 
 export function Home(props: {
   data: NodeData;
   filter: ProjectFilter;
-  onStartManager: (text: string, refs: readonly ManagerRef[], engine: string | undefined) => void;
+  onStartManager: (text: string, refs: readonly ManagerRef[], choice: ManagerStart) => void;
   onWorkerOpened: (project: string, wid: string, text: string) => void;
 }) {
   const { data, filter } = props;
@@ -825,7 +851,7 @@ export function Home(props: {
   // A phone reads the board as a list, the same order the terminal UI keeps.
   const wide = useWide();
   const shown: BoardView = wide ? view : "list";
-  const [engines, engine, setEngine] = useManagerEngines(data.managers !== null);
+  const [engines, choice, setChoice] = useManagerChoice(data.managers !== null);
   const toggle = (ref: ManagerRef) =>
     setRefs((old) =>
       hasRef(old, ref.project, ref.task)
@@ -886,8 +912,8 @@ export function Home(props: {
         refs={refs}
         onUnpick={toggle}
         engines={engines}
-        engine={engine}
-        setEngine={setEngine}
+        choice={choice}
+        setChoice={setChoice}
         onStartManager={props.onStartManager}
         onWorkerOpened={props.onWorkerOpened}
       />

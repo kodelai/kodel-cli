@@ -28,6 +28,7 @@ export function ManagerScreen(props: { id: string | undefined; data: NodeData; s
             get: () => api.manager(id),
             send: (text) => api.managerSend(id, text),
             setModel: (model) => api.managerOptions(id, { model }),
+            setEffort: (effort) => api.managerOptions(id, { effort }),
             interrupt: () => api.managerInterrupt(id),
           },
     [api, id],

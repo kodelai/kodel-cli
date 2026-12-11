@@ -11,7 +11,7 @@ import {
   type EventHandlers,
   type EventStream,
 } from "@kodel-ai/node-client";
-import type { SessionEvent } from "@kodel-ai/pipeline-core";
+import type { Effort, SessionEvent } from "@kodel-ai/pipeline-core";
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { ChatCard } from "./cards";
@@ -19,9 +19,9 @@ import { type ChatState, chatControls, chatReduce, EMPTY_CHAT } from "./chat-mod
 import { useClient } from "./context";
 import { useDraft } from "./draft";
 import { useIdLinker } from "./id-links";
+import { ManagerOptions } from "./manager-options";
 import { Markdown } from "./md";
 import type { NodeData } from "./node-data";
-import { Picker } from "./picker";
 import { PromptBox } from "./prompt-box";
 
 const MAX_TEXT = 16_000;
@@ -91,6 +91,8 @@ export interface ConversationOps<V extends ConversationView> {
   send(text: string): Promise<unknown>;
   /** The model from the next turn on; a session that sleeps takes it when it is continued. */
   setModel(model: string): Promise<unknown>;
+  /** As the model, for the effort; absent where the session's kind has none to set. */
+  setEffort?(effort: Effort): Promise<unknown>;
   interrupt(): Promise<unknown>;
 }
 
@@ -140,8 +142,9 @@ export function Conversation<V extends ConversationView>(props: {
   const [busy, setBusy] = useState(false);
   /** Counts the continuations: the stream of a session that was over ended, and a new one is opened. */
   const [round, setRound] = useState(0);
-  /** The model the person picked here, shown until the feed says the session took it. */
+  /** The model and the effort the person picked here, shown until the feed says the session took them. */
   const [picked, setPicked] = useState<string | undefined>();
+  const [pickedEffort, setPickedEffort] = useState<Effort | undefined>();
   const body = useRef<HTMLDivElement>(null);
   const pre = `ws-${kind}`;
 
@@ -192,6 +195,7 @@ export function Conversation<V extends ConversationView>(props: {
 
   // The feed said a model: it is the one shown from now on.
   useEffect(() => setPicked(undefined), [chat.model]);
+  useEffect(() => setPickedEffort(undefined), [chat.effort]);
 
   useEffect(() => {
     const b = body.current;
@@ -245,33 +249,6 @@ export function Conversation<V extends ConversationView>(props: {
         />
         <h1>{titleOf(current, chat, props.fallback, props.seed)}</h1>
         {props.extra?.(current)}
-        {current?.capabilities.setModel && chat.models !== undefined && chat.models.length > 0 ? (
-          <Picker
-            class="ws-opt ws-model"
-            id={`${pre}-model`}
-            label="Model"
-            title="The model of the next turns"
-            value={picked ?? chat.model ?? ""}
-            placeholder="Model"
-            disabled={busy}
-            options={[
-              ...chat.models.map((m) => ({
-                value: m.id,
-                label: m.label,
-                ...(m.description ? { note: m.description } : {}),
-              })),
-              ...[picked ?? chat.model]
-                .filter(
-                  (m): m is string => m !== undefined && !chat.models?.some((o) => o.id === m),
-                )
-                .map((m) => ({ value: m, label: m })),
-            ]}
-            onChange={(model) => {
-              setPicked(model);
-              void act(() => ops.setModel(model));
-            }}
-          />
-        ) : null}
         <span class="ws-sp" />
         {controls?.interrupt && chat.working ? (
           <button
@@ -345,6 +322,42 @@ export function Conversation<V extends ConversationView>(props: {
               }
               label={`Message to ${props.whom}`}
               tools={props.composerTools}
+              {...(current === undefined
+                ? {}
+                : {
+                    options: (
+                      <ManagerOptions
+                        pre={pre}
+                        engine={{ shown: current.engine ?? "agent" }}
+                        models={current.capabilities.setModel ? (chat.models ?? []) : []}
+                        {...((picked ?? chat.model) === undefined
+                          ? {}
+                          : { model: picked ?? chat.model })}
+                        onModel={(model) => {
+                          setPicked(model);
+                          void act(() => ops.setModel(model));
+                        }}
+                        efforts={
+                          ops.setEffort !== undefined
+                            ? (chat.models?.find((m) => m.id === (picked ?? chat.model))?.efforts ??
+                              chat.models?.find((m) => m.default === true)?.efforts ??
+                              [])
+                            : []
+                        }
+                        {...((pickedEffort ?? chat.effort) === undefined
+                          ? {}
+                          : { effort: pickedEffort ?? chat.effort })}
+                        noDefault
+                        onEffort={(effort) => {
+                          if (effort === undefined || ops.setEffort === undefined) return;
+                          setPickedEffort(effort);
+                          void act(() => ops.setEffort?.(effort) ?? Promise.resolve());
+                        }}
+                        disabled={busy}
+                        when="from the next turn"
+                      />
+                    ),
+                  })}
             />
           </div>
         </div>

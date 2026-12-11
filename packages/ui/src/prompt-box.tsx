@@ -35,6 +35,8 @@ export function PromptBox(props: {
   field?: RefObject<HTMLTextAreaElement>;
   /** More buttons before Send: the voice's microphone. */
   tools?: ComponentChildren;
+  /** What the message goes with, at the left of the bar under the field: a manager's engine, model and effort. */
+  options?: ComponentChildren;
 }) {
   const own = useRef<HTMLTextAreaElement>(null);
   const field = props.field ?? own;
@@ -59,6 +61,7 @@ export function PromptBox(props: {
         onKeyDown={sendOnEnter(send)}
       />
       <div class="ws-cbar">
+        {props.options}
         {props.hint === undefined ? (
           <span class="ws-sp" />
         ) : (

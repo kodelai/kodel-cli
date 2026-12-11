@@ -10086,3 +10086,24 @@ body:has(.ws.phone) {
   font: inherit;
   line-height: 1.5;
 }
+
+/* The engine, the model and the effort of a manager conversation, at the left of the bar under its field. */
+.ws-cbar-opts {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.ws-opt.ws-opt-chip .ws-picker-btn {
+  border-radius: 999px;
+  padding: 2px 10px;
+}
+.ws-engine-tag {
+  font-size: 12px;
+  font-weight: 600;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--ws-sunk);
+  color: var(--ws-ink);
+}

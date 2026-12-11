@@ -32,7 +32,7 @@ describe("a manager session", () => {
   it("starts with the engine picked, and remembers the pick", async () => {
     // What an earlier run of the specs picked is not this test's start.
     await browser.execute(() => {
-      localStorage.removeItem("kodel.manager.engine");
+      localStorage.removeItem("kodel.manager.choice");
       location.hash = "#/";
     });
     await reloadPage();
@@ -52,7 +52,7 @@ describe("a manager session", () => {
       location.hash = "#/";
     });
     await expect($("#ws-new-engine")).toHaveAttribute("data-value", "codex");
-    await browser.execute(() => localStorage.removeItem("kodel.manager.engine"));
+    await browser.execute(() => localStorage.removeItem("kodel.manager.choice"));
   });
 
   it("answers what is written to it", async () => {

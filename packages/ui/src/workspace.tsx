@@ -524,11 +524,12 @@ function Sessions(props: {
           href={`#/manager/${encodeURIComponent(manager.id)}`}
           data-manager={manager.id}
           aria-current={manager.id === current}
-          title={manager.title}
+          title={`${manager.title} · ${manager.engine}`}
         >
           <span class={`ws-dot d-mgr${manager.state === "running" ? "" : " d-off"}`} />
           <span class="ws-t">{manager.title}</span>
           <VoiceMark manager={manager.id} />
+          <span class="ws-a ws-sess-engine">{manager.engine}</span>
         </a>
       ))}
       {column.work.length > 0 ? (
