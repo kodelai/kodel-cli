@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { Duplex } from "node:stream";
 import { LocalPipelineHost } from "@kodel-ai/local";
+import type { VoiceEngine } from "@kodel-ai/pipeline-core";
 import type { ManagerService } from "../src/manager-service";
 import type { NodeVoice } from "../src/voice/node-voice";
 import { demoApi } from "../src/web/command";
@@ -31,6 +32,7 @@ import type { NodePluginDev } from "../src/web/plugin-dev";
 import type { NodePlugins } from "../src/web/plugins";
 import {
   matchRoute,
+  pathLikeParam,
   routeKey,
   SCOPE,
   STREAM_ROUTES,
@@ -256,8 +258,7 @@ describe("review cli-web: streams outlive no revoke", () => {
     }
   });
 
-  // Bug (review 2026-12-11): the stream of a manager conversation is not re-authenticated, a revoked device keeps reading it; enable with the fix
-  test.skip("review_manager_events_stream_ends_once_its_device_is_revoked", async () => {
+  portTest("review_manager_events_stream_ends_once_its_device_is_revoked", async () => {
     const opened = openStream();
     const n = await served({ managers: () => fakeManagers(() => opened.stream) });
     try {
@@ -275,8 +276,7 @@ describe("review cli-web: streams outlive no revoke", () => {
     }
   });
 
-  // Bug (review 2026-12-11): the stream of a plugin's development session is not re-authenticated, a revoked device keeps reading it; enable with the fix
-  test.skip("review_plugin_dev_events_stream_ends_once_its_device_is_revoked", async () => {
+  portTest("review_plugin_dev_events_stream_ends_once_its_device_is_revoked", async () => {
     const opened = openStream();
     const managers = fakeManagers(() => opened.stream);
     const pluginDev = recorder<NodePluginDev>([], "pluginDev");
@@ -293,6 +293,42 @@ describe("review cli-web: streams outlive no revoke", () => {
       expect(read.ended).toBe(true);
       expect(opened.state.closed).toBeGreaterThan(0);
     } finally {
+      await n.web.close(100);
+    }
+  });
+
+  portTest("review_a_stream_whose_client_left_while_it_opened_is_closed", async () => {
+    const opened = openStream();
+    let entered: () => void = () => undefined;
+    const inOpen = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const managers = fakeManagers(() => opened.stream);
+    managers.events = async () => {
+      entered();
+      await held;
+      return opened.stream as unknown as Awaited<ReturnType<ManagerService["events"]>>;
+    };
+    const n = await served({ managers: () => managers });
+    try {
+      const abort = new AbortController();
+      const asked = fetch(`${n.base}/v1/managers/m_1/events`, {
+        headers: { cookie: n.cookie },
+        signal: abort.signal,
+      }).catch(() => undefined);
+      await inOpen;
+      abort.abort();
+      await asked;
+      await new Promise((r) => setTimeout(r, 100));
+      release();
+      // Opened for a client that is gone, the stream is closed at once instead of being read for nobody.
+      expect(await eventually(() => opened.state.closed > 0)).toBe(true);
+    } finally {
+      release();
       await n.web.close(100);
     }
   });
@@ -314,12 +350,21 @@ describe("review cli-web: streams outlive no revoke", () => {
 /** A socket that is only a stream: what the server writes to it is kept, and it can be made to fail. */
 class FakeSocket extends Duplex {
   written = "";
+  chunks: Buffer[] = [];
   remoteAddress = "127.0.0.1";
   override _read(): void {}
   override _write(chunk: Buffer, _enc: BufferEncoding, done: (error?: Error | null) => void) {
     this.written += chunk.toString();
+    this.chunks.push(Buffer.from(chunk));
     done();
   }
+}
+
+/** Waits until `until` holds, up to `ms`. */
+async function eventually(until: () => boolean, ms = 2_000): Promise<boolean> {
+  const end = Date.now() + ms;
+  while (!until() && Date.now() < end) await new Promise((r) => setTimeout(r, 5));
+  return until();
 }
 
 describe("review cli-web: the voice upgrade (emitted by hand: Bun has no upgrade event)", () => {
@@ -328,20 +373,31 @@ describe("review cli-web: the voice upgrade (emitted by hand: Bun has no upgrade
       voice?: boolean;
       hostAllowed?: (host: string | undefined) => boolean;
       gate?: (inner: Handler["gate"]) => Handler["gate"];
+      /** The engine of a voice that is set up; without it the node's voice says none is. */
+      engine?: VoiceEngine;
+      keepAliveMs?: number;
     } = {},
   ) {
     const devices = new DeviceStore(join(dir, "web"));
     const base = sourceOf([{ api: await demoApi(Date.now()) }]);
-    const source: NodeWebSource = options.voice
-      ? {
-          ...base,
-          managers: () => fakeManagers(() => openStream().stream),
-          voice: () =>
-            ({
-              active: async () => ({ ok: false, message: "No voice provider is set up." }),
-            }) as unknown as NodeVoice,
-        }
-      : base;
+    const { engine } = options;
+    const source: NodeWebSource =
+      options.voice || engine !== undefined
+        ? {
+            ...base,
+            managers: () => fakeManagers(() => openStream().stream),
+            voice: () =>
+              ({
+                active: async () =>
+                  engine === undefined
+                    ? { ok: false, message: "No voice provider is set up." }
+                    : {
+                        ok: true,
+                        voice: { provider: "fake", engine, settings: { record: false } },
+                      },
+              }) as unknown as NodeVoice,
+          }
+        : base;
     const inner = createHandler({
       source,
       devices,
@@ -356,11 +412,11 @@ describe("review cli-web: the voice upgrade (emitted by hand: Bun has no upgrade
     const web = startWebServer({
       handler,
       source,
-      keepAliveMs: 60_000,
+      keepAliveMs: options.keepAliveMs ?? 60_000,
       ...(options.hostAllowed === undefined ? {} : { hostAllowed: options.hostAllowed }),
     });
     const device = await pairedDevice(devices);
-    return { web, cookie: `${COOKIE}=${device.credential}` };
+    return { web, devices, device, cookie: `${COOKIE}=${device.credential}` };
   }
 
   const upgradeHeaders = (extra: Record<string, string> = {}) => ({
@@ -521,8 +577,49 @@ describe("review cli-web: the voice upgrade (emitted by hand: Bun has no upgrade
     }
   });
 
-  // Bug (review 2026-12-11): the voice upgrade socket has no `error` listener while the device is checked, so a client reset crashes the node; enable with the fix
-  test.skip("review_voice_upgrade_survives_a_socket_error_while_the_device_is_checked", async () => {
+  test("review_a_talk_ends_once_its_device_is_revoked", async () => {
+    let sessions = 0;
+    let closed = 0;
+    const engine: VoiceEngine = {
+      id: "fake",
+      model: "fake-1",
+      open: async () => {
+        sessions += 1;
+        return {
+          sendAudio: () => undefined,
+          toolResult: () => undefined,
+          onEvent: () => undefined,
+          close: () => {
+            closed += 1;
+          },
+        };
+      },
+    };
+    const { web, devices, device, cookie } = await voiceServer({ engine, keepAliveMs: 20 });
+    try {
+      const socket = new FakeSocket();
+      const req = {
+        method: "GET",
+        url: "/v1/voice",
+        headers: upgradeHeaders({ cookie, origin: `http://${HOST}` }),
+        socket: socket as unknown as Socket,
+      } as unknown as IncomingMessage;
+      web.server.emit("upgrade", req, socket, Buffer.alloc(0));
+      expect(await eventually(() => socket.written.includes('"type":"ready"'))).toBe(true);
+      expect(socket.written).toStartWith("HTTP/1.1 101");
+      expect([sessions, closed]).toEqual([1, 0]);
+      expect(await devices.revoke(device.id)).toBe(true);
+      // The next ping finds the device gone: the talk is closed with 1008 and its session with the provider ends.
+      expect(await eventually(() => closed === 1)).toBe(true);
+      const last = socket.chunks.at(-1) ?? Buffer.alloc(0);
+      expect(last[0]).toBe(0x88);
+      expect(last.readUInt16BE(2)).toBe(1008);
+    } finally {
+      await web.close(50);
+    }
+  });
+
+  test("review_voice_upgrade_survives_a_socket_error_while_the_device_is_checked", async () => {
     let entered: () => void = () => undefined;
     const inGate = new Promise<void>((resolve) => {
       entered = resolve;
@@ -531,12 +628,20 @@ describe("review cli-web: the voice upgrade (emitted by hand: Bun has no upgrade
     const held = new Promise<void>((resolve) => {
       release = resolve;
     });
+    let checked: () => void = () => undefined;
+    const done = new Promise<void>((resolve) => {
+      checked = resolve;
+    });
     const { web } = await voiceServer({
       voice: true,
       gate: (inner) => async (r) => {
         entered();
         await held;
-        return inner(r);
+        try {
+          return await inner(r);
+        } finally {
+          checked();
+        }
       },
     });
     try {
@@ -551,8 +656,12 @@ describe("review cli-web: the voice upgrade (emitted by hand: Bun has no upgrade
       await inGate;
       // The client resets the connection while the node checks the device: node:http no longer listens for this.
       expect(() => socket.emit("error", new Error("read ECONNRESET"))).not.toThrow();
+      expect(socket.destroyed).toBe(true);
       release();
-      await new Promise((r) => setTimeout(r, 20));
+      await done;
+      await new Promise((r) => setImmediate(r));
+      // Nobody is there to be answered, and no talk is opened for nobody.
+      expect(socket.written).toBe("");
     } finally {
       release();
       await web.close(50);
@@ -677,6 +786,46 @@ describe("review cli-web: every route's refusals, whatever its parameters say", 
   });
 });
 
+describe("review cli-web: a project that does not open", () => {
+  test("review_plugins_secrets_and_grants_of_a_registered_project_that_is_not_open_reach_their_ports", async () => {
+    const devices = new DeviceStore(join(dir, "web"));
+    const calls: string[] = [];
+    // The node serves `a`; `b` is in its registry but its runtime did not open (a broken plugin, say).
+    const handler = createHandler({
+      source: sourceOf([{ id: "a", api: await demoApi(Date.now()) }]),
+      devices,
+      assets: ASSETS,
+      secureCookie: false,
+      audit: () => undefined,
+      plugins: recorder<NodePlugins>(calls, "plugins"),
+      connectors: recorder<NodeConnectors>(calls, "connectors"),
+    });
+    const { credential } = await pairedDevice(devices);
+    const asked = [
+      ["GET", "/v1/projects/b/plugins", "plugins.list"],
+      ["POST", "/v1/projects/b/plugins/weather/untrust", "plugins.untrust"],
+      ["GET", "/v1/projects/b/secrets", "plugins.secrets"],
+      ["GET", "/v1/projects/b/connectors", "connectors."],
+      ["DELETE", "/v1/projects/b/connectors/weather/grant", "connectors."],
+    ] as const;
+    for (const [method, path, port] of asked) {
+      calls.length = 0;
+      const answer = await handler.handle(request(method, path, { cookie: credential }));
+      expect([path, answer.status]).toEqual([path, 200]);
+      expect([path, calls.some((c) => c.startsWith(port) && c.includes('"b"'))]).toEqual([
+        path,
+        true,
+      ]);
+    }
+    // The routes of the project's runtime still need it open.
+    const runs = await handler.handle(
+      request("GET", "/v1/projects/b/runs", { cookie: credential }),
+    );
+    expect(runs.status).toBe(404);
+    expect(json(runs).code).toBe("unknown_project");
+  });
+});
+
 describe("review cli-web: a pipeline's name in the address stays in the pipelines' folder", () => {
   const pipeline = (name: string) =>
     [
@@ -768,8 +917,7 @@ describe("review cli-web: a pipeline's name in the address stays in the pipeline
     }
   });
 
-  // Bug (review 2026-12-11): `GET pipelines/{name}/versions/{n}` joins the name into a path unchecked, so `..` reads any `<n>.yaml` outside the versions folder; enable with the fix
-  test.skip("review_a_pipeline_version_name_that_is_a_path_reads_nothing_outside", async () => {
+  test("review_a_pipeline_version_name_that_is_a_path_reads_nothing_outside", async () => {
     const { host, call } = await pipelinesNode();
     const kept = await versionsOfReview((await host.pipelinePlace()).folder);
     const outside = join(dir, "outside");
@@ -781,5 +929,34 @@ describe("review cli-web: a pipeline's name in the address stays in the pipeline
     const answer = await call("GET", `/pipelines/${encodeURIComponent(name)}/versions/1`);
     expect(String(answer.body)).not.toContain("OUTSIDE-TEXT");
     expect(answer.status).toBe(404);
+  });
+
+  test("review_a_pipeline_name_that_is_a_path_never_reaches_the_host", async () => {
+    // The web layer refuses such a name itself, whatever the store under it checks.
+    const calls: string[] = [];
+    const host = new Proxy(
+      {},
+      {
+        get:
+          (_target, key) =>
+          async (...args: unknown[]) => {
+            calls.push(`${String(key)} ${JSON.stringify(args)}`);
+            return undefined;
+          },
+      },
+    ) as unknown as LocalPipelineHost;
+    const pipelines = webPipelines(host);
+    for (const name of [".", "..", "../review", "a/b", "a\\b", "dev\u0000", "dev\n"]) {
+      expect(pathLikeParam(name)).toBe(true);
+      expect(await pipelines.get(name)).toBeUndefined();
+      expect(await pipelines.version(name, 1)).toBeUndefined();
+      expect(await pipelines.proposal(name)).toBeUndefined();
+      expect((await pipelines.accept(name, "0".repeat(64))).ok).toBe(false);
+      expect(await pipelines.discard(name)).toBe(false);
+    }
+    expect(calls).toEqual([]);
+    for (const name of ["dev", "dev.v2", "..dev", "my-pipeline_1"]) {
+      expect([name, pathLikeParam(name)]).toEqual([name, false]);
+    }
   });
 });

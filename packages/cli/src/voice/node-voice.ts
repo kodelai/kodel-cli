@@ -113,7 +113,13 @@ export async function createNodeVoice(options: NodeVoiceOptions): Promise<NodeVo
     } catch {
       throw new KodelError("CONFIG_INVALID", `${file} is not JSON`);
     }
-    return decodeVoiceSettings(raw);
+    try {
+      return decodeVoiceSettings(raw);
+    } catch (error) {
+      if (error instanceof KodelError)
+        throw new KodelError(error.code, `${file}: ${error.message}`);
+      throw error;
+    }
   };
   const write = async (settings: VoiceSettings): Promise<void> => {
     const dir = join(file, "..");
@@ -135,7 +141,15 @@ export async function createNodeVoice(options: NodeVoiceOptions): Promise<NodeVo
   const keyOf = async (id: string): Promise<string | undefined> =>
     (await secrets.valuesFor([voiceKeyName(id)], {}))[voiceKeyName(id)];
 
-  let current: VoiceSettings = await read().catch(() => ({ providers: {} }));
+  // Why the settings file could not be read last, while it cannot: a change is not written over a file that is broken.
+  let broken: unknown;
+  let current: VoiceSettings = await read().catch((error: unknown) => {
+    broken = error;
+    return { providers: {} };
+  });
+  // Counts the settings taken from the file or kept by a change: a read that began before a change ended does not put
+  // what it read over what the change kept.
+  let generation = 0;
   let usable = new Set<string>();
 
   const refreshUsable = async () => {
@@ -217,6 +231,7 @@ export async function createNodeVoice(options: NodeVoiceOptions): Promise<NodeVo
   const store = async (next: VoiceSettings) => {
     await write(next);
     current = next;
+    generation += 1;
     await refreshUsable();
   };
 
@@ -232,13 +247,36 @@ export async function createNodeVoice(options: NodeVoiceOptions): Promise<NodeVo
       throw error;
     }
   };
+  /** The settings as the file has them now; a file that cannot be read is remembered as broken, and the error thrown. */
+  const reload = async () => {
+    const at = generation;
+    let fresh: VoiceSettings;
+    try {
+      fresh = await read();
+    } catch (error) {
+      broken = error;
+      throw error;
+    }
+    // A read that began before a change ended would put the settings from before that change back.
+    if (generation !== at) return;
+    broken = undefined;
+    current = fresh;
+    generation += 1;
+    await refreshUsable();
+  };
   // The changes run one at a time: each reads the settings as the one before left them, so two devices that save at
-  // once both keep their change.
+  // once both keep their change. A file that was broken when it was read last is read again first, and while it stays
+  // broken it is named and kept as it is, never written over with what this node holds in memory.
   let queue: Promise<unknown> = Promise.resolve();
   const serial = <T extends object>(
     work: () => Promise<VoiceResult<T>>,
   ): Promise<VoiceResult<T>> => {
-    const next = queue.then(() => guarded(work));
+    const next = queue.then(() =>
+      guarded(async () => {
+        if (broken !== undefined) await reload();
+        return await work();
+      }),
+    );
     queue = next.catch(() => undefined);
     return next;
   };
@@ -254,8 +292,8 @@ export async function createNodeVoice(options: NodeVoiceOptions): Promise<NodeVo
     },
     settings: () =>
       guarded<Settled>(async () => {
-        current = await read();
-        await refreshUsable();
+        // Not in the queue of changes, so a read never waits for a key's check.
+        await reload();
         return { ok: true, settings: await view() };
       }),
     setDefault: (id) =>

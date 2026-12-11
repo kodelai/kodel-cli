@@ -6,14 +6,23 @@
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { link, mkdtemp, open, readFile, rm, stat, writeFile } from "node:fs/promises";
+import {
+  type FileHandle,
+  link,
+  mkdtemp,
+  open,
+  readFile,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SessionEvent } from "@kodel-ai/pipeline-core";
 import type { ManagerService } from "../src/manager-service";
 import { createNodeVoice, voiceReadiness } from "../src/voice/node-voice";
 import { openAiVoiceEngine, type RealtimeSocket } from "../src/voice/openai";
-import { openVoiceRecorder, RECORD_MAX_AUDIO_BYTES } from "../src/voice/recorder";
+import { type OpenFile, openVoiceRecorder, RECORD_MAX_AUDIO_BYTES } from "../src/voice/recorder";
 import { askManager, relayVoice, type VoiceTool, voiceTools } from "../src/voice/relay";
 import type { WsConnection, WsMessage } from "../src/web/websocket";
 
@@ -139,8 +148,7 @@ describe("a talk paused at its limit, with the OpenAI adapter", () => {
     expect(JSON.stringify(after[1])).toContain("one gate waits");
   });
 
-  // Bug (review 2026-12-11): a tool result that comes while the talk is paused starts a new paid answer; enable with the fix
-  test.skip("review_voice_pause_holds_a_tool_result_until_the_person_goes_on", async () => {
+  test("review_voice_pause_holds_a_tool_result_until_the_person_goes_on", async () => {
     const result = deferred<string>();
     const { page, fake } = await talk([
       {
@@ -171,8 +179,56 @@ describe("a talk paused at its limit, with the OpenAI adapter", () => {
     ).toHaveLength(1);
   });
 
-  // Bug (review 2026-12-11): the pause on the usage of a finished answer sends response.cancel with no answer active; enable with the fix
-  test.skip("review_voice_pause_after_a_finished_answer_cancels_no_answer", async () => {
+  test("review_voice_pause_holds_the_answer_to_a_result_given_before_the_pause", async () => {
+    const { page, fake } = await talk([
+      { name: "inbox", description: "d", parameters: { type: "object" }, run: async () => "none" },
+    ]);
+    fake.server({ type: "response.created" });
+    fake.server({
+      type: "response.output_item.done",
+      item: { type: "function_call", call_id: "c1", name: "inbox", arguments: "{}" },
+    });
+    await tick();
+    // The result is in before the answer ends; the answer's cost then pauses the talk.
+    fake.server({ type: "response.done", response: { usage: COSTLY } });
+    expect(page.text.some((e) => e.type === "paused")).toBe(true);
+    const atPause = fake.sent.length;
+    expect(fake.types()).not.toContain("response.create");
+    page.send({ kind: "text", text: '{"type":"continue"}' });
+    expect(fake.types().slice(atPause)).not.toContain("response.create");
+    // The person's audio goes on: the answer that was held is asked for, once.
+    page.send({ kind: "binary", data: Buffer.from([1, 0]) });
+    expect(
+      fake
+        .types()
+        .slice(atPause)
+        .filter((t) => t === "response.create"),
+    ).toHaveLength(1);
+  });
+
+  test("review_voice_pause_cuts_an_answer_that_begins_after_it", async () => {
+    const { page, fake } = await talk([]);
+    // The person's words are paid for before the turn detection's answer to them has begun.
+    fake.server({
+      type: "conversation.item.input_audio_transcription.completed",
+      transcript: "hi",
+      usage: { type: "tokens", input_tokens: 10_000_000, output_tokens: 0 },
+    });
+    expect(page.text.some((e) => e.type === "paused")).toBe(true);
+    const atPause = fake.sent.length;
+    fake.server({ type: "response.created" });
+    expect(fake.types().slice(atPause)).toEqual(["response.cancel"]);
+    fake.server({ type: "response.done" });
+    expect(fake.types().slice(atPause)).toEqual(["response.cancel"]);
+    // Once the person goes on and speaks, an answer is theirs again.
+    page.send({ kind: "text", text: '{"type":"continue"}' });
+    page.send({ kind: "binary", data: Buffer.from([1, 0]) });
+    const resumed = fake.sent.length;
+    fake.server({ type: "response.created" });
+    expect(fake.types().slice(resumed)).not.toContain("response.cancel");
+  });
+
+  test("review_voice_pause_after_a_finished_answer_cancels_no_answer", async () => {
     const { page, fake } = await talk([]);
     fake.server({ type: "response.created" });
     const before = fake.sent.length;
@@ -388,8 +444,7 @@ describe("the check of a provider's key", () => {
     expect((await voice.active()).ok).toBe(false);
   });
 
-  // Bug (review 2026-12-11): settings() reads the file outside the save queue, so a read that ends after a save puts back the old settings; enable with the fix
-  test.skip("review_voice_read_that_ends_after_a_save_does_not_put_back_old_settings", async () => {
+  test("review_voice_read_that_ends_after_a_save_does_not_put_back_old_settings", async () => {
     const { fetcher } = checker();
     const voice = await createNodeVoice({ base, fetch: fetcher });
     await voice.save("openai", { key: "sk-1" }, "local");
@@ -412,8 +467,7 @@ describe("the check of a provider's key", () => {
     expect(fresh.ok && fresh.settings.providers[0]).toMatchObject({ voice: "cedar", limit: 5 });
   });
 
-  // Bug (review 2026-12-11): a save over a broken settings file replaces it silently; enable with the fix
-  test.skip("review_voice_save_does_not_replace_a_broken_settings_file", async () => {
+  test("review_voice_save_does_not_replace_a_broken_settings_file", async () => {
     const { fetcher } = checker();
     const first = await createNodeVoice({ base, fetch: fetcher });
     await first.save("openai", { key: "sk-1" }, "local");
@@ -455,6 +509,74 @@ describe("the debug record of a talk", () => {
     expect(header.readUInt32LE(4)).toBe(36 + RECORD_MAX_AUDIO_BYTES);
   });
 
+  test("review_voice_record_a_failed_write_rejects_nothing_and_closes", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      let writes = 0;
+      // A disk that fills up: every write after the first two fails.
+      const openFile: OpenFile = async (path, flags, mode) => {
+        const file = await open(path, flags, mode);
+        return new Proxy(file, {
+          get(target, key, receiver) {
+            if (key !== "write") return Reflect.get(target, key, receiver);
+            return async (...args: Parameters<FileHandle["write"]>) => {
+              writes += 1;
+              if (writes > 2)
+                throw Object.assign(new Error("ENOSPC: no space left"), { code: "ENOSPC" });
+              return target.write(...args);
+            };
+          },
+        });
+      };
+      const recorder = await openVoiceRecorder({
+        root,
+        manager: "m1",
+        now: () => 0,
+        redact: (t) => t,
+        openFile,
+      });
+      recorder.event("said", { text: "one" });
+      recorder.event("said", { text: "two" });
+      recorder.personAudio(new Uint8Array(10));
+      recorder.voiceAudio(new Uint8Array(10));
+      for (let i = 0; i < 3; i++) await new Promise((r) => setTimeout(r, 0));
+      await recorder.close();
+      for (let i = 0; i < 3; i++) await new Promise((r) => setTimeout(r, 0));
+      expect(writes).toBeGreaterThan(2);
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
+
+  test("review_voice_record_that_cannot_open_whole_leaves_no_file_open", async () => {
+    const opened: string[] = [];
+    const closed: string[] = [];
+    // Out of descriptors at the third file: the two opened before it are closed again.
+    const openFile: OpenFile = async (path, flags, mode) => {
+      if (path.endsWith("voice.wav"))
+        throw Object.assign(new Error("EMFILE: too many open files"), { code: "EMFILE" });
+      const file = await open(path, flags, mode);
+      opened.push(path);
+      return new Proxy(file, {
+        get(target, key, receiver) {
+          if (key !== "close") return Reflect.get(target, key, receiver);
+          return async () => {
+            closed.push(path);
+            return target.close();
+          };
+        },
+      });
+    };
+    await expect(
+      openVoiceRecorder({ root, manager: "m1", now: () => 0, redact: (t) => t, openFile }),
+    ).rejects.toThrow("EMFILE");
+    expect(opened).toHaveLength(2);
+    expect(closed.sort()).toEqual([...opened].sort());
+  });
+
   test("review_voice_record_keeps_nothing_after_close_and_closes_once", async () => {
     const recorder = await openVoiceRecorder({
       root,
@@ -479,8 +601,7 @@ describe("the debug record of a talk", () => {
     expect((await stat(join(recorder.dir, "voice.wav"))).size).toBe(44);
   });
 
-  // Bug (review 2026-12-11): two talks of one conversation opened in the same millisecond share one record folder; enable with the fix
-  test.skip("review_voice_record_two_talks_at_once_keep_two_folders", async () => {
+  test("review_voice_record_two_talks_at_once_keep_two_folders", async () => {
     const a = await openVoiceRecorder({ root, manager: "m1", now: () => 0, redact: (t) => t });
     const b = await openVoiceRecorder({ root, manager: "m1", now: () => 0, redact: (t) => t });
     expect(a.dir).not.toBe(b.dir);
@@ -514,8 +635,7 @@ function scriptedManagers(script: (text: string) => [SessionEvent, string][]) {
 const ev = (event: Record<string, unknown>) => event as unknown as SessionEvent;
 
 describe("a question to the manager", () => {
-  // Bug (review 2026-12-11): askManager takes the turn of any fresh message that contains the question as a substring; enable with the fix
-  test.skip("review_voice_ask_manager_takes_its_own_turn_not_one_that_contains_its_words", async () => {
+  test("review_voice_ask_manager_takes_its_own_turn_not_one_that_contains_its_words", async () => {
     const fake = scriptedManagers((text) => [
       // Another question still with the manager, whose words include this one's.
       [ev({ type: "message.person", turn: 2, text: "What is the status of r_1 and r_2?" }), "s1"],
@@ -571,8 +691,7 @@ describe("a question to the manager", () => {
     expect(fake.sent).toEqual([]);
   });
 
-  // Bug (review 2026-12-11): a question the voice passes on is sent as the person's own message, with no mark that it came through the voice; enable with the fix
-  test.skip("review_voice_question_to_the_manager_is_marked_as_coming_through_the_voice", async () => {
+  test("review_voice_question_to_the_manager_is_marked_as_coming_through_the_voice", async () => {
     const fake = scriptedManagers((text) => [
       [ev({ type: "message.person", turn: 2, text }), "s1"],
       [ev({ type: "message.completed", turn: 2, text: "Done." }), "s1"],

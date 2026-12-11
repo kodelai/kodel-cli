@@ -236,6 +236,10 @@ export function openAiVoiceEngine(options: OpenAiVoiceOptions): VoiceEngine {
       // asked for and not yet confirmed (`asked`: an error clears it, so a refused request never blocks the talk).
       let active = false;
       let asked = false;
+      // After a cancel (a talk paused at its limit) no answer is asked for, neither the one that follows the results of
+      // the calls nor one for a late answer: each would be paid for. The relay passes nothing on while the talk is
+      // paused, so the first thing it passes on again (audio, a result, a late answer) lifts the hold.
+      let holding = false;
       // Whether the person is speaking, and what waits to be told at the next pause (`tell`).
       let speaking = false;
       const told: { tool: string; text: string }[] = [];
@@ -251,13 +255,14 @@ export function openAiVoiceEngine(options: OpenAiVoiceOptions): VoiceEngine {
       const append = (pcm: Uint8Array) =>
         send({ type: "input_audio_buffer.append", audio: Buffer.from(pcm).toString("base64") });
       const goOn = () => {
-        if (!called || !answerDone || calls.size > 0) return;
+        if (holding || !called || !answerDone || calls.size > 0) return;
         called = false;
         asked = true;
         send({ type: "response.create" });
       };
       const flush = () => {
-        if (!ready || ended || active || asked || speaking || called || calls.size > 0) return;
+        if (!ready || ended || holding || active || asked || speaking || called || calls.size > 0)
+          return;
         if (told.length === 0) return;
         // A late answer is the data of a call of its tool, as the first answer was: never an instruction of the session.
         for (const { tool, text } of told.splice(0)) {
@@ -274,6 +279,12 @@ export function openAiVoiceEngine(options: OpenAiVoiceOptions): VoiceEngine {
         }
         asked = true;
         send({ type: "response.create" });
+      };
+      const lift = () => {
+        if (!holding) return;
+        holding = false;
+        goOn();
+        flush();
       };
       const end = (reason: string) => {
         if (ended) return;
@@ -374,6 +385,9 @@ export function openAiVoiceEngine(options: OpenAiVoiceOptions): VoiceEngine {
             answerDone = false;
             active = true;
             asked = false;
+            // An answer that begins while the talk is paused (asked for before the cancel, or begun by the turn
+            // detection from audio it had) would be paid for: it is cut as it starts.
+            if (holding) send({ type: "response.cancel" });
             return;
           case "response.output_item.done": {
             const item = event.item;
@@ -389,6 +403,9 @@ export function openAiVoiceEngine(options: OpenAiVoiceOptions): VoiceEngine {
             return;
           }
           case "response.done":
+            // The answer is over before its cost is told: a pause that cost brings has no answer left to cancel.
+            answerDone = true;
+            active = false;
             if (event.response?.usage) {
               emit({
                 type: "usage",
@@ -397,8 +414,6 @@ export function openAiVoiceEngine(options: OpenAiVoiceOptions): VoiceEngine {
                 dollars: realtimeCost(model, event.response.usage),
               });
             }
-            answerDone = true;
-            active = false;
             goOn();
             flush();
             return;
@@ -418,6 +433,7 @@ export function openAiVoiceEngine(options: OpenAiVoiceOptions): VoiceEngine {
       return {
         sendAudio(pcm) {
           if (ended) return;
+          lift();
           if (ready) {
             append(pcm);
             return;
@@ -429,11 +445,14 @@ export function openAiVoiceEngine(options: OpenAiVoiceOptions): VoiceEngine {
           }
         },
         cancel() {
-          if (!ready || ended) return;
+          if (ended) return;
+          holding = true;
+          if (!ready) return;
           if (active) send({ type: "response.cancel" });
           send({ type: "input_audio_buffer.clear" });
         },
         toolResult(callId, output) {
+          lift();
           if (!calls.delete(callId)) return;
           send({
             type: "conversation.item.create",
@@ -443,6 +462,7 @@ export function openAiVoiceEngine(options: OpenAiVoiceOptions): VoiceEngine {
         },
         tell(tool, text) {
           if (ended) return;
+          lift();
           told.push({ tool, text });
           flush();
         },

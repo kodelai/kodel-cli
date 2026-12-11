@@ -40,6 +40,7 @@ import {
   acceptWebSocket,
   frame,
   peerCloseCode,
+  WS_MAX_MESSAGE,
   type WsConnection,
   type WsMessage,
 } from "../src/web/websocket";
@@ -140,6 +141,40 @@ describe("the node's WebSocket", () => {
     expect((await answer(Buffer.alloc(0))).code).toBe(1000);
     expect(peerCloseCode(1015)).toBe(false);
     expect(peerCloseCode(1011)).toBe(true);
+  });
+
+  test("voice_ws_closes_a_message_past_its_limit_with_1009", async () => {
+    const opened = () => {
+      const { socket, written } = fakeSocket();
+      const ws = acceptWebSocket(socket, "dGhlIHNhbXBsZSBub25jZQ==", Buffer.alloc(0));
+      const got: WsMessage[] = [];
+      let code = 0;
+      ws.onMessage((m) => got.push(m));
+      ws.onClose((c) => {
+        code = c;
+      });
+      return { socket, written, got, code: () => code };
+    };
+    // One frame that says it is longer than a message may be: refused from its header, before its bytes come.
+    const one = opened();
+    await tick();
+    const head = Buffer.alloc(10);
+    head[0] = 0x82;
+    head[1] = 0x80 | 127;
+    head.writeBigUInt64BE(BigInt(WS_MAX_MESSAGE + 1), 2);
+    one.socket.emit("data", head);
+    expect(one.code()).toBe(1009);
+    expect(one.written.at(-1)?.subarray(2, 4)).toEqual(Buffer.from([0x03, 0xf1]));
+    // Fragments that are each small but together too long.
+    const many = opened();
+    await tick();
+    const piece = Buffer.alloc(60_000, 1);
+    many.socket.emit("data", clientFrame(0x2, piece, false));
+    for (let sent = piece.length; sent <= WS_MAX_MESSAGE; sent += piece.length) {
+      many.socket.emit("data", clientFrame(0x0, piece, false));
+    }
+    expect(many.code()).toBe(1009);
+    expect(many.got).toEqual([]);
   });
 
   test("voice_ws_reads_nothing_after_it_closed", async () => {

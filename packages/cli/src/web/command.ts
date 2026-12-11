@@ -47,6 +47,10 @@ export interface AckSource {
 /** The longest text of a state shown to a person; the rest is cut. */
 const STATE_SHOWN = 40_000;
 
+/** The fingerprint of a state as a look read it: what an acceptance must still find. */
+const seenOf = (state: RunState): string =>
+  createHash("sha256").update(JSON.stringify(state)).digest("hex");
+
 /** A run changed outside kodel, as the page shows it and accepts it (`kodel ack`). */
 export function handEditApi(host: AckSource): NonNullable<WebApi["handEdit"]> {
   return {
@@ -71,11 +75,22 @@ export function handEditApi(host: AckSource): NonNullable<WebApi["handEdit"]> {
           at: state.active.map((v) => `${v.node}#${v.attempt}`),
           state: text.length > STATE_SHOWN ? `${text.slice(0, STATE_SHOWN)}\n…` : text,
         },
+        seen: seenOf(state),
       };
     },
-    async accept(runId, note, source) {
+    async accept(runId, note, source, seen) {
       const run = await host.open(runId);
       if (!run) return { ok: false, code: "unknown_run", message: "There is no such run." };
+      // The person accepts the state they were shown: one changed again since then (or that no longer reads) was never
+      // seen, so it is not taken.
+      const now = await run.state().catch(() => undefined);
+      if (now === undefined || seenOf(now) !== seen) {
+        return {
+          ok: false,
+          code: "state_changed",
+          message: `The state of run ${runId} changed again after it was shown; look at it again before accepting it.`,
+        };
+      }
       const done = await run.acknowledge(note, source);
       return done.ok
         ? { ok: true }

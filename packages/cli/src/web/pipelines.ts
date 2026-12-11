@@ -35,6 +35,7 @@ import {
   validatePipeline,
 } from "@kodel-ai/pipeline-core";
 import { createStatsLoader } from "../tui/stats-load";
+import { pathLikeParam } from "./scope";
 
 /** What a project's pipelines answer; every text in it is the project's own, redacted by the handler. */
 export interface WebPipelines {
@@ -142,6 +143,10 @@ const forksOf = (spec: PipelineSpec): number => {
   return [...seen.values()].filter((n) => n > 1).length;
 };
 
+/**
+ * The pipelines of a host as the window reads and changes them. A name comes from the address and goes into a path:
+ * one that reads as a path (`pathLikeParam`) is no pipeline's, and nothing outside the pipelines' folders is touched.
+ */
 export function webPipelines(host: LocalPipelineHost): WebPipelines {
   const loadStats = createStatsLoader(host, hashSource);
 
@@ -218,6 +223,7 @@ export function webPipelines(host: LocalPipelineHost): WebPipelines {
     },
 
     async get(name) {
+      if (pathLikeParam(name)) return undefined;
       const found = await host.pipelineFile(name);
       if (!found) return undefined;
       const [place, versions, runs, proposals, stats] = await Promise.all([
@@ -290,10 +296,12 @@ export function webPipelines(host: LocalPipelineHost): WebPipelines {
       }),
 
     async version(name, n) {
+      if (pathLikeParam(name)) return undefined;
       return pipelineVersionText((await host.pipelinePlace()).folder, name, n);
     },
 
     async proposal(name) {
+      if (pathLikeParam(name)) return undefined;
       const view = await host.pipelineProposal(name);
       if (!view) return undefined;
       const base =
@@ -328,10 +336,12 @@ export function webPipelines(host: LocalPipelineHost): WebPipelines {
     },
 
     async accept(name, hash) {
+      if (pathLikeParam(name))
+        return { ok: false, message: "No pipeline is proposed under that name." };
       const done = await host.acceptPipelineProposal(name, hash);
       return done.ok ? { ok: true } : { ok: false, message: done.message };
     },
 
-    discard: (name) => host.discardPipelineProposal(name),
+    discard: async (name) => !pathLikeParam(name) && (await host.discardPipelineProposal(name)),
   };
 }
