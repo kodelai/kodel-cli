@@ -1245,52 +1245,50 @@ function PausePin(props: {
       <div class="tf-pin-top">
         <span class="tf-st waiting">‖</span>
         <b>The run is paused</b>
-        <span class="ws-sp" />
-        {props.canDecide ? (
-          asked ? (
-            <>
-              <button
-                type="button"
-                class="ws-btn"
-                disabled={busy}
-                onClick={() => setAsked(undefined)}
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                class="ws-btn primary"
-                id="tf-resume-confirm"
-                disabled={busy}
-                onClick={() => void resume()}
-              >
-                Resume now
-              </button>
-            </>
-          ) : (
-            <button
-              type="button"
-              class="ws-btn primary"
-              id="tf-resume"
-              disabled={busy}
-              onClick={() => void ask()}
-            >
-              Resume
-            </button>
-          )
-        ) : null}
       </div>
       {props.pause.prompt ? <div class="tf-pin-why">{props.pause.prompt}</div> : null}
       {asked && asked.questions.length > 0 ? (
-        <ul class="tf-pin-why" id="tf-resume-questions">
+        <ul class="tf-pin-why tf-pin-q" id="tf-resume-questions">
           {asked.questions.map((q) => (
             <li key={q}>{q}</li>
           ))}
         </ul>
       ) : null}
-      {props.canDecide ? null : (
-        <div class="tf-pin-why ws-faint">This device may not resume the run.</div>
-      )}
+      <div class="tf-pin-acts">
+        {!props.canDecide ? (
+          <span class="tf-note">This device may not resume the run.</span>
+        ) : asked ? (
+          <>
+            <button
+              type="button"
+              class="ws-btn"
+              disabled={busy}
+              onClick={() => setAsked(undefined)}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              class="ws-btn primary"
+              id="tf-resume-confirm"
+              disabled={busy}
+              onClick={() => void resume()}
+            >
+              Resume now
+            </button>
+          </>
+        ) : (
+          <button
+            type="button"
+            class="ws-btn primary"
+            id="tf-resume"
+            disabled={busy}
+            onClick={() => void ask()}
+          >
+            Resume
+          </button>
+        )}
+      </div>
     </div>
   );
 }
