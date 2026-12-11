@@ -9,7 +9,8 @@ from one address:
 - the **web UI** (`docs/web.md`): one page with a project switcher and one list of what waits for you across
   projects;
 - the **API** `/v1` the page uses (the shape a future Kodel Server keeps);
-- with `--mcp`, the **manager's MCP tools** over HTTP, one endpoint per project (`docs/mcp-roles.md`).
+- **MCP access**: the node's manager over HTTP at `/v1/node/mcp`, for MCP clients with a token, switched on in the
+  window or with `--mcp` (`docs/web.md`, `docs/mcp-roles.md`).
 
 It replaces `kodel serve` and `kodel web`, which ran one per checkout. Those two commands start nothing now:
 they say what to run instead and exit with 78 (see [Moving from kodel serve and kodel web](#moving-from-kodel-serve-and-kodel-web)).
@@ -228,7 +229,7 @@ state base: /home/me/.kodel
 build:      0.1.0+abc1234
 Kodel web UI …
   http://127.0.0.1:4317
-MCP (manager tools): http://127.0.0.1:4317/v1/projects/<id>/mcp for every project · 1 token(s)
+MCP (the node's manager): http://127.0.0.1:4317/v1/node/mcp · 1 token(s)
 projects:   2 (etude, my-app)
 ```
 
@@ -237,8 +238,8 @@ Flags (they hold for every project; a running node keeps them until it is starte
 - `--host`, `--port` (default `127.0.0.1:4317`), `--url`: where the page listens and the address it is opened
   at from outside (`docs/web.md`);
 - `--ask`: paired devices may ask questions about a run to a read-only copy of its Claude Code session;
-- `--mcp`: the manager's tools at `/v1/projects/<id>/mcp` (and `/mcp` while one project is registered) for
-  clients with a token (`kodel web token add`); off without it;
+- `--mcp`: MCP access on (the node's manager at `/v1/node/mcp` for clients with a token, `docs/web.md`) until the
+  person switches it in the window (Settings → MCP access), which then decides;
 - `--demo`: sample runs on the page; it reads and writes no registry and no record.
 
 At a terminal it prints a new pairing code at every start. It refuses with 78 under `KODEL_ENGINE` and inside a
@@ -280,7 +281,7 @@ local sign-in: /home/me/.kodel/run/node.sock
 - **What it opens.** Everything a paired device may do: read the runs, decide gates and pauses, cancel a run,
   create and start tasks (as the page's Start does, which needs no `kodel task approve`), comment, stop an agent,
   ask it and write to it. There is no path for devices or tokens, `POST /v1/pair` answers 404 on the socket, and
-  the manager's endpoint (`/mcp`) answers 401 on it, with `--mcp` or without, token or not. The page's `Origin`
+  the node's MCP endpoint (`/v1/node/mcp`) answers 401 on it, with `--mcp` or without, token or not. The page's `Origin`
   check does not apply (a client of the socket is no browser page); a write must still be JSON. Nothing changes at
   the TCP address: a request there is never local, whatever headers it carries.
 - **Who is "the person".** Whoever can open the file. The folder `<state base>/run` must be a real directory of
@@ -694,7 +695,7 @@ on the day of the upgrade, with 78 and the line that names the replacement. To m
 | `kodel serve --status` | `kodel daemon status --project <id>` |
 | `kodel web [--ask] [--mcp] [--port N]` | `kodel daemon run [--ask] [--mcp] [--port N]` |
 | `kodel web --demo` | `kodel daemon run --demo` |
-| `/mcp` of `kodel web --mcp` | `/v1/projects/<id>/mcp` (`/mcp` while one project is registered) |
+| `/mcp` of `kodel web --mcp` | `/v1/node/mcp`, one for every project |
 | restart `kodel serve` to lift a pause | `kodel project resume` (or Start on the board) |
 
 What else changed: a change of a project's config no longer stops the process (only that project is built

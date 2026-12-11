@@ -9698,3 +9698,229 @@ body:has(.ws.phone) {
   background: var(--ws-wait);
   box-shadow: 0 0 0 2px var(--ws-bg);
 }
+
+/* The node's MCP access (`mcp-access.tsx`): the endpoint, how an engine connects, the tokens. */
+.ws-mcp .ws-cn-card + .ws-cn-head {
+  margin-top: 18px;
+}
+.ws-mcp-h {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+.ws-mcp-tokens-head {
+  align-items: center;
+  margin: 18px 0 8px;
+}
+.ws-mcp-addr {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ws-mcp-addr code {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  padding: 6px 10px;
+  border: 1px solid var(--ws-line);
+  border-radius: 6px;
+  background: var(--ws-sunk);
+  font-family: var(--mono);
+  font-size: 12px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ws-mcp-copy {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 6px;
+  background: var(--ws-bg);
+  color: var(--ws-muted);
+  font-size: 13px;
+  cursor: pointer;
+}
+.ws-mcp-copy svg {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.4;
+}
+.ws-mcp-copy:hover {
+  color: var(--ws-ink);
+}
+.ws-mcp-fold summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ws-ink);
+}
+.ws-mcp-fold {
+  padding-top: 8px;
+  border-top: 1px solid var(--ws-line);
+}
+.ws-mcp-tabs {
+  display: flex;
+  gap: 2px;
+  margin-top: 8px;
+  border-bottom: 1px solid var(--ws-line-2);
+}
+.ws-mcp-tabs button {
+  margin-bottom: -1px;
+  padding: 6px 10px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: var(--ws-muted);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.ws-mcp-tabs button[aria-selected="true"] {
+  border-bottom-color: var(--ws-ink);
+  color: var(--ws-ink);
+  font-weight: 600;
+}
+.ws-mcp-code {
+  position: relative;
+  margin-top: 8px;
+}
+.ws-mcp-code pre {
+  margin: 0;
+  padding: 10px 44px 10px 12px;
+  border-radius: 8px;
+  background: #1c1d21;
+  color: #e8e8ea;
+  font-family: var(--mono);
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.ws-mcp-code .ws-mcp-copy {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 26px;
+  height: 26px;
+  border-color: #44464d;
+  background: transparent;
+  color: #c8c9cf;
+}
+.ws-mcp-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ws-mcp-chip {
+  padding: 1px 8px;
+  border: 1px solid var(--ws-line);
+  border-radius: 10px;
+  background: var(--ws-sunk);
+  font-size: 12px;
+}
+.ws-mcp-chip.strong {
+  border-color: color-mix(in srgb, var(--ws-wait) 30%, transparent);
+  background: color-mix(in srgb, var(--ws-wait) 12%, transparent);
+  color: var(--ws-ink);
+}
+.ws-mcp-form {
+  display: grid;
+  gap: 6px;
+}
+/* The page's own label and input rules are for its old forms: a radio, a box and a label here keep their size. */
+.ws-mcp-form label {
+  margin: 0;
+}
+.ws-mcp-form input[type="radio"],
+.ws-mcp-form input[type="checkbox"]:not(.ws-switch) {
+  flex: none;
+  width: auto;
+  margin: 3px 0 0;
+  padding: 0;
+}
+.ws-mcp-form .ws-switch {
+  padding: 0;
+  border: 0;
+}
+.ws-mcp-label {
+  margin-top: 10px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.ws-mcp-choice {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  padding: 8px 10px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 8px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.ws-mcp-choice.on {
+  border-color: var(--ws-accent);
+  background: color-mix(in srgb, var(--ws-accent) 7%, transparent);
+}
+.ws-mcp-choice input {
+  margin-top: 3px;
+}
+.ws-mcp-choice > span {
+  display: grid;
+  flex: 1;
+  gap: 2px;
+  min-width: 0;
+}
+.ws-mcp-projects label {
+  display: flex;
+  gap: 6px;
+  align-items: flex-start;
+}
+.ws-mcp-projects {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px 12px;
+  padding: 0 10px;
+  font-size: 13px;
+}
+.ws-mcp-rights {
+  display: grid;
+  padding: 0 4px 0 10px;
+}
+.ws-mcp-right {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  padding: 8px 0;
+  border-top: 1px solid var(--ws-line);
+}
+.ws-mcp-right:first-child {
+  border-top: 0;
+}
+.ws-mcp-what {
+  display: grid;
+  flex: 1;
+  gap: 2px;
+  font-size: 13px;
+}
+.ws-mcp-warn {
+  color: var(--ws-wait);
+  font-size: 12.5px;
+}
+.ws-mcp-notice {
+  padding: 8px 10px;
+  border: 1px solid color-mix(in srgb, var(--ws-wait) 30%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--ws-wait) 10%, transparent);
+  font-size: 13px;
+}
+.ws-btn.ws-mcp-revoke {
+  border-color: var(--ws-fail);
+  background: var(--ws-fail);
+  color: #fff;
+}

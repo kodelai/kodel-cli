@@ -365,55 +365,96 @@ lets a paired device start a process on this machine, so turn it on knowingly. I
 not a key of the project config: the config is read by every engine, and an older one refuses a key it
 does not know.
 
-## The manager's tools over HTTP (`--mcp`)
+## MCP access: the node's manager for any MCP client
 
-`kodel daemon run --mcp` also serves MCP (Streamable HTTP) at `/v1/projects/<project>/mcp` for each project, and at
-`/mcp` while exactly one project is registered, so that an agent on another machine can look after the runs of this
-one: what waits for you, the history, a gate's changes, the tasks. It serves the
-**manager** role only (`docs/mcp-roles.md`): an agent elsewhere works no run, since the files of a run are
-here. The decision tools and the two acting tools (`manager_start_task`, `manager_stop_agent`) are served only as far as
-`decisions.agent` in the project config allows, as for any manager; a `--read-only` token gets none of them. The keys
-`start_task` and `stop_agent` are **the same keys** that gate a manager an agent starts on this machine over stdio: one
-setting covers both, so turning one on lets a token holder on another machine start a task without `task approve` (and,
-with `force`, past the limits) and stop an agent here. There are no separate keys for the two paths, and none for
-`force`. The tools answer `not_ready` where there is no start lock to hold, and on Windows. The audit log names the tool
-called, never its arguments.
+The node serves its **manager** over MCP (Streamable HTTP) at one address, `/v1/node/mcp`, for every project it
+serves: an agent anywhere (Claude Code, Codex, OpenCode, Cursor, any client that speaks Streamable HTTP and can send a
+header) looks after the node's projects with you: what waits for you, the runs and their history, a gate's changes,
+the tasks, the sessions. Each tool takes `project`; `manager_projects` lists the projects the client sees. A client
+works no run: the steps of a run are done where it is worked.
 
-A client carries a token. A person makes one at a terminal; it is shown once and only its hash is kept:
+Everything is in the window: **Settings → MCP access** of the node.
+
+- **Serve MCP on this node** switches the endpoint on and off; off, `/v1/node/mcp` is not found. The switch is kept in
+  `web/mcp.json` of the state base. Until it is switched once, `kodel daemon run --mcp` turns it on.
+- **Connect a client** (folded) gives, for each engine, the line that connects it, with `<token>` in place of a token.
+- **Tokens**, one card each: its name, its projects, what it may do, **Edit** and **Revoke**. **New token** asks
+  three things: a name, the projects (all of them, the ones added later included, or the ones you tick) and what it
+  may do. The token is shown **once**, right after it is made, with the lines of every engine filled in. Only its
+  hash is kept (`web/tokens.json`).
+
+What a token may do is **Everything** by default: every tool of the node's manager, and the tools a new kodel adds,
+without asking again. **Only what I choose** gives groups, in the words of the window:
+
+| Group | What it turns on |
+| --- | --- |
+| See runs and tasks | always on: the inbox and the watch, the runs and their history, the agents and the sessions with their logs, the gates' changes and attachments, the pipelines, the tasks |
+| Read the code | the files and the git of the working copies (`manager_files`, `manager_git_*`, …) |
+| Create and change tasks | `task_create`, `task_update`, `task_publish` |
+| Propose pipelines and plugins | `pipeline_propose_change`, `manager_propose_plugin`: they wait for you to accept them |
+| Decide gates | `pipeline_decide_gate`, `pipeline_accept_change` |
+| Start work | `manager_start_task`, `manager_session_start`, `manager_session_send` |
+| Stop work | `manager_stop_agent`, `manager_session_stop` |
+| Run the project's commands | `manager_run_command` |
+| Cancel runs (More) | `manager_cancel_run` |
+| Run any command (More) | `manager_exec`: whoever has the token can run code on the node |
+| Start past the limits (More) | the `force` of the tools that start work |
+| Connector: `<id>` (More) | the tools of a connector granted to the node's manager |
+
+A group turns on the tools that belong to it, the ones a new kodel adds included; a new group comes off. The window
+lists the groups as the node has them. For a token, the groups replace `decisions.agent`: you set them in the window
+for that token, and the project's config is not asked. A manager on the node's own machine (a manager session, `kodel
+mcp --role manager`) still follows `decisions.agent` as committed (`docs/decisions.md`).
+
+A change of a token applies at the client's next call: a tool taken away is refused with `NOT_ALLOWED` and comes off
+the list at the next connection; a revoked token is refused at once and its open sessions close within a minute.
+
+The same at a terminal of the node's machine:
 
 ```bash
-kodel web token add --name laptop             # the manager's tools
-kodel web token add --name phone --read-only  # only the ones that write nothing
+kodel web token add --name laptop                                  # everything, every project
+kodel web token add --name phone --read-only                       # only "see runs and tasks"
+kodel web token add --name ci --allow tasks,gates --project etude  # groups and projects of your choice
 kodel web token ls
 kodel web token revoke <id>
 ```
 
-`token add` prints the line that connects Claude Code on the other machine:
+### Connecting an engine
+
+With the address the window shows (`https://<node>/v1/node/mcp`) and the token:
 
 ```bash
-claude mcp add --transport http kodel https://<address>/v1/projects/<project>/mcp --header "Authorization: Bearer <token>"
+# Claude Code
+claude mcp add --transport http --scope user kodel-box https://kodel-box.example.ts.net/v1/node/mcp --header "Authorization: Bearer <token>"
+# Codex (the token stays in the environment)
+export KODEL_BOX_TOKEN=<token>
+codex mcp add kodel-box --url https://kodel-box.example.ts.net/v1/node/mcp --bearer-token-env-var KODEL_BOX_TOKEN
+# OpenCode
+opencode mcp add kodel-box --url https://kodel-box.example.ts.net/v1/node/mcp --header "Authorization=Bearer <token>"
 ```
 
-There is no OAuth: a client that can send a header connects (Claude Code, Cursor and the like); a connector
-of claude.ai, which needs OAuth, does not yet. The address is the same as the web UI's, so the same advice
-holds: Tailscale, or a TLS proxy in front with `--url https://...`. A token sent over plain HTTP on the open
-internet can be read on the way.
+Cursor takes it in `~/.cursor/mcp.json`: `{"mcpServers": {"kodel-box": {"url": "…/v1/node/mcp", "headers":
+{"Authorization": "Bearer <token>"}}}}`. In Claude Code, `/mcp` then shows the server as connected.
 
-What protects the endpoint:
+There is no OAuth: a client that can send a header connects; a connector of claude.ai, which needs OAuth, does not
+yet. The address is the web UI's, so the same advice holds: Tailscale, or a TLS proxy in front with `--url
+https://...`. A token sent over plain HTTP on the open internet can be read on the way.
 
-- a call without a valid token is refused (`401`), before the project is looked for; ten wrong tokens from one address in a minute and it is told to
-  wait (`429`);
+### What protects the endpoint
+
+- a call without a valid token is refused (`401`); ten wrong tokens from one address in a minute and it is told to
+  wait (`429`); a token opens nothing of the page's API and none of the paths of MCP access;
 - a session belongs to the token that opened it: another token that names it is told there is no such session;
-  a revoked token is refused at its next call, and its open sessions are closed within a minute;
 - a request from a page of another site (an `Origin` that is not this server's) is refused;
-- at most 32 sessions are open at once in each project, and one left alone for 30 minutes is closed;
-- the node builds its servers with the decision dialog off: a client over HTTP is never shown one;
-- every session opened and every tool called (its name, never its arguments) goes to the audit log, with the
-  token that called it; a call of `manager_cancel_run` also names its run (`... called manager_cancel_run (run
-  <id>)`). A read-only token is never served that tool, and a full one only with `decisions.agent.cancel_run`
-  (`docs/decisions.md`).
+- at most 32 sessions are open at once, and one left alone for 30 minutes is closed;
+- the server a token gets never shows a decision dialog and no card;
+- every session opened and every tool called goes to the audit log with the token and the project (`… called
+  pipeline_decide_gate in etude`), never the arguments; a call of `manager_cancel_run` also names its run;
+- the node's unix socket takes no token: every MCP path answers `401` there.
 
-`--mcp` is refused under `KODEL_ENGINE` and with `--demo`.
+MCP access is a person's: making, changing and revoking a token and switching the endpoint are open to a paired
+device (the window) and to the commands at a terminal, never to a token, and an agent never makes those calls. `--mcp`
+is refused under `KODEL_ENGINE` and with `--demo`.
 
 ## The API (`/v1`)
 
@@ -445,7 +486,10 @@ any other host of this API (Kodel Server, once it serves it) is held to the same
 | `/v1/projects/<project>/workers`, `/workers/<wid>/send`, `/interrupt`, `/stop`, `/task` | POST | a device |
 | `/v1/projects/<project>/pipelines`, `/pipelines/<name>`, `/pipelines/<name>/versions/<n>`, `/proposals/<name>` | GET | a device |
 | `/v1/projects/<project>/pipelines` (save), `/pipelines/check`, `/proposals/<name>/accept`, `/proposals/<name>/discard` | POST | a device |
-| `/v1/projects/<project>/mcp`; `/mcp` while one project is registered (`--mcp` only) | POST, GET, DELETE | a token |
+| `/v1/node/mcp-access` (MCP access: the switch, the groups, the tokens) | GET, POST | a device |
+| `/v1/node/mcp-tokens` (make one; the secret comes back once), `/v1/node/mcp-tokens/<id>` (change one) | POST | a device |
+| `/v1/node/mcp-tokens/<id>` (revoke one) | DELETE | a device |
+| `/v1/node/mcp` (while MCP access is on) | POST, GET, DELETE | a token |
 
 The card of a run at a gate (`GET /v1/projects/<project>/runs/<id>`, `detail`) carries `head`, the commit the run's
 worktree is at, and `code` when the run has `pr` or `ci` steps that ran: `{pr? {number, url, head_sha, draft?,

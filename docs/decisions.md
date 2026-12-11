@@ -204,8 +204,9 @@ a manager. A person's own start (`s`, the web UI's Start) is marked `by: person`
 agent again (the stop is a person's for them). The answer says how to go on.
 
 The web UI's Start and Stop agent buttons need none of these keys: a person at a paired page is not an agent
-(`docs/web.md`). The two keys are shared by every manager server of the project (and by a manager session of the node, which reads them as committed), the one an agent starts over
-stdio and the one `kodel daemon run --mcp` gives a token without `--read-only`.
+(`docs/web.md`). The two keys are shared by every manager server of the project on its machine (and by a manager session of the node, which reads them as committed), the one an agent starts over
+stdio among them. A client of the node's MCP access (`/v1/node/mcp`) is not gated by them: what its token may do is
+set by the person in the window for that token (`docs/web.md`, "MCP access").
 
 **An older kodel refuses a config with these keys.** The block is strict, so a build from before `start_task` and
 `stop_agent` answers `CONFIG_INVALID` for the whole project config, not only for the new tools: with the keys in the
