@@ -288,6 +288,48 @@ async function ptyPart() {
   }
 }
 
+/**
+ * Events a scripted session cannot make: a card a manager of the node shows (`ui.show`, over the channel of its
+ * children), the turn its card's note wakes (`origin: wake`, `message.kodel`), and claude's background work with the
+ * turn it begins by itself. Recorded once from a real manager session and appended after the feed, numbered on, so
+ * that the golden holds every type of the feed.
+ */
+const MANAGER_TAIL = [
+  {
+    type: "ui.show",
+    turn: 2,
+    tool: "show_run",
+    uri: "ui://kodel/run",
+    args: { run: "r_0mxaxhwbv_3och" },
+    snapshot: {
+      project: "demo-shop",
+      run_id: "r_0mxaxhwbv_3och",
+      pipeline: "dev",
+      status: "failed",
+      total_s: 12,
+      work_s: 10,
+      waiting_s: 0,
+      steps: [{ node: "plan", gate: false, attempts: 1, seconds: 10 }],
+      waiting: [],
+    },
+    at: 1700000000000,
+  },
+  { type: "turn.started", turn: 3, origin: "wake" },
+  {
+    type: "message.kodel",
+    turn: 3,
+    text: "Kodel: from your card, the person approved plan-approval of r_0mxaxhwbv_3och (demo-shop) at 22:13 UTC. Read manager_inbox before you act on anything else it showed.",
+  },
+  {
+    type: "task.started",
+    task: "a5c2e8f41b09d7a36",
+    kind: "local_agent",
+    description: "critic: tests",
+  },
+  { type: "task.completed", task: "a5c2e8f41b09d7a36", status: "completed" },
+  { type: "turn.started", turn: 4, origin: "engine" },
+];
+
 /** Why the sdk part cannot be taken here (its holder binds a unix socket), or `undefined`. */
 async function sdkProblem() {
   if (process.platform === "win32") return "sdk sessions are not supported on Windows";
@@ -400,7 +442,16 @@ async function sdkPart() {
     await adapter.send(live.id, "go on");
     await adapter.wait(live.id, { timeoutMs: 15000 });
     put("status-exited-sdk.json", mask(read(live.id, "status.json")));
-    putLines("events-sdk.jsonl", feedOf(live.id).map(mask));
+    const feed = feedOf(live.id).map(mask);
+    const last = feed.at(-1);
+    const tail = MANAGER_TAIL.map((event, i) => ({
+      v: last.v,
+      id: last.id,
+      seq: last.seq + 1 + i,
+      ts: last.ts,
+      ...event,
+    }));
+    putLines("events-sdk.jsonl", [...feed, ...tail]);
 
     // A session a person stopped after its first turn.
     const stopped = await adapter.start(sdkSpec());

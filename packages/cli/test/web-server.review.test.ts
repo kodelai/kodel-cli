@@ -242,7 +242,8 @@ describe("review cli-web: streams outlive no revoke", () => {
         await none.body?.cancel();
         const { token } = await new TokenStore(join(dir, "web")).add({
           name: "laptop",
-          readOnly: false,
+          rights: "all",
+          projects: "all",
         });
         const bearer = await fetch(`${n.base}${path}`, {
           headers: { authorization: `Bearer ${token}` },
@@ -426,7 +427,8 @@ describe("review cli-web: the voice upgrade (emitted by hand: Bun has no upgrade
     try {
       const { token } = await new TokenStore(join(dir, "web")).add({
         name: "laptop",
-        readOnly: false,
+        rights: "all",
+        projects: "all",
       });
       const socket = await upgrade(
         web,
@@ -589,8 +591,9 @@ describe("review cli-web: every route's refusals, whatever its parameters say", 
       audit: () => undefined,
     });
     const { credential } = await pairedDevice(devices);
-    const token = (await new TokenStore(join(dir, "web")).add({ name: "x", readOnly: false }))
-      .token;
+    const token = (
+      await new TokenStore(join(dir, "web")).add({ name: "x", rights: "all", projects: "all" })
+    ).token;
     const routes = SCOPE.filter((r) => r.auth === "device");
     expect(routes.length).toBeGreaterThan(100);
     const body = { text: "hi", reason: "a long enough reason", flow: 1, title: "t" };
