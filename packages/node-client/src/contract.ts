@@ -1409,6 +1409,8 @@ export interface InboxView {
   key?: string;
   title?: string;
   node_slug?: string;
+  /** The attempt of a gate that waits. */
+  attempt?: number;
   command?: string;
   /** Why an agent is not moving (`worker_not_moving`): `agent_stopped` (its turn ended at its step) waits for the person. */
   why?: string;

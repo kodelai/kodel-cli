@@ -231,8 +231,7 @@ describe("the contract check's refusals", () => {
     expect(seen.some((s) => s.path === "/v1/projects/my%2Fapp/me")).toBe(true);
   });
 
-  // Bug (review 2026-12-11): the timeout is cleared once the headers come, so a body that never ends hangs the check; enable with the fix
-  test.skip("review_a_body_that_never_ends_counts_as_no_answer_in_time", async () => {
+  test("review_a_body_that_never_ends_counts_as_no_answer_in_time", async () => {
     const { fetch } = host(
       answerOn(
         "/v1/inbox",

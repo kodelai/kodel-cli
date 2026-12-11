@@ -5,7 +5,13 @@
  * card's project. A gate card alone in the conversation has its own header; opened in a list's row it has none (the
  * row says it).
  */
-import { ApiError, type GateDetail, type Me, type Session } from "@kodel-ai/node-client";
+import {
+  ApiError,
+  type DecisionRef,
+  type GateDetail,
+  type Me,
+  type Session,
+} from "@kodel-ai/node-client";
 import type { CardSnapshot } from "@kodel-ai/pipeline-core/cards";
 import type { RunFeedChanges, RunView } from "@kodel-ai/run-feed";
 import { createContext } from "preact";
@@ -22,7 +28,13 @@ import {
 import { useClient } from "./context";
 import { GateCodeBlock } from "./gate-code";
 import type { GateDecision } from "./gate-comments";
-import { CANNOT_DECIDE, GateConfirm, type GateDecideFlow, useGateDecide } from "./gate-decide";
+import {
+  CANNOT_DECIDE,
+  GateConfirm,
+  type GateDecideFlow,
+  NOT_SHOWN_YET,
+  useGateDecide,
+} from "./gate-decide";
 import { useGateDraft } from "./gate-draft";
 import type { NodeData } from "./node-data";
 import {
@@ -122,6 +134,8 @@ export interface CardGate {
   comments: GateComment[];
   files: ReviewFiles | undefined;
   detail: GateDetail | undefined;
+  /** The gate's detail is read at the attempt shown: Approve waits for it. */
+  shown: boolean;
 }
 
 export function useCardGate(input: {
@@ -130,7 +144,8 @@ export function useCardGate(input: {
   runId: string;
   /** The gate; absent while the card does not know of one (a run that waits at none). */
   slug: string | undefined;
-  attempt: number;
+  /** The attempt the card shows; absent while it is not known (nothing is decided then). */
+  attempt: number | undefined;
   waiting: boolean;
   run: RunView | undefined;
   windows: RunFeedChanges | undefined;
@@ -141,7 +156,7 @@ export function useCardGate(input: {
   const slug = input.slug ?? "";
   const session = sessionOf(data, project, runId);
   const changed = changeOf(session);
-  const asks = input.waiting && input.slug !== undefined;
+  const asks = input.waiting && input.slug !== undefined && attempt !== undefined;
   const [detail, setDetail] = useState<GateDetail | undefined>();
   const [commentsTick, setCommentsTick] = useState(0);
   useEffect(() => {
@@ -155,7 +170,7 @@ export function useCardGate(input: {
       on = false;
     };
   }, [asks, runId, project, slug, attempt, changed, commentsTick]);
-  const draftKey = reviewDraftKey(project, runId, slug, attempt);
+  const draftKey = reviewDraftKey(project, runId, slug, attempt ?? 0);
   const [draft] = useGateDraft(draftKey);
   const recorded = detail?.kind === "gate" && detail.node === slug ? detail.comments : undefined;
   const comments = useMemo(() => gateCommentsOf(draft, recorded), [draft, recorded]);
@@ -163,17 +178,30 @@ export function useCardGate(input: {
     () =>
       detail === undefined
         ? undefined
-        : reviewFilesOf(windows, { slug, attempt }, run, runChangesOf(detail)?.files),
+        : reviewFilesOf(windows, { slug, attempt: attempt ?? 0 }, run, runChangesOf(detail)?.files),
     [detail, windows, run, slug, attempt],
   );
-  const decision =
-    session?.decisions?.find((d) => d.kind === "gate" && d.node === slug) ??
-    ({ kind: "gate", node: slug, attempt, prompt: "", command: "" } as const);
+  // The gate as the card shows it, at its attempt: the session's decision of a later attempt is not this one.
+  const decision: DecisionRef = session?.decisions?.find(
+    (d) => d.kind === "gate" && d.node === slug && d.attempt === attempt,
+  ) ?? {
+    kind: "gate",
+    node: slug,
+    ...(attempt === undefined ? {} : { attempt }),
+    prompt: "",
+    command: "",
+  };
   const via = useContext(CardVia);
-  const head = detail?.kind === "gate" && detail.node === slug ? detail.head : undefined;
+  const shown =
+    attempt !== undefined &&
+    detail?.kind === "gate" &&
+    detail.node === slug &&
+    detail.attempt === attempt;
+  const head = shown ? detail.head : undefined;
   const flow = useGateDecide({
     ...(via === undefined ? {} : { via }),
     ...(head === undefined ? {} : { head }),
+    shown,
     project,
     runId,
     slug,
@@ -186,7 +214,7 @@ export function useCardGate(input: {
     },
     onCommentsChanged: () => setCommentsTick((t) => t + 1),
   });
-  return { flow, comments, files, detail };
+  return { flow, comments, files, detail, shown };
 }
 
 /** Why a card's decision buttons are off: `""` while the project's rights are not known yet. */
@@ -195,7 +223,7 @@ export const cannotDecideOf = (me: Me | undefined): string | undefined =>
 
 /** Send back and Approve of a gate a card shows, while it waits and nothing is being confirmed. */
 export function GateButtons(props: { gate: CardGate; cannot: string | undefined }) {
-  const { flow } = props.gate;
+  const { flow, shown } = props.gate;
   const off = flow.busy || props.cannot !== undefined;
   return (
     <>
@@ -212,8 +240,8 @@ export function GateButtons(props: { gate: CardGate; cannot: string | undefined 
       <button
         type="button"
         class="ws-btn primary uc-approve"
-        disabled={off}
-        title={props.cannot || "Approve the gate"}
+        disabled={off || !shown}
+        title={props.cannot || (shown ? "Approve the gate" : NOT_SHOWN_YET)}
         onClick={() => flow.open("approve")}
       >
         Approve
@@ -266,10 +294,12 @@ export function GateBody(props: {
 }) {
   const { data, snap } = props;
   const { project, run_id: runId, node_slug: slug } = snap;
-  const attempt = snap.attempt ?? 1;
   const ids = useId();
   const [here, setHere] = useState<DecidedHere | undefined>();
   const { run, windows } = useRunFeed(data, project, runId, here);
+  // A card that names no attempt shows the gate's attempt that waits now, once the run is read; never a guessed one.
+  const attempt =
+    snap.attempt ?? run?.steps.findLast((s) => s.slug === slug && s.status === "waiting")?.attempt;
   const live = gateLiveOf(snap, run, here, data.me?.device.name);
   const waiting = live.state === "waiting";
   const gate = useCardGate({

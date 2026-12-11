@@ -16,10 +16,11 @@ import {
   entryOfForm,
   missingSecrets,
 } from "../../ui/src/connectors-model";
-import { checkWords, failWhen } from "../../ui/src/pipelines-model";
+import { checkWords, failWhen, failWhenAll } from "../../ui/src/pipelines-model";
 import {
   connectorOffer,
   connectorVersion,
+  diffLabel,
   pluginIdOk,
   suggestPluginId,
 } from "../../ui/src/plugin-dev-model";
@@ -65,8 +66,7 @@ describe("review pipelines model: result checks", () => {
     });
   });
 
-  // Bug (review 2026-12-11): failWhen reads only the first column of fail_when, the others are not shown; enable with the fix
-  test.skip("review_fail_when_shows_every_column_that_fails_the_step", () => {
+  test("review_fail_when_shows_every_column_that_fails_the_step", () => {
     const shown = failWhen(
       result({
         columns: { verdict: { enum: ["ok", "bad"] }, severity: { enum: ["low", "high"] } },
@@ -118,8 +118,7 @@ describe("review plugins model: options", () => {
     expect(optionsFromInputs(schema, { repo: "   ", labels: "" }, {})).toEqual({});
   });
 
-  // Bug (review 2026-12-11): optionsFromInputs sends NaN for a number typed as words; enable with the fix
-  test.skip("review_options_never_send_nan_for_a_number_that_is_not_one", () => {
+  test("review_options_never_send_nan_for_a_number_that_is_not_one", () => {
     const out = optionsFromInputs(schema, { limit: "five", ids: "1, x" }, {});
     const numbers = [out.limit, ...(Array.isArray(out.ids) ? out.ids : [])];
     expect(numbers.some((n) => typeof n === "number" && Number.isNaN(n))).toBe(false);
@@ -196,12 +195,25 @@ describe("review connectors model: the add form", () => {
     });
   });
 
-  // Bug (review 2026-12-11): the connector form takes a literal secret in a header or a variable and stores it in the catalog; enable with the fix
-  test.skip("review_a_literal_secret_in_a_header_or_variable_is_refused", () => {
+  test("review_a_literal_secret_in_a_header_or_variable_is_refused", () => {
     expect(
       typeof entryOfForm(http({ headers: "Authorization: Bearer ghp_abcdef0123456789" })),
     ).toBe("string");
     expect(typeof entryOfForm(stdio({ env: "GITHUB_TOKEN=ghp_abcdef0123456789" }))).toBe("string");
+  });
+
+  test("review_a_plain_setting_in_a_header_or_variable_is_kept", () => {
+    expect(typeof entryOfForm(http({ headers: "Accept: application/json" }))).toBe("object");
+    expect(typeof entryOfForm(stdio({ env: "NODE_ENV=production\nKEY_FILE_DIR=/tmp" }))).toBe(
+      "object",
+    );
+    // A setting about a credential is not one.
+    expect(
+      typeof entryOfForm(stdio({ env: "AUTH_URL=https://id.example\nTOKEN_ENDPOINT=/oauth" })),
+    ).toBe("object");
+    expect(typeof entryOfForm(http({ headers: "X-Api-Key: plain" }))).toBe("string");
+    // A token by its shape is refused whatever the variable's name.
+    expect(typeof entryOfForm(stdio({ env: "X=glpat-abcdefghijkl" }))).toBe("string");
   });
 
   test("review_missing_secrets_only_for_a_connector_that_needs_one", () => {
@@ -325,10 +337,25 @@ describe("review secrets model: expiry", () => {
     }
   });
 
-  // Bug (review 2026-12-11): expiryFromInput rolls a day that does not exist over (2026-02-31 becomes 2026-03-03); enable with the fix
-  test.skip("review_expiry_from_input_refuses_a_day_that_does_not_exist", () => {
+  test("review_expiry_from_input_refuses_a_day_that_does_not_exist", () => {
     expect(expiryFromInput("2026-02-31")).toBeUndefined();
     expect(expiryFromInput("2026-02-29")).toBeUndefined();
     expect(expiryFromInput("2028-02-29")).toBe(Date.UTC(2028, 1, 29, 23, 59, 59));
+  });
+});
+
+describe("review the version card's diff", () => {
+  test("review_a_diff_the_node_cut_is_not_called_in_full", () => {
+    expect(diffLabel("diff --git a b\n+x\n")).toBe("The changes in full");
+    expect(diffLabel("diff --git a b\n+x\n\n… (cut)\n")).toContain("cut short");
+  });
+
+  test("review_fail_when_all_lists_every_column_in_order", () => {
+    expect(
+      failWhenAll({
+        kind: "result",
+        params: { columns: { a: { enum: ["x", "y"] } }, fail_when: { a: ["y"], b: ["z"] } },
+      }).map((f) => f.column),
+    ).toEqual(["a", "b"]);
   });
 });

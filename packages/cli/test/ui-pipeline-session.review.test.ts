@@ -16,6 +16,7 @@ import {
   draftOf,
   dropDraft,
   loadPipeline,
+  REDACTED_EDIT,
   sessionOf,
   startDraft,
   updateSession,
@@ -206,6 +207,24 @@ describe("review pipeline session", () => {
     expect(s.checking).toBe(false);
   });
 
+  test("review_a_redacted_check_answer_does_not_become_the_draft", async () => {
+    const project = freshProject();
+    const { api, checks } = fakeApi();
+    startDraft(project, "p", { text: "x\n" });
+    const pending = changeDraft(api, project, "p", "token: abc\n");
+    checks[0]?.answer.resolve(
+      okCheck({ yaml: "token: [REDACTED:secret]\n", spec: spec("p", ["edited"]) }),
+    );
+    await pending;
+    const s = sessionOf(project, "p");
+    expect(s.draft?.text).toBe("token: abc\n");
+    // The form's edit is refused in words, not lost while the page shows its spec as done.
+    expect(s.check?.ok).toBe(false);
+    expect(s.check?.issues[0]?.message).toBe(REDACTED_EDIT);
+    expect(s.spec?.nodes.map((n) => n.slug)).not.toEqual(["edited"]);
+    expect(s.checking).toBe(false);
+  });
+
   test("review_a_check_that_fails_on_the_way_is_said_as_an_issue_and_ends_checking", async () => {
     const project = freshProject();
     const { api, checks } = fakeApi();
@@ -233,8 +252,7 @@ describe("review pipeline session", () => {
     expect(sessionOf(project, "p").check).toEqual(okCheck());
   });
 
-  // Bug (review 2026-12-11): the sequence of checks is global, so a check of another pipeline leaves this one `checking` forever; enable with the fix
-  test.skip("review_a_check_of_another_pipeline_does_not_leave_this_one_checking", async () => {
+  test("review_a_check_of_another_pipeline_does_not_leave_this_one_checking", async () => {
     const project = freshProject();
     const { api, checks } = fakeApi();
     startDraft(project, "one", { text: "1\n" });

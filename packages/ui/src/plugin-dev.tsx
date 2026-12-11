@@ -26,6 +26,7 @@ import {
   connectorOffer,
   connectorVersion,
   devPluginBadge,
+  diffLabel,
   firstMessage,
   kindLabel,
   PLUGIN_KINDS,
@@ -276,6 +277,8 @@ function NewPlugin(props: {
   const [edited, setEdited] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | undefined>(undefined);
+  // The plugin this form made on the node: a start that failed after it is tried again without making it twice.
+  const [made, setMade] = useState<string | undefined>(undefined);
   const shown = edited ? id : suggestPluginId(idea, props.taken);
   const idProblem = !pluginIdOk(shown)
     ? "Use 2 to 31 small latin letters, digits and -, starting with a letter."
@@ -288,7 +291,10 @@ function NewPlugin(props: {
     setBusy(true);
     setError(undefined);
     try {
-      await api.createDevPlugin({ id: shown });
+      if (made !== shown) {
+        await api.createDevPlugin({ id: shown });
+        setMade(shown);
+      }
       const session = await api.startPluginSession(
         shown,
         firstMessage(kind, idea, props.from?.why),
@@ -716,7 +722,7 @@ function VersionCard(props: { id: string; turns: number }) {
             </dl>
             {check.diff !== "" ? (
               <details class="pl-more pd-diff">
-                <summary>The changes in full</summary>
+                <summary>{diffLabel(check.diff)}</summary>
                 <pre class="pd-pre">{check.diff}</pre>
               </details>
             ) : null}

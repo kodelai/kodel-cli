@@ -112,6 +112,7 @@ const inboxSchema = z.object({
   key: z.string().optional(),
   title: z.string().optional(),
   node_slug: z.string().optional(),
+  attempt: z.number().int().optional(),
   command: z.string().optional(),
   why: z.string().optional(),
 });
@@ -297,15 +298,26 @@ export async function checkContract(target: ContractTarget): Promise<ContractPro
   const problems: ContractProblem[] = [];
   const project = `/v1/projects/${pathOf([target.project])}`;
 
-  const request = async (call: string, path: string, accept?: string) => {
+  /**
+   * One call, its answer's body read as JSON unless `stream` (then only the headers): the time limit holds until the
+   * body is in, so a node that sends its headers and then nothing counts as no answer in time.
+   */
+  const request = async (call: string, path: string, stream = false) => {
     const abort = new AbortController();
     const timer = setTimeout(() => abort.abort(), timeoutMs);
+    const aborted = new Promise<never>((_, reject) => {
+      abort.signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+    });
+    aborted.catch(() => undefined);
     try {
-      const res = await doFetch(`${base}${path}`, {
-        method: "GET",
-        headers: { ...headers, ...(accept === undefined ? {} : { accept }) },
-        signal: abort.signal,
-      });
+      const res = await Promise.race([
+        doFetch(`${base}${path}`, {
+          method: "GET",
+          headers: { ...headers, ...(stream ? { accept: "text/event-stream" } : {}) },
+          signal: abort.signal,
+        }),
+        aborted,
+      ]);
       const version = res.headers.get(NODE_API_HEADER);
       if (version !== NODE_API_VERSION) {
         problems.push({
@@ -313,7 +325,22 @@ export async function checkContract(target: ContractTarget): Promise<ContractPro
           problem: `${NODE_API_HEADER} is ${version === null ? "missing" : JSON.stringify(version)}, not ${NODE_API_VERSION}`,
         });
       }
-      return { res, abort };
+      if (stream) return { res, abort, body: undefined, json: false };
+      const text = await Promise.race([res.text(), aborted]).catch((e: unknown) => {
+        if (abort.signal.aborted) {
+          res.body?.cancel().catch(() => undefined);
+          throw e;
+        }
+        return undefined;
+      });
+      let body: unknown;
+      let json = text !== undefined;
+      try {
+        body = text === undefined ? undefined : JSON.parse(text);
+      } catch {
+        json = false;
+      }
+      return { res, abort, body, json };
     } catch (e) {
       problems.push({
         call,
@@ -331,13 +358,11 @@ export async function checkContract(target: ContractTarget): Promise<ContractPro
   const read = async (call: string, path: string, schema: z.ZodTypeAny, field?: string) => {
     const got = await request(call, path);
     if (got === undefined) return;
-    let body: unknown;
-    try {
-      body = await got.res.json();
-    } catch {
+    if (!got.json) {
       problems.push({ call, problem: `answered ${got.res.status} with no JSON` });
       return;
     }
+    const body = got.body;
     if (!got.res.ok || !ok.safeParse(body).success) {
       problems.push({
         call,
@@ -380,7 +405,7 @@ export async function checkContract(target: ContractTarget): Promise<ContractPro
   }
 
   // The node's stream opens as a stream; it is let go at once.
-  const events = await request("GET /v1/events", "/v1/events", "text/event-stream");
+  const events = await request("GET /v1/events", "/v1/events", true);
   if (events !== undefined) {
     const type = events.res.headers.get("content-type") ?? "";
     if (events.res.status !== 200 || !type.startsWith("text/event-stream")) {
@@ -396,7 +421,7 @@ export async function checkContract(target: ContractTarget): Promise<ContractPro
   // Another version of the API is refused by name.
   const other = await request("GET /v2/projects", "/v2/projects");
   if (other !== undefined) {
-    const body = (await other.res.json().catch(() => undefined)) as { code?: unknown } | undefined;
+    const body = (other.json ? other.body : undefined) as { code?: unknown } | null | undefined;
     if (other.res.status !== 404 || body?.code !== "unknown_api_version") {
       problems.push({
         call: "GET /v2/projects",

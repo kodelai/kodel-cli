@@ -51,8 +51,7 @@ describe("a call's refusals", () => {
     expect([b.status, b.code]).toEqual([500, "failed"]);
   });
 
-  // Bug (review 2026-12-11): a JSON `null` answer makes call() throw a TypeError instead of an ApiError; enable with the fix
-  test.skip("review_a_null_answer_is_a_bad_answer_not_a_type_error", async () => {
+  test("review_a_null_answer_is_a_bad_answer_not_a_type_error", async () => {
     const client = clientOf(answering(() => new Response("null", { status: 200 })));
     const e = await refusal(client.projects());
     expect(e.code).toBe("bad_answer");
@@ -137,5 +136,67 @@ describe("a browser stream given up is opened again, slower each time", () => {
       globalThis.setTimeout = realSet;
       globalThis.clearTimeout = realClear;
     }
+  });
+});
+
+describe("a browser stream opened again goes on from the last event it read", () => {
+  test("review_a_reopened_cookie_stream_asks_from_the_last_event_id", () => {
+    const opened: ReopenSource[] = [];
+    class ReopenSource {
+      readyState = 0;
+      readonly url: string;
+      private readonly on = new Map<string, (e: Event) => void>();
+      constructor(url: string) {
+        this.url = url;
+        opened.push(this);
+      }
+      addEventListener(type: string, listener: (e: Event) => void) {
+        this.on.set(type, listener);
+      }
+      fire(type: string, e: Event = new Event(type)) {
+        this.on.get(type)?.(e);
+      }
+      close() {}
+    }
+    const client = createNodeClient({
+      baseUrl: "http://node",
+      auth: { kind: "cookie" },
+      fetch: answering(() => Response.json({ ok: true })),
+      EventSource: ReopenSource satisfies EventSourceLike,
+    });
+    const realSet = globalThis.setTimeout;
+    const pending: Array<() => void> = [];
+    globalThis.setTimeout = ((fn: () => void) => {
+      pending.push(fn);
+      return 1;
+    }) as unknown as typeof setTimeout;
+    try {
+      const got: string[] = [];
+      const s = client.runFeedEvents("r1", "c0", { events: { frame: (d) => got.push(d) } }, "app");
+      const first = opened[0];
+      if (!first) throw new Error("no stream");
+      first.fire("frame", new MessageEvent("frame", { data: "x", lastEventId: "c7" }));
+      first.readyState = 2;
+      first.fire("error");
+      pending.shift()?.();
+      expect(got).toEqual(["x"]);
+      expect(opened.map((o) => o.url)).toEqual([
+        "http://node/v1/projects/app/runs/r1/feed/events?from=c0",
+        "http://node/v1/projects/app/runs/r1/feed/events?from=c7",
+      ]);
+      s.close();
+    } finally {
+      globalThis.setTimeout = realSet;
+    }
+  });
+});
+
+describe("a removal with the files", () => {
+  test("review_a_node_that_does_not_say_what_it_deleted_is_a_refusal_not_a_removal_with_files", async () => {
+    const old = clientOf(answering(() => Response.json({ ok: true, status: "gone" })));
+    const e = await refusal(old.removeProject("app", { files: true }));
+    expect(e.code).toBe("files_not_deleted");
+    // Without the files, the same answer is a removal.
+    expect(await old.removeProject("app")).toEqual({ status: "gone" });
   });
 });

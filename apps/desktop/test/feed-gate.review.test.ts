@@ -13,6 +13,7 @@ import {
   type InboxView,
   type Session,
 } from "@kodel-ai/node-client";
+import type { PendingGate, RunView } from "@kodel-ai/run-feed";
 import { type LiveInboxEntry, stillWaits } from "@kodel-ai/ui/cards-model";
 import { type ReviewDraft, sendDrafted } from "@kodel-ai/ui/review-model";
 import { frameOf, refusalCode } from "@kodel-ai/ui/task-feed-model";
@@ -21,6 +22,8 @@ import { checkStateOf, gateCodeOf } from "../../../packages/ui/src/gate-code-mod
 import { readGateDraft, writeGateDraft } from "../../../packages/ui/src/gate-draft.ts";
 import { idIndexOf, linkerOf } from "../../../packages/ui/src/id-links.ts";
 import { inline, linkIds } from "../../../packages/ui/src/md.tsx";
+import { SendDraftedError } from "../../../packages/ui/src/review-model.ts";
+import { gateRefOf } from "../../../packages/ui/src/task-feed.tsx";
 
 type LinkProps = { href?: string; target?: string; rel?: string; class?: string };
 
@@ -96,8 +99,7 @@ describe("review_send_drafted what a decision records at the gate", () => {
     expect(node.calls).toHaveLength(1);
   });
 
-  // Bug (review 2026-12-11): sendDrafted throws on a 5xx and loses the ids already recorded, so a retry records them twice; enable with the fix
-  test.skip("review_send_drafted_the_comments_recorded_before_a_node_error_are_not_recorded_again", async () => {
+  test("review_send_drafted_the_comments_recorded_before_a_node_error_are_not_recorded_again", async () => {
     const node = fakeComments(["ok", new ApiError(502, "BAD_GATEWAY", "proxy")]);
     let draft = draftOf();
     try {
@@ -117,8 +119,7 @@ describe("review_send_drafted what a decision records at the gate", () => {
     expect(node.calls.filter((c) => c.comment.location === "a.ts:2")).toHaveLength(1);
   });
 
-  // Bug (review 2026-12-11): sendDrafted folds every 4xx, an auth refusal too, into the reason instead of stopping; enable with the fix
-  test.skip("review_send_drafted_an_auth_refusal_stops_the_decision_instead_of_folding", async () => {
+  test("review_send_drafted_an_auth_refusal_stops_the_decision_instead_of_folding", async () => {
     for (const status of [401, 403]) {
       const node = fakeComments([new ApiError(status, "UNAUTHORIZED", "not paired")]);
       await expect(sendDrafted(node.api, "r-1", "review", 1, draftOf())).rejects.toBeInstanceOf(
@@ -205,8 +206,7 @@ describe("review_gate_draft where a gate's draft is kept", () => {
     expect(readGateDraft(broken)).toEqual({ comments: [], overall: "" });
   });
 
-  // Bug (review 2026-12-11): the in-memory copy shadows storage, so a draft cleared or changed by another page is read stale; enable with the fix
-  test.skip("review_gate_draft_a_draft_cleared_by_another_page_is_not_read_back_from_memory", () => {
+  test("review_gate_draft_a_draft_cleared_by_another_page_is_not_read_back_from_memory", () => {
     const key = freshKey();
     writeGateDraft(key, one);
     // Another page of the same node decided the gate and dropped the draft.
@@ -327,8 +327,7 @@ describe("review_gate_code what a gate's PR and checks block shows", () => {
     expect(gateCodeOf(code, undefined)?.moved).toBeUndefined();
   });
 
-  // Bug (review 2026-12-11): the PR and check URLs are linked without a scheme check, so a javascript: URL from the journal is clickable; enable with the fix
-  test.skip("review_gate_code_a_pr_or_check_url_that_is_not_http_is_not_linked", () => {
+  test("review_gate_code_a_pr_or_check_url_that_is_not_http_is_not_linked", () => {
     const view = gateCodeOf(
       {
         pr: { number: 7, url: "javascript:alert(1)", head_sha: "abc" },
@@ -341,8 +340,9 @@ describe("review_gate_code what a gate's PR and checks block shows", () => {
       },
       "abc",
     );
-    const pr = view?.pr;
-    expect(pr === undefined || /^https?:\/\//.test(pr.url)).toBe(true);
+    // The pull request is still named, with its state, but not linked.
+    expect(view?.pr?.label).toBe("#7");
+    expect(view?.pr?.url).toBeUndefined();
     expect(view?.checks[0]?.url).toBeUndefined();
   });
 });
@@ -430,8 +430,7 @@ describe("review_still_waits whether a card's inbox row still waits", () => {
     ).toBe(false);
   });
 
-  // Bug (review 2026-12-11): stillWaits ignores the attempt, so a gate of attempt 1 reads as waiting while attempt 2 waits; enable with the fix
-  test.skip("review_still_waits_a_gate_of_an_earlier_attempt_no_longer_waits", () => {
+  test("review_still_waits_a_gate_of_an_earlier_attempt_no_longer_waits", () => {
     const next = {
       project: "etude",
       kind: "gate",
@@ -475,5 +474,45 @@ describe("review_feed_frames a foreign or malformed frame of the run's stream", 
     expect(refusalCode('{"ok":true,"code":"STATE_MODIFIED_EXTERNALLY"}')).toBeUndefined();
     expect(refusalCode('{"ok":false,"code":"lower_case"}')).toBeUndefined();
     expect(refusalCode('{"ok":false}')).toBeUndefined();
+  });
+});
+
+// The decision a gate's buttons check
+
+describe("review_gate_ref which gate a decision names", () => {
+  const gate: PendingGate = {
+    runId: "r-1",
+    slug: "review",
+    name: "Review",
+    roles: [],
+    prompt: "ok?",
+    canDecide: true,
+  };
+  const runAt = (attempt: number) =>
+    ({ steps: [{ slug: "review", status: "waiting", attempt }] }) as unknown as RunView;
+  const sessionWith = (attempt: number) =>
+    ({
+      id: "r-1",
+      decisions: [{ kind: "gate", node: "review", attempt, prompt: "", command: "kodel gate" }],
+    }) as unknown as Session;
+
+  test("review_gate_ref_the_session_s_decision_of_another_attempt_is_not_the_gate_shown", () => {
+    // The list of runs still has the gate of attempt 1 while the run's view shows attempt 2 waiting.
+    const ref = gateRefOf(sessionWith(1), gate, runAt(2));
+    expect([ref.node, ref.attempt, ref.command]).toEqual(["review", 2, ""]);
+    expect(gateRefOf(sessionWith(2), gate, runAt(2)).command).toBe("kodel gate");
+  });
+
+  test("review_gate_ref_no_attempt_is_guessed_when_the_run_shows_none", () => {
+    expect(gateRefOf(undefined, gate, undefined).attempt).toBeUndefined();
+  });
+});
+
+describe("review_send_drafted a failure that is not the gate's", () => {
+  test("review_send_drafted_a_lost_connection_stops_the_decision_and_names_what_was_recorded", async () => {
+    const node = fakeComments(["ok", new Error("Failed to fetch")]);
+    const e = await sendDrafted(node.api, "r-1", "review", 1, draftOf()).catch((x: unknown) => x);
+    expect(e).toBeInstanceOf(SendDraftedError);
+    expect((e as SendDraftedError).sent).toEqual(["a"]);
   });
 });

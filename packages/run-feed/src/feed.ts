@@ -84,43 +84,54 @@ export function feedReducer(state: FeedState, action: FeedAction): FeedState {
         if (incoming.length === 0) return state;
         events = [...state.events, ...incoming];
       } else {
+        // A batch may repeat a seq of its own as well as one already kept.
         const known = new Set(state.events.map((e) => e.seq));
-        const fresh = incoming.filter((e) => !known.has(e.seq));
+        const fresh = incoming.filter((e) => {
+          if (known.has(e.seq)) return false;
+          known.add(e.seq);
+          return true;
+        });
         if (fresh.length === 0) return state;
         events = [...state.events, ...fresh].sort((a, b) => a.seq - b.seq);
       }
-      // The final answer of a turn, or its end, puts out the live text of that message: a delta that comes after
-      // the final one draws nothing more.
-      const live = dropClosedByMessage(pruneLive(state.live, events), state.events, incoming);
+      // The final answer of a turn, or its end, puts out the live text of that message.
+      const live = dropClosed(state.live, events, state.events, incoming);
       const last = events[events.length - 1];
       return { events, lastSeq: last ? last.seq : state.lastSeq, live };
     }
   }
 }
 
-function pruneLive(live: Record<string, string>, events: FeedEvent[]): Record<string, string> {
-  if (Object.keys(live).length === 0) return live;
-  const closed = closedMessages(events);
-  return Object.fromEntries(Object.entries(live).filter(([id]) => !closed.has(id)));
-}
-
 const messageIdOf = (e: FeedEvent): string | null =>
   typeof e.payload.message_id === "string" ? e.payload.message_id : null;
 
+const turnIdOf = (e: FeedEvent): string | null =>
+  typeof e.payload.turn_id === "string" && e.payload.turn_id !== "" ? e.payload.turn_id : null;
+
 /**
- * A `message` event carries no `turn_id`: it belongs to the turn it lies in, between `turn.start` and `turn.end`. So
- * the live text is put out by the event itself: once the committed text came, the streamed copy is not needed. Put
- * out only on `turn.end`, a turn that stood (waiting for an approval, a long tool) showed the reply twice.
- *
  * Only what the incoming events closed is put out: the model's next step in the same turn streams text under the
- * same message id again, and must stay until its own `message`. A subagent's events (`parent_id`) do not count.
+ * same message id again, and must stay until its own `message`. Closing a message for good on its first answer lost
+ * that text on the next unrelated event.
+ *
+ * A `message` closes the turn it names (`turn_id`), or, with none, the turn it lies in, between `turn.start` and
+ * `turn.end`: once the committed text came, the streamed copy is not needed (a turn that stood, waiting for an
+ * approval or a long tool, would otherwise show the reply twice). A `turn.end` names the base turn and closes it with
+ * every step part of it (`<base>~<node>:<attempt>`), which may never have got a message of its own. A subagent's
+ * events (`parent_id`) do not count.
  */
-function dropClosedByMessage(
+function dropClosed(
   live: Record<string, string>,
+  all: FeedEvent[],
   prev: FeedEvent[],
   incoming: FeedEvent[],
 ): Record<string, string> {
   if (Object.keys(live).length === 0) return live;
+  const byTurn = new Map<string, string>();
+  for (const e of all) {
+    const turn = turnIdOf(e);
+    const msg = messageIdOf(e);
+    if (e.type === "turn.start" && turn && msg) byTurn.set(turn, msg);
+  }
   let open: string | null = null;
   for (let i = prev.length - 1; i >= 0; i--) {
     const e = prev[i];
@@ -131,29 +142,28 @@ function dropClosedByMessage(
     }
   }
   const closed = new Set<string>();
+  const closedTurns: string[] = [];
   for (const e of [...incoming].sort((a, b) => a.seq - b.seq)) {
+    const turn = turnIdOf(e);
     if (e.type === "turn.start") open = messageIdOf(e);
-    else if (e.type === "turn.end") open = null;
-    else if (e.type === "message" && open && !e.payload.parent_id) closed.add(open);
+    else if (e.type === "turn.end") {
+      if (turn) {
+        closed.add(byTurn.get(turn) ?? turn);
+        closedTurns.push(turn);
+      } else if (open) closed.add(open);
+      open = null;
+    } else if (e.type === "message" && !e.payload.parent_id) {
+      if (turn) closed.add(byTurn.get(turn) ?? turn);
+      else if (open) closed.add(open);
+    }
+  }
+  for (const base of closedTurns) {
+    const part = `${base}~`;
+    for (const [turn, msg] of byTurn) if (turn.startsWith(part)) closed.add(msg);
+    for (const id of Object.keys(live)) if (id.startsWith(part)) closed.add(id);
   }
   if (closed.size === 0) return live;
   return Object.fromEntries(Object.entries(live).filter(([id]) => !closed.has(id)));
-}
-
-/** Messages whose turn already answered or ended. */
-function closedMessages(events: FeedEvent[]): Set<string> {
-  const byTurn = new Map<string, string>();
-  const closed = new Set<string>();
-  for (const e of events) {
-    const p = e.payload;
-    if (e.type === "turn.start" && typeof p.message_id === "string") {
-      byTurn.set(String(p.turn_id), p.message_id);
-    } else if (e.type === "message" || e.type === "turn.end") {
-      const msg = byTurn.get(String(p.turn_id));
-      if (msg) closed.add(msg);
-    }
-  }
-  return closed;
 }
 
 // The builder: events to lines.

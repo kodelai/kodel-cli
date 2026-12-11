@@ -224,21 +224,35 @@ export function checkWords(check: { kind: string; params: Record<string, unknown
   }
 }
 
-/** The values a result check's column may take, when it is an enum; and which of them fail the step. */
+/** A column of a result check that fails the step: the values it may take (an enum) and which of them fail it. */
+export interface FailWhen {
+  column: string;
+  values: string[];
+  failing: string[];
+}
+
+/** Every column of a result check's `fail_when`, in the order of the file. */
+export function failWhenAll(check: { kind: string; params: Record<string, unknown> }): FailWhen[] {
+  if (check.kind !== "result") return [];
+  const columns = check.params.columns as Record<string, unknown> | undefined;
+  const when = check.params.fail_when as Record<string, unknown> | undefined;
+  if (!columns || !when) return [];
+  return Object.keys(when).map((column) => {
+    const type = columns[column] as { enum?: unknown } | undefined;
+    const values = Array.isArray(type?.enum) ? (type.enum as unknown[]).map(String) : [];
+    const failing = Array.isArray(when[column]) ? (when[column] as unknown[]).map(String) : [];
+    return { column, values, failing };
+  });
+}
+
+/** The first column of `fail_when`, with the others (`more`) when it has several. */
 export function failWhen(check: {
   kind: string;
   params: Record<string, unknown>;
-}): { column: string; values: string[]; failing: string[] } | undefined {
-  if (check.kind !== "result") return undefined;
-  const columns = check.params.columns as Record<string, unknown> | undefined;
-  const when = check.params.fail_when as Record<string, unknown> | undefined;
-  if (!columns || !when) return undefined;
-  const column = Object.keys(when)[0];
-  if (column === undefined) return undefined;
-  const type = columns[column] as { enum?: unknown } | undefined;
-  const values = Array.isArray(type?.enum) ? (type.enum as unknown[]).map(String) : [];
-  const failing = Array.isArray(when[column]) ? (when[column] as unknown[]).map(String) : [];
-  return { column, values, failing };
+}): (FailWhen & { more?: FailWhen[] }) | undefined {
+  const [first, ...more] = failWhenAll(check);
+  if (first === undefined) return undefined;
+  return more.length === 0 ? first : { ...first, more };
 }
 
 // ── the differences of two texts ─────────────────────────────────────────────

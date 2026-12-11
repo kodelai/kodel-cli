@@ -5,7 +5,7 @@
  * its files, or take it away. Removing keeps the branch unless the person says otherwise, and asks before it acts.
  */
 import type { WorkspaceItemView } from "@kodel-ai/node-client";
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { useClient } from "./context";
 import { Switch } from "./ui";
 import { WORKSPACE_WINDOW_EVENT, type WorkspaceWindowDetail } from "./where-model";
@@ -26,16 +26,25 @@ export function WorkspacesSection(props: { project: string }) {
   const [error, setError] = useState<string | undefined>(undefined);
   const [busy, setBusy] = useState(false);
 
-  const load = () =>
-    api.workspaces(project).then(
+  // The project shown now: an answer about the one shown before is not drawn under this one.
+  const shown = useRef(project);
+  shown.current = project;
+  const load = () => {
+    const asked = project;
+    return api.workspaces(asked).then(
       (v) => {
+        if (shown.current !== asked) return;
         setList(v);
         setError(undefined);
       },
-      (e) => setError(messageOf(e)),
+      (e) => {
+        if (shown.current === asked) setError(messageOf(e));
+      },
     );
+  };
   useEffect(() => {
     setList(undefined);
+    setError(undefined);
     void load();
   }, [project]);
 

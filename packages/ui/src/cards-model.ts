@@ -263,6 +263,8 @@ export interface LiveInboxEntry {
   task_key?: string;
   key?: string;
   node_slug?: string;
+  /** The attempt of a gate that waits. */
+  attempt?: number;
 }
 
 /** Whether a row of the inbox the card was shown still waits, by the node's inbox now. */
@@ -276,6 +278,10 @@ export function stillWaits(
     if (row.id !== undefined && e.id !== undefined) return e.id === row.id;
     if (row.run_id !== undefined || e.run_id !== undefined) {
       if (e.run_id !== row.run_id) return false;
+      // A gate sent back and waiting again is another attempt: the row of the earlier one no longer waits.
+      if (row.attempt !== undefined && e.attempt !== undefined && e.attempt !== row.attempt) {
+        return false;
+      }
       return (
         row.node_slug === undefined || e.node_slug === undefined || e.node_slug === row.node_slug
       );

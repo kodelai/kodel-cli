@@ -13,11 +13,13 @@ export function readDraft<T>(key: string): T | undefined {
   }
 }
 
-export function writeDraft(key: string, value: unknown): void {
+/** Whether the storage took it; a refusal leaves it on screen only. */
+export function writeDraft(key: string, value: unknown): boolean {
   try {
     if (value === undefined) localStorage.removeItem(PREFIX + key);
     else localStorage.setItem(PREFIX + key, JSON.stringify(value));
+    return true;
   } catch {
-    // Kept on screen only.
+    return false;
   }
 }

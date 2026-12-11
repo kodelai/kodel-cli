@@ -46,7 +46,7 @@ import { useClient } from "./context";
 import { useDraft } from "./draft";
 import { GateCodeBlock } from "./gate-code";
 import { CommentList } from "./gate-comments";
-import { CANNOT_DECIDE, GateConfirm, useGateDecide } from "./gate-decide";
+import { CANNOT_DECIDE, GateConfirm, NOT_SHOWN_YET, useGateDecide } from "./gate-decide";
 import { showFilePlace, useGateDraft } from "./gate-draft";
 import { Icon } from "./icons";
 import { Markdown } from "./md";
@@ -331,7 +331,13 @@ export function openFileWindow(project: string, file: FileRef): void {
 let goAfterOpen: RunStepDetail | undefined;
 
 /** The run's agent of `worker: sdk`, looked at again while the run goes on; none when it has none. */
-function useAgent(runId: string, key: string, live: boolean, here: boolean): AgentView | undefined {
+function useAgent(
+  project: string,
+  runId: string,
+  key: string,
+  live: boolean,
+  here: boolean,
+): AgentView | undefined {
   const api = useClient();
   const [agent, setAgent] = useState<AgentView | undefined>();
   useEffect(() => {
@@ -342,7 +348,7 @@ function useAgent(runId: string, key: string, live: boolean, here: boolean): Age
     let on = true;
     const look = () =>
       api
-        .agentSession(runId)
+        .agentSession(runId, project)
         .then((a) => on && setAgent(a))
         .catch(() => on && setAgent(undefined));
     void look();
@@ -351,7 +357,7 @@ function useAgent(runId: string, key: string, live: boolean, here: boolean): Age
       on = false;
       if (t) clearInterval(t);
     };
-  }, [runId, key, live, here]);
+  }, [project, runId, key, live, here]);
   return agent;
 }
 
@@ -383,20 +389,22 @@ export function useChanges(
 }
 
 /** The run's detail, for the files it changed and the agent's words at a gate; nothing where the node cannot give it. */
-export function useDetail(runId: string, key: string): GateDetail | undefined {
+export function useDetail(project: string, runId: string, key: string): GateDetail | undefined {
   const api = useClient();
-  const [detail, setDetail] = useState<GateDetail | undefined>();
+  const of = `${project}\n${runId}`;
+  // The detail of another run (the window moved to one) is never shown for this one while it is read.
+  const [got, setGot] = useState<{ of: string; detail: GateDetail | undefined }>();
   useEffect(() => {
     let on = true;
     api
-      .detail(runId)
-      .then((d) => on && setDetail(d))
-      .catch(() => on && setDetail(undefined));
+      .detail(runId, undefined, project)
+      .then((d) => on && setGot({ of, detail: d }))
+      .catch(() => on && setGot({ of, detail: undefined }));
     return () => {
       on = false;
     };
-  }, [runId, key]);
-  return detail;
+  }, [of, key]);
+  return got?.of === of ? got.detail : undefined;
 }
 
 // The lines of the feed.
@@ -1111,9 +1119,12 @@ function GatePin(props: {
   onCommentsChanged: () => void;
   /** The commit the person is shown: the approval names it. */
   head?: string | undefined;
+  /** The gate's detail is read at the attempt that waits: Approve waits for it. */
+  shown: boolean;
 }) {
   const flow = useGateDecide({
     ...(props.head === undefined ? {} : { head: props.head }),
+    shown: props.shown,
     project: props.project,
     runId: props.runId,
     slug: props.gate.slug,
@@ -1149,8 +1160,8 @@ function GatePin(props: {
               type="button"
               class="ws-btn primary"
               id="tf-gate-approve"
-              disabled={busy || cannot !== undefined}
-              title={cannot ?? "Approve the gate"}
+              disabled={busy || cannot !== undefined || !props.shown}
+              title={cannot ?? (props.shown ? "Approve the gate" : NOT_SHOWN_YET)}
               onClick={() => flow.open("approve")}
             >
               Approve
@@ -1493,6 +1504,7 @@ type Canceling =
 
 /** Cancelling the run, in the panel: the reason first, checked, then a second press ends the run. */
 function CancelFlow(props: {
+  project: string;
   runId: string;
   state: Canceling;
   set: (s: Canceling | undefined) => void;
@@ -1537,7 +1549,7 @@ function CancelFlow(props: {
               onClick={() =>
                 void act(async () => {
                   const reason = state.reason.trim();
-                  const { flow, task } = await api.checkCancel(props.runId, reason);
+                  const { flow, task } = await api.checkCancel(props.runId, reason, props.project);
                   props.set({ step: "confirm", reason, flow, task });
                 })
               }
@@ -1562,7 +1574,7 @@ function CancelFlow(props: {
               disabled={busy}
               onClick={() =>
                 void act(async () => {
-                  const answer = await api.cancel(props.runId, state.flow);
+                  const answer = await api.cancel(props.runId, state.flow, props.project);
                   props.notify(answer.noop ? "Already canceled" : "Run canceled", true);
                   props.set(undefined);
                   props.onDone();
@@ -1579,6 +1591,7 @@ function CancelFlow(props: {
 }
 
 function StopAfterStep(props: {
+  project: string;
   runId: string;
   allowed: boolean;
   marked: boolean;
@@ -1590,7 +1603,7 @@ function StopAfterStep(props: {
   const press = async () => {
     setBusy(true);
     try {
-      const r = await api.stopRun(props.runId, flow);
+      const r = await api.stopRun(props.runId, flow, props.project);
       if (r.step === "confirm") {
         setFlow(r.flow);
         return;
@@ -1647,17 +1660,26 @@ function runWord(run: RunView, gate: PendingGate | null, stopped: RunStep | null
 
 // What the feed and the run's window both read.
 
-/** The decision a gate's buttons check: the session's own, else one made from the run's view. */
+/**
+ * The decision a gate's buttons check: the session's own when it is of the attempt the run's view shows waiting, else
+ * one made from the run's view. The two are read apart, and a session's decision of another attempt is not the gate
+ * the person looks at.
+ */
 export function gateRefOf(
   session: Session | undefined,
   gate: PendingGate,
   run: RunView | undefined,
 ): DecisionRef {
+  const attempt = run?.steps.findLast(
+    (s) => s.slug === gate.slug && s.status === "waiting",
+  )?.attempt;
   return (
-    session?.decisions?.find((d) => d.kind === "gate" && d.node === gate.slug) ?? {
+    session?.decisions?.find(
+      (d) => d.kind === "gate" && d.node === gate.slug && d.attempt === attempt,
+    ) ?? {
       kind: "gate",
       node: gate.slug,
-      attempt: run?.steps.find((s) => s.slug === gate.slug && s.status === "waiting")?.attempt,
+      ...(attempt === undefined ? {} : { attempt }),
       prompt: gate.prompt,
       command: "",
     }
@@ -1673,7 +1695,7 @@ export function useRunState(project: string, runId: string, data: NodeData & { m
     : "";
   // The calls about the run's agent go to the open project: a run of another one has none here.
   const here = project === data.project;
-  const agent = useAgent(runId, stepsKey, live, here);
+  const agent = useAgent(project, runId, stepsKey, live, here);
   const session: Session | undefined = data.runs.get(project)?.sessions.find((s) => s.id === runId);
   const gate = run ? pendingGate(run) : null;
   const stopped = run ? stoppedAgentStep(run, agent) : null;
@@ -1705,7 +1727,7 @@ export function RunPanel(props: {
   const [tech] = useTech();
   const [canceling, setCanceling] = useState<Canceling | undefined>();
   const rail = useMemo(() => (run ? railOf(run, now) : []), [run, now]);
-  const detail = useDetail(runId, stepsKey);
+  const detail = useDetail(project, runId, stepsKey);
   const changes = useMemo(() => runChangesOf(detail), [detail]);
   const arts = useMemo(() => (run ? artifactsOf(run) : []), [run]);
   const time = useMemo(() => (run ? timeOf(run, now) : undefined), [run, now]);
@@ -1830,6 +1852,7 @@ export function RunPanel(props: {
             {live ? (
               <>
                 <StopAfterStep
+                  project={project}
                   runId={runId}
                   allowed={holdable}
                   marked={session?.stopAfterStep !== undefined}
@@ -1854,6 +1877,7 @@ export function RunPanel(props: {
           </div>
           {canceling ? (
             <CancelFlow
+              project={project}
               runId={runId}
               state={canceling}
               set={setCanceling}
@@ -1902,7 +1926,7 @@ export function TaskFeedScreen(props: {
   // What the agent records at the gate while it waits is read again as soon as its call is done, and so is the list
   // after the person took a recorded comment out.
   const [commentsTick, setCommentsTick] = useState(0);
-  const detail = useDetail(runId, `${stepsKey}|${reportsKey(view)}|${commentsTick}`);
+  const detail = useDetail(project, runId, `${stepsKey}|${reportsKey(view)}|${commentsTick}`);
   const known = useMemo(() => (run ? artifactsOf(run) : []), [run]);
 
   const [toggled, setToggled] = useState<ReadonlyMap<string, boolean>>(new Map());
@@ -2062,8 +2086,8 @@ export function TaskFeedScreen(props: {
     if (!canSend) return;
     setSending(true);
     try {
-      if (atGate) await api.agentQuestion(runId, text.trim());
-      else await api.agentSend(runId, text.trim());
+      if (atGate) await api.agentQuestion(runId, text.trim(), project);
+      else await api.agentSend(runId, text.trim(), project);
       setText("");
       pinned.current = true;
       if (!api.canStream) reload();
@@ -2277,6 +2301,12 @@ export function TaskFeedScreen(props: {
               onDecided={reload}
               onCommentsChanged={() => setCommentsTick((t) => t + 1)}
               head={look?.head}
+              shown={
+                gateStep !== undefined &&
+                detail?.kind === "gate" &&
+                detail.node === gateStep.slug &&
+                detail.attempt === gateStep.attempt
+              }
             />
           ) : stopped && agent ? (
             <AgentPin
@@ -2287,6 +2317,7 @@ export function TaskFeedScreen(props: {
             >
               {canceling ? (
                 <CancelFlow
+                  project={project}
                   runId={runId}
                   state={canceling}
                   set={setCanceling}

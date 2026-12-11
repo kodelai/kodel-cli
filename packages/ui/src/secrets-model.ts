@@ -40,9 +40,15 @@ export function usedByText(usedBy: readonly string[]): string {
 
 /** A date typed as YYYY-MM-DD, as the end of that day in UTC; undefined for anything else. */
 export function expiryFromInput(text: string): number | undefined {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(text.trim())) return undefined;
-  const at = Date.parse(`${text.trim()}T23:59:59Z`);
-  return Number.isNaN(at) ? undefined : at;
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text.trim());
+  if (!m) return undefined;
+  const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  const at = Date.UTC(y, mo - 1, d, 23, 59, 59);
+  // A day that does not exist (February 31) rolls over in `Date`: it is refused, not moved to March.
+  const back = new Date(at);
+  return back.getUTCFullYear() === y && back.getUTCMonth() === mo - 1 && back.getUTCDate() === d
+    ? at
+    : undefined;
 }
 
 /** The secrets that need the person's eye: expired or soon, and the ones a plugin needs that are not set. */

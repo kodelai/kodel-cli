@@ -251,7 +251,8 @@ export interface WorkEntry {
 /** How many ended runs the left column keeps beside the ones that run or wait. */
 export const ENDED_WORK_LISTED = 8;
 
-const ended = (s: Session) => s.status === "done" || s.status === "canceled";
+/** A run that no longer works or waits: done, canceled, failed, or one the node cannot read. */
+const ended = (s: Session) => s.status !== "running" && s.status !== "waiting";
 
 /**
  * The newest first: a run's id sorts by its start time (`r_<time in base 36>_…`); a run that waits or works stays

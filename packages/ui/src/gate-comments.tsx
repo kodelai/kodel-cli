@@ -119,7 +119,8 @@ export function GateDecisionPanel(props: {
     setAdding("");
   };
   const back = decision === "reject";
-  const needsText = back && comments.length === 0;
+  // A blank draft is not sent (`outgoingOf`): a Send back with only blank ones says nothing and needs the overall text.
+  const needsText = back && comments.every((c) => c.text.trim() === "");
   const said = props.overall.trim() !== "";
   const unseen = props.unseen ?? 0;
   const withComments = comments.length > 0 || unseen > 0;

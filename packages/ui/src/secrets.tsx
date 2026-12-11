@@ -121,13 +121,16 @@ function SecretRow(props: {
   secret: ProjectSecretView;
   now: number;
   busy: boolean;
-  onSet(value: string | undefined, expires: number | null | undefined): void;
+  /** `expires`: a date, `null` to take it away, `undefined` to keep it. Resolves whether the node took it. */
+  onSet(value: string | undefined, expires: number | null | undefined): Promise<boolean>;
   onAgents(agents: boolean): void;
   onRemove(): void;
 }) {
   const s = props.secret;
   const [value, setValue] = useState("");
   const [expires, setExpires] = useState("");
+  const at = expiryFromInput(expires);
+  const badDate = expires.trim() !== "" && at === undefined;
   const state = expiryOf(s, props.now);
   const when = s.set_at === undefined ? "" : new Date(s.set_at).toISOString().slice(0, 10);
   return (
@@ -189,17 +192,33 @@ function SecretRow(props: {
             class="ws-btn"
             disabled={
               props.busy ||
-              (value.trim() === "" && expiryFromInput(expires) === undefined) ||
-              (!s.set && value.trim() === "")
+              (value.trim() === "" && at === undefined) ||
+              (!s.set && value.trim() === "") ||
+              badDate
             }
+            title={badDate ? "The expiry is a day, YYYY-MM-DD" : undefined}
             onClick={() => {
-              props.onSet(value.trim() === "" ? undefined : value.trim(), expiryFromInput(expires));
-              setValue("");
-              setExpires("");
+              const fresh = value.trim() === "" ? undefined : value.trim();
+              // A new value does not keep the expiry of the old one: it has the date typed, or none.
+              void props.onSet(fresh, at ?? (fresh === undefined ? undefined : null)).then((ok) => {
+                if (!ok) return;
+                setValue("");
+                setExpires("");
+              });
             }}
           >
             {s.set ? "Replace" : "Set"}
           </button>
+          {s.set && s.expires_at !== undefined ? (
+            <button
+              type="button"
+              class="ws-btn"
+              disabled={props.busy}
+              onClick={() => void props.onSet(undefined, null)}
+            >
+              No expiry
+            </button>
+          ) : null}
           {s.set ? (
             <button
               type="button"
@@ -284,7 +303,17 @@ function AddSecret(props: {
         <button
           type="submit"
           class="ws-btn primary"
-          disabled={props.busy || name.trim() === "" || value.trim() === ""}
+          disabled={
+            props.busy ||
+            name.trim() === "" ||
+            value.trim() === "" ||
+            (expires.trim() !== "" && at === undefined)
+          }
+          title={
+            expires.trim() !== "" && at === undefined
+              ? "The expiry is a day, YYYY-MM-DD"
+              : undefined
+          }
         >
           Add
         </button>

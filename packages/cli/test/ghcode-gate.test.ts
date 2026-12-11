@@ -171,7 +171,13 @@ describe("ghcode: the PR/CI block of a gate", () => {
           { name: "docs", status: "completed", conclusion: "success", required: false },
           { name: "build", status: "completed", conclusion: "success", required: true },
           { name: "lint", status: "completed", conclusion: "failure", required: false },
-          { name: "test", status: "completed", conclusion: "timed_out", required: true, url: "u" },
+          {
+            name: "test",
+            status: "completed",
+            conclusion: "timed_out",
+            required: true,
+            url: "https://ci/u",
+          },
           { name: "e2e", status: "in_progress", required: false },
           { name: "spell", status: "completed", conclusion: "skipped", required: false },
         ],
@@ -193,7 +199,7 @@ describe("ghcode: the PR/CI block of a gate", () => {
       ["docs", "passed", false],
       ["spell", "skipped", false],
     ]);
-    expect(view?.checks[0]).toMatchObject({ word: "timed_out", url: "u" });
+    expect(view?.checks[0]).toMatchObject({ word: "timed_out", url: "https://ci/u" });
     expect(view?.checks[2]?.word).toBe("in progress");
     expect(view?.summary).toBe(
       "Checks of bbbbbbb: required checks failed (2 failed, 1 running, 2 passed, 1 skipped), after 1 rerun",

@@ -1061,7 +1061,13 @@ export function Workspace(props: {
     const first = windowOf(start);
     return first === undefined ? kept : openFromMain(kept, first, {}, roomNow());
   });
+  // Set when the node changed: the layout drawn then is still the last node's, and is not saved under the new one.
+  const nodeSwitched = useRef(false);
   useEffect(() => {
+    if (nodeSwitched.current) {
+      nodeSwitched.current = false;
+      return;
+    }
     try {
       localStorage.setItem(layoutKey, JSON.stringify(layout));
     } catch {
@@ -1137,13 +1143,14 @@ export function Workspace(props: {
     firstWindow.current = undefined;
   }, [hasData]);
 
-  // Another node: the windows and the project filter were the last one's.
+  // Another node: the windows and the project filter were the last one's; the panels kept for this node open again.
   const shownNode = useRef(props.node);
   useLayoutEffect(() => {
     if (shownNode.current === props.node) return;
     shownNode.current = props.node;
     firstWindow.current = undefined;
-    setLayout(EMPTY);
+    nodeSwitched.current = true;
+    setLayout(readLayout(layoutKey));
     setFilterState({ all: true });
   }, [props.node]);
 

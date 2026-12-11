@@ -15,9 +15,13 @@ export function GateCodeBlock(props: { code: GateCode | undefined; head: string 
       <div class="tf-rh">Pull request and checks</div>
       {view.pr ? (
         <div class="tf-code-pr">
-          <a href={view.pr.url} target="_blank" rel="noopener noreferrer">
-            Pull request {view.pr.label}
-          </a>
+          {view.pr.url ? (
+            <a href={view.pr.url} target="_blank" rel="noopener noreferrer">
+              Pull request {view.pr.label}
+            </a>
+          ) : (
+            <span>Pull request {view.pr.label}</span>
+          )}
           {view.pr.draft ? <span class="tf-code-tag">draft</span> : null}
           {view.pr.conflicts ? <span class="tf-code-tag bad">conflicts</span> : null}
         </div>

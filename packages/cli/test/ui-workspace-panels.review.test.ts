@@ -95,14 +95,12 @@ describe("review_workOf the work of the left column", () => {
     ]);
   });
 
-  // Bug (review 2026-12-11): an older failed run of a task hides its newer done run (workspace-model.ts:262); enable with the fix
-  test.skip("review_workof_a_newer_done_run_is_the_task_s_entry_over_an_older_failed_one", () => {
+  test("review_workof_a_newer_done_run_is_the_task_s_entry_over_an_older_failed_one", () => {
     const runs = new Map([["app", { sessions: [run(1, "failed", "T-1"), run(2, "done", "T-1")] }]]);
     expect(ids(workOf(runs, { all: true }))).toEqual([rid(2)]);
   });
 
-  // Bug (review 2026-12-11): failed runs of no task are never limited in the left column (workspace-model.ts:294); enable with the fix
-  test.skip("review_workof_failed_runs_of_no_task_are_limited_like_the_ended_ones", () => {
+  test("review_workof_failed_runs_of_no_task_are_limited_like_the_ended_ones", () => {
     const sessions = Array.from({ length: 30 }, (_, i) => run(i + 1, "failed"));
     const work = workOf(new Map([["app", { sessions }]]), { all: true });
     expect(work.length).toBeLessThanOrEqual(ENDED_WORK_LISTED);

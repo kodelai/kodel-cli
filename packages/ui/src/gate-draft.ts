@@ -9,7 +9,10 @@ import { EMPTY_REVIEW, isEmptyReview, type ReviewDraft } from "./review-model";
 
 const GATE_DRAFT_EVENT = "kodel:gate-draft";
 
-/** What is kept here as well, for a page whose storage refuses it. */
+/**
+ * What a page whose storage refused it keeps here instead. Only then: a copy kept beside the storage would shadow a
+ * draft another page of the node changed or cleared.
+ */
 const memory = new Map<string, ReviewDraft>();
 
 export function readGateDraft(key: string): ReviewDraft {
@@ -18,9 +21,8 @@ export function readGateDraft(key: string): ReviewDraft {
 
 export function writeGateDraft(key: string, value: ReviewDraft | undefined): void {
   const kept = value === undefined || isEmptyReview(value) ? undefined : value;
-  if (kept === undefined) memory.delete(key);
+  if (writeDraft(key, kept) || kept === undefined) memory.delete(key);
   else memory.set(key, kept);
-  writeDraft(key, kept);
   window.dispatchEvent(new CustomEvent<string>(GATE_DRAFT_EVENT, { detail: key }));
 }
 

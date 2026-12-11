@@ -18,7 +18,7 @@ export interface CheckLineView {
 }
 
 export interface GateCodeView {
-  pr?: { label: string; url: string; draft: boolean; conflicts: boolean };
+  pr?: { label: string; url?: string; draft: boolean; conflicts: boolean };
   /** One line about the checks: how many passed, failed, run; the `ci` step's label in words. */
   summary?: string;
   checks: CheckLineView[];
@@ -27,6 +27,20 @@ export interface GateCodeView {
 }
 
 const short = (sha: string) => sha.slice(0, 7);
+
+/**
+ * An address the block may link to: http or https only. The journal it comes from is written by a step, and a
+ * `javascript:` or `data:` address would run in the page.
+ */
+export function webUrlOf(url: string | undefined): string | undefined {
+  if (url === undefined) return undefined;
+  try {
+    const { protocol } = new URL(url);
+    return protocol === "https:" || protocol === "http:" ? url : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 export function checkStateOf(c: CodeCheckView): CheckState {
   if (c.status !== "completed") return "running";
@@ -54,12 +68,13 @@ export function gateCodeOf(
   const checks = (code.ci?.checks ?? [])
     .map((c): CheckLineView => {
       const state = checkStateOf(c);
+      const url = webUrlOf(c.url);
       return {
         name: c.name,
         state,
         word: c.status === "completed" ? (c.conclusion ?? "unknown") : c.status.replace("_", " "),
         required: c.required,
-        ...(c.url === undefined ? {} : { url: c.url }),
+        ...(url === undefined ? {} : { url }),
       };
     })
     .sort(
@@ -90,12 +105,14 @@ export function gateCodeOf(
     head !== undefined && pushed !== undefined && head !== pushed
       ? `You approve ${short(head)}, but the pull request is at ${short(pushed)}: the merge waits for an approval of the commit it is at.`
       : undefined;
+  // A pull request whose address is not a web page is named without a link: its state still counts.
+  const prUrl = webUrlOf(code.pr?.url);
   return {
     ...(code.pr
       ? {
           pr: {
             label: `#${code.pr.number}`,
-            url: code.pr.url,
+            ...(prUrl === undefined ? {} : { url: prUrl }),
             draft: code.pr.draft === true,
             conflicts: code.pr.mergeable === false,
           },

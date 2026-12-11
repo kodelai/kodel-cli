@@ -387,8 +387,29 @@ export function markSent(draft: ReviewDraft, ids: readonly string[]): ReviewDraf
 }
 
 /**
+ * A refusal that stops the decision while its comments were being recorded: `sent` are the ids the node recorded
+ * before it, so a retry does not record them twice.
+ */
+export class SendDraftedError extends ApiError {
+  readonly sent: string[];
+  constructor(cause: ApiError, sent: string[]) {
+    super(cause.status, cause.code, cause.message);
+    this.sent = sent;
+  }
+}
+
+/** A refusal of a comment that is about the gate: anything else (the node, the device's rights) stops the decision. */
+const foldable = (e: unknown): boolean =>
+  e instanceof ApiError &&
+  e.status >= 400 &&
+  e.status < 500 &&
+  e.status !== 401 &&
+  e.status !== 403;
+
+/**
  * Records the drafted comments at the gate, one by one. A gate that records no comments refuses them: they come back
- * as `folded`, for the decision's reason. `sent` are the ids recorded, for `markSent`.
+ * as `folded`, for the decision's reason. `sent` are the ids recorded, for `markSent`. Any other failure stops it with
+ * a `SendDraftedError` that names what was recorded already.
  */
 export async function sendDrafted(
   api: Pick<NodeClient, "addComment">,
@@ -405,7 +426,13 @@ export async function sendDrafted(
       await api.addComment(runId, gate, attempt, comment);
       sent.push(id);
     } catch (e) {
-      if (e instanceof ApiError && e.status >= 500) throw e;
+      if (!foldable(e)) {
+        const cause =
+          e instanceof ApiError
+            ? e
+            : new ApiError(0, "no_answer", e instanceof Error ? e.message : String(e));
+        throw new SendDraftedError(cause, sent);
+      }
       folded.push(comment);
     }
   }

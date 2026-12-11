@@ -50,7 +50,7 @@ export function FileWindow(props: {
       ? reviewDraftKey(project, file.run, gate.slug, attempt)
       : undefined;
   const [draft, setDraft] = useGateDraft(key);
-  const detail = useDetail(file.run, stepsKey);
+  const detail = useDetail(project, file.run, stepsKey);
   const recorded =
     gate && detail?.kind === "gate" && detail.node === gate.slug ? detail.comments : undefined;
   const comments = useMemo(

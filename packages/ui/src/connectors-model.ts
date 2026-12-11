@@ -11,6 +11,29 @@ import type {
 
 export const CONNECTOR_ID = /^[a-z][a-z0-9-]{1,30}$/;
 const SECRET_IN = /\$\{secret:/;
+/**
+ * Names of headers and variables that carry a credential: the word ends the name (`GITHUB_TOKEN`, `X-Api-Key`), so a
+ * setting about one (`AUTH_URL`, `TOKEN_ENDPOINT`) is kept.
+ */
+const CREDENTIAL_NAME =
+  /(^|[_-])(auth|authorization|token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|credentials?|cookie)$/i;
+/** The shapes of the tokens of the common hosts: a value like these is a secret whatever its name. */
+const TOKEN_SHAPE =
+  /\b(gh[pousr]_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{8,}|glpat-[A-Za-z0-9_-]{8,}|sk-[A-Za-z0-9_-]{8,}|xox[abprs]-[A-Za-z0-9-]{8,}|AKIA[0-9A-Z]{12,}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})/;
+
+/**
+ * A header or a variable that holds a secret as it is, not by name (`${secret:NAME}`): the catalog is kept in plain
+ * text and shown to every device, so the form refuses it.
+ */
+function literalSecretIn(values: Record<string, string>, what: string): string | undefined {
+  for (const [name, value] of Object.entries(values)) {
+    if (SECRET_IN.test(value)) continue;
+    if (CREDENTIAL_NAME.test(name) || TOKEN_SHAPE.test(value)) {
+      return `the ${what} ${name} holds a secret as it is; keep it in the secrets and write \${secret:NAME}`;
+    }
+  }
+  return undefined;
+}
 
 export interface ConnectorForm {
   id: string;
@@ -74,6 +97,8 @@ export function entryOfForm(
     if (SECRET_IN.test(url)) return "a url carries no secret; put it in a header";
     const headers = pairs(form.headers, ":", "header");
     if (typeof headers === "string") return headers;
+    const literal = literalSecretIn(headers, "header");
+    if (literal !== undefined) return literal;
     return {
       id,
       entry: {
@@ -88,6 +113,8 @@ export function entryOfForm(
     return "a command carries no secret; pass it in a variable";
   const env = pairs(form.env, "=", "variable");
   if (typeof env === "string") return env;
+  const literal = literalSecretIn(env, "variable");
+  if (literal !== undefined) return literal;
   return {
     id,
     entry: {

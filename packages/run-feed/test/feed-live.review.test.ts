@@ -48,8 +48,7 @@ describe("the reducer's events", () => {
     expect(events(s, [ev(2, "b"), ev(1, "a")])).toBe(s);
   });
 
-  // Bug (review 2026-12-11): a seq repeated inside one batch is kept twice; enable with the fix
-  test.skip("review_a_seq_repeated_inside_one_batch_is_kept_once", () => {
+  test("review_a_seq_repeated_inside_one_batch_is_kept_once", () => {
     const s = events(EMPTY_FEED, [
       ev(5, "message", { text: "a" }),
       ev(5, "message", { text: "a" }),
@@ -57,8 +56,7 @@ describe("the reducer's events", () => {
     expect(s.events.map((e) => e.seq)).toEqual([5]);
   });
 
-  // Bug (review 2026-12-11): a seq repeated inside a batch that also holds older events is kept twice; enable with the fix
-  test.skip("review_a_seq_repeated_inside_an_out_of_order_batch_is_kept_once", () => {
+  test("review_a_seq_repeated_inside_an_out_of_order_batch_is_kept_once", () => {
     let s = events(EMPTY_FEED, [ev(3, "c")]);
     s = events(s, [ev(1, "a"), ev(2, "b"), ev(2, "b")]);
     expect(s.events.map((e) => e.seq)).toEqual([1, 2, 3]);
@@ -94,9 +92,7 @@ describe("live text in the node's shape of events", () => {
     expect(s.live["s:2"]).toBe("queued turn text");
   });
 
-  // Bug (review 2026-12-11): pruneLive closes a turn for good on its first message (matched by turn_id), so the
-  // next model step of the same turn loses its live text on the next unrelated event; enable with the fix
-  test.skip("review_the_next_step_of_a_turn_keeps_its_live_text_when_messages_carry_turn_id", () => {
+  test("review_the_next_step_of_a_turn_keeps_its_live_text_when_messages_carry_turn_id", () => {
     let s = events(EMPTY_FEED, [ev(1, "turn.start", { turn_id: "s:1", message_id: "s:1" })]);
     s = delta(s, "s:1", "step 1");
     s = events(s, [ev(2, "message", { text: "step 1", turn_id: "s:1" })]);
@@ -106,9 +102,7 @@ describe("live text in the node's shape of events", () => {
     expect(s.live["s:1"]).toBe("step 2 goes");
   });
 
-  // Bug (review 2026-12-11): turn.end names the base turn, so the live text of a step part (`base~node:attempt`)
-  // that never got its message stays after the turn ended; enable with the fix
-  test.skip("review_turn_end_puts_out_the_live_text_of_a_step_part_of_the_turn", () => {
+  test("review_turn_end_puts_out_the_live_text_of_a_step_part_of_the_turn", () => {
     let s = events(EMPTY_FEED, [
       ev(1, "turn.start", { turn_id: "s:1", message_id: "s:1" }),
       ev(2, "turn.start", { turn_id: "s:1~plan:1", message_id: "s:1~plan:1", attempt: 1 }),
