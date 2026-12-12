@@ -57,7 +57,7 @@ tauri-plugin-updater = { version = "2", default-features = false, features = ["r
 libc = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-zbus = "5"
+zbus = "6"
 # The Secret Service over libdbus, which tao already links; the zbus store would add a second D-Bus stack.
 # `crypto-rust`: the secret crosses the bus encrypted, without OpenSSL.
 dbus-secret-service-keyring-store = { version = "1.1", features = ["crypto-rust"] }
