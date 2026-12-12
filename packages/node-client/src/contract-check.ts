@@ -148,7 +148,7 @@ const runCardSchema = z.object({
   title: z.string(),
   pipeline: z.string(),
   status: z.enum(["waiting", "running", "failed", "done", "canceled", "unreadable"]),
-  need: z.enum(["hand_edit", "pipeline_edit", "paused", "approve"]).optional(),
+  need: z.enum(["hand_edit", "pipeline_edit", "paused", "approve", "answer"]).optional(),
   activity: z.enum(["working", "agent", "quiet"]).optional(),
   step: z.string(),
   since: z.number(),

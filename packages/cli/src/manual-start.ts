@@ -57,6 +57,7 @@ export interface ManualStartHost extends GatherHostPort {
     caller: Caller;
     origin: RunOrigin;
     committed_only?: boolean;
+    driver_engine?: string;
   }): Promise<{
     status: "started" | "reused" | "terminal";
     run: { runId: string };
@@ -442,6 +443,7 @@ async function startLocked(
       title: task.title,
       caller: deps.caller,
       origin,
+      driver_engine: found.engine,
       // What nobody watches never runs a version the person has not committed.
       ...(unattendedFor(input.via) ? { committed_only: true } : {}),
     });

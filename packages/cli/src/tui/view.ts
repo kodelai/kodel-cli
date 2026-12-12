@@ -421,6 +421,7 @@ function keysOf(m: Model, s: Session | undefined): { a?: string; r?: string } {
   if (m.source !== "project" || s.decisions === undefined) return NEED_KEYS[s.need];
   const d = pickedDecision(m, s);
   if (!d) return {};
+  if (d.kind === "question") return {};
   return d.kind === "gate" ? { a: "approve", r: "reject" } : { a: "resume" };
 }
 
@@ -2749,7 +2750,7 @@ function awaitedKind(m: Model, s: Session): GateDetail["kind"] | undefined {
   if (s.status !== "waiting" || s.need !== "approve") return undefined;
   // A paused step has no card to wait for.
   const picked = s.decisions && s.decisions.length > 0 ? pickedDecision(m, s) : undefined;
-  return picked?.kind === "pause" ? undefined : "gate";
+  return picked?.kind === "pause" || picked?.kind === "question" ? undefined : "gate";
 }
 
 /** The step a run's band names before its card is read: from the decision, the headline or the row. */
@@ -2856,7 +2857,9 @@ function pickerLine(m: Model, s: Session, width: number): string[] {
   if (all.length < 2) return [];
   const picked = pickedDecision(m, s);
   const at = Math.max(0, picked ? all.indexOf(picked) : 0);
-  const what = picked ? `${picked.kind === "gate" ? "gate" : "paused"} «${picked.node}»` : "";
+  const what = picked
+    ? `${picked.kind === "gate" ? "gate" : picked.kind === "question" ? "question" : "paused"} «${picked.node}»`
+    : "";
   return [fit(dim(`decision ${at + 1} of ${all.length} · ${what} · g/G pick`), width)];
 }
 
@@ -3066,7 +3069,9 @@ function decisionBox(m: Model, s: Session, width: number): string[] {
   const headline = other
     ? picked.kind === "pause"
       ? `Paused at «${picked.node}»`
-      : `Step «${picked.node}» waits for your decision`
+      : picked.kind === "question"
+        ? `Step «${picked.node}» asks you a question`
+        : `Step «${picked.node}» waits for your decision`
     : (s.headline ?? "");
   const prompt = other ? picked.prompt : (s.prompt ?? "");
   const command = other ? picked.command : s.command;

@@ -27,6 +27,7 @@ import { ChatPanel } from "./chat";
 import { useClient } from "./context";
 import { Icon } from "./icons";
 import { BlockView, blocksOf, Markdown } from "./md";
+import { QuestionPin } from "./question-answer";
 import { commentsQuestion } from "./review-model";
 import { RestartButton } from "./start";
 import { TaskLinkDialog, type TaskLinkOps } from "./task-link";
@@ -1444,7 +1445,24 @@ export function RunScreen(props: {
           <span class="muted">Sample data: decisions aren't written</span>
         </div>
       ) : null}
-      {!chosen && decidable ? (
+      {!chosen && waiting && picked?.kind === "question"
+        ? (() => {
+            const question = session?.questions?.find((q) => q.node === picked.node);
+            return question ? (
+              <div class="actionbar">
+                <QuestionPin
+                  key={question.id}
+                  runId={id}
+                  question={question}
+                  canDecide={me.canDecide}
+                  notify={props.notify}
+                  onAnswered={() => void load()}
+                />
+              </div>
+            ) : null;
+          })()
+        : null}
+      {!chosen && decidable && picked.kind !== "question" ? (
         <div class="actionbar">
           {picked.kind === "pause" ? (
             <button

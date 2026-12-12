@@ -103,6 +103,8 @@ export interface DecisionsConfig {
      * at every call.
      */
     exec: boolean;
+    /** `pipeline_answer_question`: answer the question of a step for the person (TASK-F8Y4); never `accept` of the engine's. */
+    answer_question: boolean;
   };
 }
 
@@ -204,6 +206,7 @@ export const DEFAULT_DECISIONS: DecisionsConfig = {
     start_task: false,
     stop_agent: false,
     exec: false,
+    answer_question: false,
   },
 };
 export const DEFAULT_TASKS: TasksConfig = {
@@ -464,6 +467,7 @@ const configSchema = z
             start_task: z.boolean().optional(),
             stop_agent: z.boolean().optional(),
             exec: z.boolean().optional(),
+            answer_question: z.boolean().optional(),
           })
           .strict()
           .optional(),
@@ -717,6 +721,8 @@ export function parseConfigText(text: string, file?: string): ProjectConfig {
         start_task: parsed.data.decisions?.agent?.start_task ?? DEFAULT_DECISIONS.agent.start_task,
         stop_agent: parsed.data.decisions?.agent?.stop_agent ?? DEFAULT_DECISIONS.agent.stop_agent,
         exec: parsed.data.decisions?.agent?.exec ?? DEFAULT_DECISIONS.agent.exec,
+        answer_question:
+          parsed.data.decisions?.agent?.answer_question ?? DEFAULT_DECISIONS.agent.answer_question,
       },
     },
     tasks: {

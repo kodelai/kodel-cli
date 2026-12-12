@@ -8,7 +8,7 @@
  */
 import { createHash, randomBytes } from "node:crypto";
 import { realpathSync } from "node:fs";
-import { mkdir, readFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir, hostname, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import {
@@ -64,6 +64,7 @@ import {
   effectsOf,
   engineOutcome,
   evaluateAttachment,
+  type FindingReply,
   foldSessionName,
   type GateAttachments,
   type HistoryConfig,
@@ -98,6 +99,8 @@ import {
   type ProjectIdentity,
   type ProposeOutcome,
   parsePipeline,
+  type Question,
+  type QuestionAnswer,
   type RecordStamp,
   type RecordVersion,
   type RedactRule,
@@ -157,6 +160,7 @@ import {
 import { type CommandOptions, type CommandResult, runCommand } from "./command";
 import { loadAgentHints, loadConfig, type WorktreeConfig } from "./config";
 import { configEngineResolver, launchHash, literalRules } from "./engines";
+import { ENGINES_ONLY_AS_COMMITTED, enginesAgainstHead } from "./engines-head";
 import {
   type BuildInfo,
   type ExecutorContext,
@@ -204,6 +208,25 @@ import {
 } from "./project-repositories";
 import { readAgentLimits } from "./project-settings";
 import { realPath } from "./real-path";
+import {
+  builtinReviewerCommand,
+  copyOfTree,
+  DEFAULT_REVIEW_TIMEOUT_S,
+  engineOfClient,
+  extractReport,
+  MAX_REVIEW_OUTPUT_BYTES,
+  MAX_REVIEW_PATCH_BYTES,
+  MAX_REVIEW_PROMPT_BYTES,
+  numberRows,
+  profileReviewerCommand,
+  REVIEW_DIR,
+  REVIEWER_ENGINES,
+  type ReviewerEngine,
+  readRoundReport,
+  reviewPrompt,
+  reviewReportName,
+  writeReviewFile,
+} from "./reviewer";
 import { commandSandbox } from "./sandbox";
 import { fitServed, promptHashOf, type ServedNode, servedKeyOf } from "./served";
 import { suppliedIn, withheldIn } from "./session-env";
@@ -532,6 +555,56 @@ export function engineEnv(
   if (step.workdir !== undefined) env.KODEL_WORKDIR = step.workdir;
   return env;
 }
+
+/**
+ * What a person should know at a gate about the reviews of the run (TASK-F8Y4): the findings the author rejected,
+ * the last reply to each standing, and the checks a person accepted after their last round.
+ */
+export function reviewNotes(
+  journal: readonly JournalRecord[],
+): { check_id: string; finding?: string; note: string }[] {
+  const rejected = new Map<string, { check_id: string; finding: string; note: string }>();
+  const engineQuestions = new Map<string, string>();
+  const accepted: { check_id: string; note: string }[] = [];
+  for (const record of journal) {
+    if (record.event === "agent_completed" && Array.isArray(record.replies)) {
+      for (const reply of record.replies as Record<string, unknown>[]) {
+        if (typeof reply.check !== "string" || typeof reply.finding !== "string") continue;
+        const key = `${reply.check} ${reply.finding}`;
+        if (reply.status === "rejected") {
+          rejected.set(key, {
+            check_id: reply.check,
+            finding: reply.finding,
+            note: `rejected by the author: ${String(reply.reason ?? "")}`,
+          });
+        } else rejected.delete(key);
+      }
+    } else if (record.event === "question_opened" && record.from === "engine") {
+      if (typeof record.check_id === "string")
+        engineQuestions.set(String(record.question), record.check_id);
+    } else if (record.event === "question_answered" && record.from === "engine") {
+      const check = engineQuestions.get(String(record.question));
+      const option = Array.isArray(record.answers)
+        ? (record.answers[0] as { option?: unknown } | undefined)?.option
+        : undefined;
+      if (check !== undefined && option === "accept") {
+        accepted.push({
+          check_id: check,
+          note: "accepted by the person after its last round, with findings open",
+        });
+      }
+    }
+  }
+  return [...rejected.values(), ...accepted];
+}
+
+/** What an agent says about the rounds of the checks judged in them when it hands a step in (TASK-F8Y4). */
+export interface StepRounds {
+  recheck?: boolean;
+  replies?: FindingReply[];
+}
+
+const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 /** `<host>:<pid>` of this process. */
 export const processOwnerId = (): string => `${hostname()}:${process.pid}`;
@@ -1026,6 +1099,8 @@ export class LocalHost {
       workspace?: StartWorkspace;
       /** Who the transport says is calling. */
       caller?: Caller;
+      /** The coding agent that will drive the run, when the starter knows it; else the caller's client name says. */
+      driverEngine?: string;
       /** What the agent was given when it connected, for the `engine` record. */
       surface?: ServedSurface;
       /** How the run is started, as the path of the call sets it; written to `run_started` as it is, bounded and redacted. */
@@ -1034,6 +1109,24 @@ export class LocalHost {
   ): Promise<{ run: LocalRun; reused: boolean; terminal: boolean; workdir?: Workdir }> {
     const registry = this.engine.registry ?? defaultRegistry();
     const { history } = options;
+    // The engine of a check of kind agent that names none is the one that drives the run (D-6); a start that
+    // cannot tell which it is is refused before anything is made (D-10), naming the checks.
+    const driverEngine = options.driverEngine ?? engineOfClient(options.caller?.name);
+    if (driverEngine === undefined) {
+      const unnamed = this.spec.nodes.flatMap((n) =>
+        n.checks.flatMap((c, i) =>
+          c.kind === "agent" && typeof c.params.engine !== "string"
+            ? [`${n.slug}/agent#${i + 1}`]
+            : [],
+        ),
+      );
+      if (unnamed.length > 0) {
+        throw new KodelError(
+          "INVALID_ARGUMENTS",
+          `the reviewer of ${unnamed.join(", ")} is the engine that drives the run, and this client (${options.caller?.name || "unnamed"}) is not one kodel starts (claude, codex, opencode): give each of these checks an engine:`,
+        );
+      }
+    }
     const needsDiffGit = this.spec.nodes.some((n) =>
       n.checks.some((c) => registry.check(c.kind)?.baseline?.(c.params)),
     );
@@ -1182,6 +1275,7 @@ export class LocalHost {
             ? {}
             : { pipelineFile: this.options.pipelineFile }),
           ...(options.taskKey === undefined ? {} : { taskKey: options.taskKey }),
+          ...(driverEngine === undefined ? {} : { driverEngine }),
           ...(history === undefined ? {} : { history }),
           ...(executor === undefined
             ? {}
@@ -3670,6 +3764,7 @@ export class LocalRun {
         report: await store.readReport(this.runId, effect.node, effect.attempt),
       };
     }
+    if (gathered && effect.kind === "agent") return this.reviewFacts(effect, signal);
     const runner = this.host.checkRunners[effect.kind];
     if (!runner) {
       return {
@@ -3687,6 +3782,189 @@ export class LocalRun {
         cwd,
       }),
     };
+  }
+
+  /**
+   * A round of a check of kind `agent` (TASK-F8Y4): a reviewer on a copy of the tree as it is now (the step has
+   * just handed it in), without the project's agent settings, MCP servers or `.git`. Anything short of a usable
+   * report is `broken`: no round, and the run waits for a person.
+   */
+  private async reviewFacts(effect: RunCheckEffect, signal: AbortSignal): Promise<LoopCheckFacts> {
+    const broken = (reason: string): LoopCheckFacts => ({ kind: "broken", reason });
+    const { store } = this.host;
+    const params = effect.params;
+    const round = effect.round ?? 1;
+    const snapshotter = await this.snapshotter();
+    if (snapshotter instanceof MultiSnapshotter) {
+      return broken(
+        "a check of kind agent does not run yet in a workspace of several repositories",
+      );
+    }
+    const state = await store.readState(this.runId);
+    const engine = typeof params.engine === "string" ? params.engine : state?.driverEngine;
+    if (engine === undefined) {
+      return broken(
+        "the check names no engine and the engine that drives the run is not known; give the check engine:",
+      );
+    }
+    // A profile counts only as committed: the reviewer is the judge, and a judge from an edited config is the
+    // author's (the reason engine steps are off in this build).
+    const storeRoot = this.host.options.storeRoot ?? `${this.host.options.root}/.kodel`;
+    let found: Awaited<ReturnType<typeof enginesAgainstHead>>;
+    try {
+      found = await enginesAgainstHead({ root: this.host.options.root, storeRoot });
+    } catch (error) {
+      return broken(`the project config could not be read for the reviewer: ${errorText(error)}`);
+    }
+    const profile = found.engines?.[engine];
+    if (profile !== undefined && found.state !== "committed") {
+      return broken(
+        `the engine ${engine} of the reviewer is a profile of engines:, ${ENGINES_ONLY_AS_COMMITTED}`,
+      );
+    }
+    if (profile === undefined && !(REVIEWER_ENGINES as readonly string[]).includes(engine)) {
+      return broken(
+        `there is no engine ${engine} to review with (known: ${REVIEWER_ENGINES.join(", ")})`,
+      );
+    }
+    let tree: string;
+    try {
+      tree = await snapshotter.snapshot();
+    } catch (error) {
+      return broken(`the work could not be copied for the reviewer: ${errorText(error)}`);
+    }
+    let copy: string;
+    try {
+      copy = await copyOfTree(snapshotter.root, tree, signal);
+    } catch (error) {
+      return broken(`the work could not be copied for the reviewer: ${errorText(error)}`);
+    }
+    try {
+      const reportsDir = join(store.runDir(this.runId), "reports");
+      const patchOf = async (from: string, name: string): Promise<string | undefined> => {
+        const out = await snapshotter.patchBetween(from, tree, {
+          maxBytes: MAX_REVIEW_PATCH_BYTES,
+        });
+        if (out.patch.length === 0) return undefined;
+        return writeReviewFile(copy, name, redactText(out.patch.toString("utf8"), this.host.rules));
+      };
+      const base = (await store.readSnapshots(this.runId)).run;
+      const changeFile = base === undefined ? undefined : await patchOf(base, "change.patch");
+      // What the run keeps beside the code (the plan is an attachment, not a file of the tree): the latest
+      // version of each text attachment, next to the copy, so a reviewer of a plan sees the plan.
+      const attachmentFiles: string[] = [];
+      for (const info of await this.listAttachments().catch(() => [])) {
+        if (info.type !== "text") continue;
+        const read = await this.readAttachment({ name: info.name }).catch(() => undefined);
+        if (read?.content === undefined) continue;
+        attachmentFiles.push(await writeReviewFile(copy, `attachment-${info.name}`, read.content));
+      }
+      let carried: Parameters<typeof reviewPrompt>[0]["carried"];
+      const carriedIds = new Set<string>();
+      if (params.carry_findings === true && round > 1) {
+        const last = await readRoundReport(reportsDir, effect.node, effect.index, round - 1);
+        const checkId = `${effect.node}/agent#${effect.index + 1}`;
+        const journal = await store.readJournal(this.runId);
+        const handIn = [...journal]
+          .reverse()
+          .find((r) => r.event === "agent_completed" && r.node === effect.node);
+        const replies = (Array.isArray(handIn?.replies) ? handIn.replies : [])
+          .filter(
+            (r): r is { check: string; finding: string; status: string; reason?: string } =>
+              typeof r === "object" && r !== null && (r as { check?: unknown }).check === checkId,
+          )
+          .map(({ finding, status, reason }) => ({
+            finding,
+            status,
+            ...(reason === undefined ? {} : { reason }),
+          }));
+        if (last !== undefined) {
+          for (const row of last.rows) if (typeof row.id === "string") carriedIds.add(row.id);
+          const sinceFile =
+            last.tree === undefined
+              ? undefined
+              : await patchOf(last.tree, "since-last-round.patch");
+          carried = {
+            findings: last.rows,
+            replies,
+            ...(sinceFile === undefined ? {} : { sinceFile }),
+          };
+        }
+      }
+      const prompt = reviewPrompt({
+        prompt: String(params.prompt ?? ""),
+        task: state?.task ?? "",
+        columns: (params.columns ?? {}) as Record<string, unknown>,
+        round,
+        ...(changeFile === undefined ? {} : { changeFile }),
+        ...(attachmentFiles.length === 0 ? {} : { attachmentFiles }),
+        ...(carried === undefined ? {} : { carried }),
+      });
+      if (Buffer.byteLength(prompt) > MAX_REVIEW_PROMPT_BYTES) {
+        return broken(
+          `the reviewer's prompt is over ${MAX_REVIEW_PROMPT_BYTES / 1024} KiB (the findings carried over are too many)`,
+        );
+      }
+      const promptFile = join(copy, REVIEW_DIR, "prompt.md");
+      const outFile = join(copy, REVIEW_DIR, "last-message.txt");
+      await writeFile(promptFile, redactText(prompt, this.host.rules));
+      const model = typeof params.model === "string" ? params.model : undefined;
+      const command =
+        profile !== undefined
+          ? profileReviewerCommand(profile, { prompt: promptFile }, model)
+          : builtinReviewerCommand(
+              engine as ReviewerEngine,
+              { prompt: promptFile, out: outFile },
+              model,
+            );
+      const timeout =
+        typeof params.timeout === "number" ? params.timeout : DEFAULT_REVIEW_TIMEOUT_S;
+      const output = await this.host.runner(
+        command,
+        this.commandOptions(signal, timeout, effect, copy, MAX_REVIEW_OUTPUT_BYTES),
+        {
+          runId: this.runId,
+          node: effect.node,
+          attempt: effect.attempt,
+          source: "check",
+          checkIndex: effect.index,
+          restart: effect.restart,
+        },
+      );
+      if (output.aborted) return broken("the reviewer was stopped");
+      if (output.timedOut) return broken(`the reviewer took longer than ${timeout} s`);
+      if (output.exit !== 0) {
+        return broken(
+          `the reviewer (${engine}) exited with ${output.exit}: ${output.tail.slice(-2000)}`,
+        );
+      }
+      // codex prints the prompt and its own log; only the last message it writes is the answer, and a missing
+      // file (an error it exits 0 on) is no answer at all, never the echo of the prompt.
+      const text =
+        profile === undefined && engine === "codex"
+          ? await readFile(outFile, "utf8").catch(() => undefined)
+          : output.tail;
+      if (text === undefined) {
+        return broken(`the reviewer (${engine}) wrote no answer: ${output.tail.slice(-1000)}`);
+      }
+      const found = extractReport(text);
+      if (found === undefined) {
+        return broken(
+          `the reviewer (${engine}) printed no JSON report with rows: ${text.slice(-1000)}`,
+        );
+      }
+      const report = numberRows(found, round, carriedIds);
+      await mkdir(reportsDir, { recursive: true });
+      await writeFile(
+        join(reportsDir, reviewReportName(effect.node, effect.attempt, effect.index, round)),
+        `${JSON.stringify({ v: 1, round, engine, tree, report }, null, 1)}\n`,
+      );
+      return { kind: "review", report };
+    } catch (error) {
+      return broken(`the reviewer could not run: ${errorText(error)}`);
+    } finally {
+      await rm(copy, { recursive: true, force: true });
+    }
   }
 
   /**
@@ -3818,7 +4096,14 @@ export class LocalRun {
         }
       }
     }
+    await this.withQuestionTexts(step);
     if ("waiting" in step && step.waiting.reason === "gate") {
+      const notes = reviewNotes(await this.host.store.readJournal(this.runId));
+      if (notes.length > 0) {
+        step.waiting.review_notes = notes;
+        step.waiting.tell_the_person +=
+          " Name the review notes (`review_notes`) too: findings the author rejected with the reason, and checks accepted after their last round.";
+      }
       const comments = await this.gateResults(step.waiting.node_slug);
       if (comments) step.waiting.results = comments.csv;
       const found = await this.changesSinceStart();
@@ -4220,6 +4505,7 @@ export class LocalRun {
     outcome?: string,
     caller?: Caller,
     claimToken?: string,
+    rounds?: StepRounds,
   ) {
     await this.assertOurs();
     // A change of the pipeline that waits for a person is met here: what the step is judged by may be
@@ -4316,6 +4602,8 @@ export class LocalRun {
         ...(recorded.changesError === undefined ? {} : { changesError: recorded.changesError }),
         ...(recorded.tree === undefined ? {} : { tree: recorded.tree }),
         ...(recorded.changesNote === undefined ? {} : { changesNote: recorded.changesNote }),
+        ...(rounds?.recheck === undefined ? {} : { recheck: rounds.recheck }),
+        ...(rounds?.replies === undefined ? {} : { replies: rounds.replies }),
       });
     } catch (error) {
       // A file no event points to is of no use to anyone.
@@ -5055,6 +5343,83 @@ export class LocalRun {
       return { attachment: attachmentInfoOf(written, "ok") };
     });
     return step;
+  }
+
+  /**
+   * The texts of a question the answer names (TASK-F8Y4): the state keeps ids only, the journal keeps what was
+   * asked and answered. A waiting answer gets the message and the questions; a step handed back after an
+   * answer gets the question and the answer.
+   */
+  private async withQuestionTexts(step: NextStep): Promise<void> {
+    const waitingId =
+      "waiting" in step && step.waiting.reason === "question"
+        ? step.waiting.question_id
+        : undefined;
+    const steps: AgentStep[] =
+      "node" in step ? [step.node, ...((step.node as { steps?: AgentStep[] }).steps ?? [])] : [];
+    const answered = steps.filter((s) => s.answered_question !== undefined);
+    if (waitingId === undefined && answered.length === 0) return;
+    const journal = await this.host.store.readJournal(this.runId);
+    const opened = (id: string) =>
+      journal.find((r) => r.event === "question_opened" && r.question === id);
+    if (waitingId !== undefined && "waiting" in step) {
+      const record = opened(waitingId);
+      if (typeof record?.message === "string") step.waiting.message = record.message;
+      if (Array.isArray(record?.questions)) step.waiting.questions = record.questions as Question[];
+    }
+    for (const s of answered) {
+      const id = s.answered_question as string;
+      const asked = opened(id);
+      const answer = [...journal]
+        .reverse()
+        .find((r) => r.event === "question_answered" && r.question === id);
+      if (asked === undefined || answer === undefined) continue;
+      s.question = {
+        id,
+        ...(typeof asked.message === "string" ? { message: asked.message } : {}),
+        questions: Array.isArray(asked.questions) ? (asked.questions as Question[]) : [],
+        ...(typeof answer.reply === "string" ? { reply: answer.reply } : {}),
+        answers: Array.isArray(answer.answers) ? (answer.answers as QuestionAnswer[]) : [],
+        decided_by: answer.decided_by === "agent" ? "agent" : "person",
+      };
+    }
+  }
+
+  /** The agent of a step asks the person (TASK-F8Y4); the step waits for the answer. */
+  async ask(input: {
+    node?: string;
+    attempt?: number;
+    claimToken?: string;
+    message: string;
+    questions: Question[];
+  }): Promise<Decision> {
+    await this.assertOurs();
+    const decision = await this.apply({
+      type: "question_asked",
+      ...(input.node === undefined ? {} : { node: input.node }),
+      ...(input.attempt === undefined ? {} : { attempt: input.attempt }),
+      ...(input.claimToken === undefined ? {} : { claimToken: hashSource(input.claimToken) }),
+      message: input.message,
+      questions: input.questions,
+    });
+    if (!decision.ok) await this.recordRefusal("ask", input.node, input.attempt, decision.error);
+    return decision;
+  }
+
+  /**
+   * The answer to the open question of a step: a person's (by default), or a manager's that the project lets
+   * answer (`byAgent`). The engine fills an unanswered question with its recommendation.
+   */
+  async answerQuestion(input: {
+    node: string;
+    question: string;
+    reply?: string;
+    answers: { question: string; option?: string; comment?: string }[];
+    byAgent?: AgentDecision;
+    source?: DecidedVia;
+  }): Promise<Decision> {
+    await this.assertOurs();
+    return this.apply({ type: "question_answered", ...input });
   }
 
   async feedback(input: {

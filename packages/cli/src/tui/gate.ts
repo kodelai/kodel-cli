@@ -106,7 +106,7 @@ export async function loadRunDetail(
   const run = await source.open(runId);
   if (!run) return undefined;
   // A paused step has no card of this kind.
-  if (pick?.kind === "pause") return undefined;
+  if (pick?.kind === "pause" || pick?.kind === "question") return undefined;
   const [state, journal, next] = await Promise.all([run.state(), run.journal(), run.inspect()]);
   if ("waiting" in next) {
     if (next.waiting.reason !== "gate") return undefined;

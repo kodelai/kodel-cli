@@ -53,6 +53,8 @@ import { Markdown } from "./md";
 import type { NodeData } from "./node-data";
 import { PLAIN_TEXT } from "./prompt";
 import { PromptBox } from "./prompt-box";
+import { QuestionPin } from "./question-answer";
+import { questionOfRun } from "./question-model";
 import {
   approvalComments,
   attachmentsSinceOf,
@@ -1899,6 +1901,8 @@ export function TaskFeedScreen(props: {
     useRunState(project, runId, data);
   // The run stopped and waits for the person to go on (a step that failed too often, a stop asked for): Resume.
   const pause = session?.decisions?.find((d) => d.kind === "pause");
+  // A step asks the person a question (TASK-F8Y4): answered here, and the step goes on from the answer.
+  const question = questionOfRun(session);
   // What the agent records at the gate while it waits is read again as soon as its call is done, and so is the list
   // after the person took a recorded comment out.
   const [commentsTick, setCommentsTick] = useState(0);
@@ -2252,6 +2256,16 @@ export function TaskFeedScreen(props: {
               canAck={me.canDecide && me.canAck === true}
               notify={data.notify}
               onAccepted={reload}
+            />
+          ) : question ? (
+            <QuestionPin
+              key={question.id}
+              project={project}
+              runId={runId}
+              question={question}
+              canDecide={me.canDecide}
+              notify={data.notify}
+              onAnswered={reload}
             />
           ) : pause ? (
             <PausePin

@@ -30,6 +30,7 @@ export const RUN_CORE: readonly string[] = [
 export const DECISION_TOOLS: readonly string[] = [
   "pipeline_decide_gate",
   "pipeline_accept_change",
+  "pipeline_answer_question",
   "manager_cancel_run",
 ];
 
@@ -153,6 +154,7 @@ export const ROLE_TOOLS: Readonly<Record<ServerRole, readonly string[]>> = {
     "pipeline_plan",
     "pipeline_docs",
     "pipeline_feedback",
+    "pipeline_ask",
     "pipeline_propose_change",
     "pipeline_propose_plugin",
     ...ATTACHMENT_TOOL_NAMES,

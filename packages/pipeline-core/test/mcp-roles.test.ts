@@ -79,8 +79,9 @@ const decider: AgentDecider = {
   decideGate: async () => ({ ok: true }),
   acceptChange: async () => ({ ok: true }),
   cancelRun: async () => ({ ok: true }),
+  answerQuestion: async () => ({ ok: true }),
 };
-const BOTH = { gate: true, pipelineChange: true };
+const BOTH = { gate: true, pipelineChange: true, answerQuestion: true };
 /** `manager_cancel_run` (NE3N): a manager's server only, under its key; never one with no role. */
 const CANCEL = "manager_cancel_run";
 /** `manager_exec` (TASK-WSPC): a manager's only, under `decisions.agent.exec`, like the cancel. */
@@ -178,6 +179,7 @@ describe("5m9d the role tables", () => {
         "pipeline_plan",
         "pipeline_docs",
         "pipeline_feedback",
+        "pipeline_ask",
         "pipeline_propose_change",
         "pipeline_propose_plugin",
         "pipeline_attachment_write",
@@ -216,6 +218,7 @@ describe("5m9d the role tables", () => {
         "pipeline_attachment_list",
         "pipeline_decide_gate",
         "pipeline_accept_change",
+        "pipeline_answer_question",
         "manager_cancel_run",
         "manager_start_task",
         "manager_stop_agent",
@@ -427,10 +430,12 @@ describe("5m9d the marks", () => {
         "pipeline_report_result",
         "pipeline_complete_step",
         "pipeline_feedback",
+        "pipeline_ask",
         "pipeline_propose_change",
         "pipeline_propose_plugin",
         "pipeline_decide_gate",
         "pipeline_accept_change",
+        "pipeline_answer_question",
         "manager_cancel_run",
         "pipeline_attachment_write",
         "pipeline_ci_rerun",
@@ -473,7 +478,7 @@ describe("5m9d the marks", () => {
   });
 
   test("5m9d_fingerprint_covers_the_role_and_the_final_set", () => {
-    expect(CONTRACT_VERSION).toBe(16);
+    expect(CONTRACT_VERSION).toBe(17);
     const hash = (setup: Setup, header: { role: ServerRole | "all"; readOnly: boolean }) =>
       createHash("sha256")
         .update(toolsFingerprint(surface(setup).tools, header))
@@ -786,7 +791,7 @@ describe("5m9d the texts", () => {
   test("5m9d_no_role_instructions_match_the_golden_text", () => {
     // The golden files were written from `main` before any edit of this change and are never
     // regenerated here. What differs is listed, and each entry is asserted on its own.
-    const REPLACED: { from: string; to: string; tasks?: boolean }[] = [
+    const REPLACED: { from: string; to: string; tasks?: boolean; file?: string }[] = [
       {
         from: "pipeline_next_step only reads; it never takes a step.",
         to: "pipeline_next_step never takes a step.",
@@ -817,8 +822,19 @@ describe("5m9d the texts", () => {
         to: "and do not run `kodel daemon run` or `kodel task approve` yourself.",
         tasks: true,
       },
+      {
+        // TASK-F8Y4: decisions.agent.answer_question names its tool where it is on.
+        from: "pipeline_accept_change (accept the change of a run's pipeline that waits). Use one only after they have said, in their own words, to approve, reject or accept;",
+        to: "pipeline_accept_change (accept the change of a run's pipeline that waits); pipeline_answer_question (answer the question a step asks the person, with the options they chose; never `accept` when the engine asks after a check's last round). Use one only after they have said, in their own words, to approve, reject, accept or answer;",
+        file: "instructions-no-role-decisions-dialog.txt",
+      },
     ];
-    const ADDED = [/^9e\. To look after the runs for the person: manager_inbox lists /];
+    const ADDED = [
+      /^9e\. To look after the runs for the person: manager_inbox lists /,
+      // TASK-F8Y4: questions to the person and the rounds of a check of kind agent.
+      /^9f\. When you cannot go on well without the person /,
+      /^9g\. A step that failed a check judged in rounds /,
+    ];
     // TASK-FGVA: where runs can be tied to tasks, the rule of task_link_run is added after the task rules.
     const ADDED_WITH_TASKS = [/^9\. A run you work that was started without a task can be tied /];
     const cases: [string, string][] = [
@@ -850,16 +866,22 @@ describe("5m9d the texts", () => {
       expect(kept.length, file).toBe(before.length);
       let replaced = 0;
       before.forEach((line, i) => {
-        const changes = REPLACED.filter((r) => line.includes(r.from));
+        const changes = REPLACED.filter(
+          (r) => (r.file === undefined || r.file === file) && line.includes(r.from),
+        );
         replaced += changes.length;
         expect(kept[i], `${file} line ${i + 1}`).toBe(
           changes.reduce((text, change) => text.replace(change.from, change.to), line),
         );
       });
       // The rule of the task tools is in the instructions only where tasks are on.
-      const taskRules = REPLACED.filter((r) => r.tasks === true).length;
+      // The rule of an agent's decisions only where they are on.
       expect(replaced, file).toBe(
-        file.includes("tasks") ? REPLACED.length : REPLACED.length - taskRules,
+        REPLACED.filter(
+          (r) =>
+            (r.tasks !== true || file.includes("tasks")) &&
+            (r.file === undefined || r.file === file),
+        ).length,
       );
       // The added rule stands after 9c, and after 9d (the attachment tools, T-45) where the host keeps
       // attachments, and before the dialog rule, so the others keep their numbers.

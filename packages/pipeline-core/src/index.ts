@@ -38,6 +38,7 @@ export * from "./pipeline-stats";
 export * from "./plain";
 export * from "./price-table";
 export * from "./project";
+export * from "./questions";
 export * from "./redact";
 export * from "./registry";
 export * from "./render";

@@ -170,9 +170,10 @@ describe("fhxb the opencode profile", () => {
         expect(denied).toContainEqual(rule("shell", `${spelling} ${verb}`, "deny"));
       }
     }
-    expect(denied.slice(-3)).toEqual([
+    expect(denied.slice(-4)).toEqual([
       rule("kodel_pipeline_decide_gate", "*", "deny"),
       rule("kodel_pipeline_accept_change", "*", "deny"),
+      rule("kodel_pipeline_answer_question", "*", "deny"),
       rule("kodel_manager_cancel_run", "*", "deny"),
     ]);
     // auto: everything allowed but the same deny list.

@@ -7,6 +7,7 @@ describe("zkrh the list of the engine's own tools", () => {
     const decider = {
       decideGate: async () => ({ ok: true }),
       acceptChange: async () => ({ ok: true }),
+      answerQuestion: async () => ({ ok: true }),
     } as unknown as Parameters<typeof decisionTools>[1];
     const pipelineNames = (tools: { name: string }[]) =>
       tools.map((tool) => tool.name).filter((name) => name.startsWith("pipeline_"));
@@ -16,7 +17,7 @@ describe("zkrh the list of the engine's own tools", () => {
     for (const name of pipelineNames(TOOLS)) expect(PIPELINE_TOOL_NAMES).toContain(name);
     const everything = pipelineNames([
       ...toolsFor({ taskLink: true, attachments: true, code: true }),
-      ...decisionTools({ gate: true, pipelineChange: true }, decider),
+      ...decisionTools({ gate: true, pipelineChange: true, answerQuestion: true }, decider),
     ]).sort();
     expect([...PIPELINE_TOOL_NAMES].sort()).toEqual(everything);
     expect(PIPELINE_TOOL_NAMES).toContain("pipeline_take_step");

@@ -36,6 +36,7 @@ const OFF_AGENT = {
   start_task: false,
   stop_agent: false,
   exec: false,
+  answer_question: false,
 };
 const write = (text: string) => writeFile(join(dir, CONFIG_FILE), text);
 const failure = async (text: string) => {
