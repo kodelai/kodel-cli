@@ -5,7 +5,7 @@
  * type them; the deny rules in the agent's settings are a second line, not the only one.
  */
 
-import { appendFile, mkdir, stat } from "node:fs/promises";
+import { stat } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import {
   type AddedProject,
@@ -2789,12 +2789,10 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         const { runNode } = await import("./daemon-command");
         const { openProjectRuntime } = await import("./node/runtime");
         const webs = new Map<string, import("./web/node-web").NodeWebProject>();
-        const auditFile = join(base, "web", "audit.log");
+        const { auditAppender } = await import("./audit-log");
+        const appendAudit = auditAppender(join(base, "web", "audit.log"), env.err);
         const audit = (line: string) => {
-          const stamped = `${new Date().toISOString()} ${plain(line)}`;
-          void mkdir(join(base, "web"), { recursive: true, mode: 0o700 })
-            .then(() => appendFile(auditFile, `${stamped}\n`, { mode: 0o600 }))
-            .catch(() => undefined);
+          void appendAudit(`${new Date().toISOString()} ${plain(line)}`);
         };
         const started = Date.now();
         const build = `${BUILD.version}+${BUILD.commit}`;
