@@ -79,21 +79,23 @@ export function Onboarding(props: {
             <span class="onboarding-ways">
               <button
                 type="button"
-                class="ws-btn"
+                class="onboarding-way"
                 id="onboarding-pair"
                 disabled={busy}
                 onClick={() => setMode("pair")}
               >
-                Connect a running node
+                <span>Connect a running node</span>
+                <span aria-hidden="true">→</span>
               </button>
               <button
                 type="button"
-                class="ws-btn"
+                class="onboarding-way"
                 id="onboarding-install"
                 disabled={busy}
                 onClick={() => setMode("install")}
               >
-                Install over SSH
+                <span>Install over SSH</span>
+                <span aria-hidden="true">→</span>
               </button>
             </span>
           </div>

@@ -270,11 +270,42 @@
 .onboarding-server:hover {
   transform: none;
 }
+/* The two ways to a server are the card's own choices: full-width rows, not the small pills of a card's actions. */
 .onboarding-ways {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
   gap: 8px;
+  justify-self: stretch;
   margin-top: 6px;
+}
+.onboarding-way {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 32px;
+  padding: 6px 12px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 8px;
+  background: var(--ws-bg);
+  color: var(--ws-ink);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.onboarding-way:hover {
+  border-color: var(--ws-faint);
+}
+.onboarding-way:focus-visible {
+  outline: 2px solid var(--ws-ink);
+  outline-offset: 2px;
+}
+.onboarding-way:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.onboarding-way span:last-child {
+  color: var(--ws-faint);
 }
 
 /* The wizard of a node on a server (node/ssh-wizard.tsx). */
