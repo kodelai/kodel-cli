@@ -490,6 +490,31 @@ when a project's agents cannot start in the node's environment), since when the 
 wrong (the error's text, redacted) here only; the API and the page get fixed words. `--project <id>` adds what
 `kodel serve --status` printed for that project: the limits, the start rules and the queues.
 
+`kodel daemon status --json` prints the same reads as one JSON object, for a program (the desktop app's wizard, over
+SSH). It does not even probe the socket: it names it.
+
+```json
+{
+  "version": "0.1.0-beta.3",
+  "state_base": "/home/me/.kodel",
+  "running": true,
+  "socket": "/home/me/.kodel/run/node.sock",
+  "pid": 4242,
+  "started": "2026-12-12T09:00:00.000Z",
+  "build": "0.1.0-beta.3",
+  "host": "100.101.102.103",
+  "port": 4317,
+  "url": "http://100.101.102.103:4317",
+  "self_update": "alpha",
+  "projects": [{ "id": "etude", "path": "/home/me/etude", "state": "active" }]
+}
+```
+
+`version` is the kodel that answers, `build` the one the node runs. Without a live node `running` is `false` and the
+node's fields are `null`; `socket` is `null` on Windows; `self_update` is the channel of `--self-update`, `null`
+when the node does not update itself. A record or a registry that cannot be read adds `problem`, with why. It
+does not go with `--project` (refused): the project's limits and queues are text only.
+
 `kodel daemon stop` (a person's command) asks first, then sends `SIGTERM` to the process the record names,
 only after it checked that it is that process, and waits up to 30 seconds:
 `kodel daemon (pid 4242) is still finishing work and exits by itself; kodel daemon stop again ends it at once`.
@@ -551,7 +576,9 @@ What a unit needs:
   with `kodel secret set`; or, for a plugin, the unit's environment, `EnvironmentFile=` with a file of mode 0600
   outside the state base and every repository. Nothing on the server needs touching by hand for a token.
 
-systemd (Linux): `kodel daemon unit` prints one for this machine ([On a server](#on-a-server)); by hand it is
+systemd (Linux): `kodel daemon unit` prints one for this machine ([On a server](#on-a-server)), `--self-update
+<channel>` included for a node that updates itself; `kodel daemon status --json` then says what runs, for a program
+([`kodel daemon status`](#kodel-daemon-status-and-stop)). By hand it is
 
 ```ini
 # ~/.config/systemd/user/kodel-daemon.service   (systemctl --user enable --now kodel-daemon; loginctl enable-linger $USER)
@@ -646,8 +673,9 @@ user for the node, its agents and their sign-ins):
    ```
 
    `--host` is the address the node listens on: a Tailscale address (recommended), or `127.0.0.1` behind a TLS proxy
-   with `--url https://...` (`docs/web.md`). `--port`, `--url`, `--ask` and `--mcp` go to `kodel daemon run` as they
-   are. `--system [--user <name>]` prints a unit of the machine's systemd instead (`/etc/systemd/system`, run as that
+   with `--url https://...` (`docs/web.md`). `--port`, `--url`, `--ask`, `--mcp` and `--self-update <channel>`
+   (`alpha`, `beta` or `stable`, checked as `kodel daemon run` checks it; [Updating the node](#updating-the-node)) go
+   to `kodel daemon run` as they are. `--system [--user <name>]` prints a unit of the machine's systemd instead (`/etc/systemd/system`, run as that
    user). A `KODEL_STATE_DIR` set when you run it is kept in the unit. Run `kodel daemon unit` again after you
    install an engine elsewhere: the `PATH` is the one it found.
 6. **Pair the desktop**: on the server, `kodel web pair` prints a code for five minutes (a terminal over SSH is
