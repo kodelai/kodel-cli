@@ -637,6 +637,8 @@ describe("t47 kodel agent doctor through the command", () => {
         KODEL_STATE_DIR: state,
         HOME: home,
         PATH: join(home, "no-such-bin"),
+        // No sandbox: these checks are about the command, not about a sign-in for the sandbox.
+        KODEL_SANDBOX: "none",
         ...(over.engine ? { KODEL_ENGINE: "1" } : {}),
       },
       confirm: async () => {
@@ -843,5 +845,21 @@ describe("fhxb kodel agent doctor and worker: sdk", () => {
     // Without worker: sdk, opencode is no worker: no row of it.
     const none = await doctor({ engines: { state: "committed", engines: {} } });
     expect(none.answer("opencode isolated")).toBeUndefined();
+  });
+});
+
+describe("TASK-F8Y4 kodel agent doctor and the sandbox sign-in", () => {
+  test("key_doctor_says_no_worker_starts_unsigned_for_the_sandbox", async () => {
+    // Found on a real start: the doctor marked claude unsigned for the sandbox, still said a worker can start,
+    // and `kodel agent start` then refused for that very reason.
+    // An empty state base: nothing signed in there (the machine's own ~/.kodel is never read).
+    const base = mkdtempSync(join(tmpdir(), "kodel-doctor-signin-"));
+    const r = await doctor({ env: { KODEL_SANDBOX: "disk", KODEL_STATE_DIR: base } });
+    rmSync(base, { recursive: true, force: true });
+    expect(r.answer("claude signed in for the sandbox")).toBe("no");
+    expect(r.ok).toBe(false);
+    expect(r.answer("a worker cannot start")).toBe(
+      "no (claude not signed in for the sandbox: run `kodel agent login claude`)",
+    );
   });
 });

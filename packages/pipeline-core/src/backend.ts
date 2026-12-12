@@ -113,9 +113,16 @@ export type CheckFacts =
    * not judge (`broken`): its process is missing, timed out or printed nothing usable. A broken round is no
    * round; the run waits for a person.
    */
-  | { kind: "review"; report: unknown }
+  | { kind: "review"; report: unknown; usage?: ReviewUsage }
   | { kind: "broken"; reason: string }
   | { kind: "verdict"; verdict: CheckVerdict & KeptOutput };
+
+/** What one round of a reviewer used, as far as its engine says (the money in USD, tokens as counted). */
+export interface ReviewUsage {
+  usd?: number;
+  input?: number;
+  output?: number;
+}
 
 type Of<T extends Effect["type"]> = Extract<Effect, { type: T }>;
 

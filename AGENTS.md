@@ -62,6 +62,13 @@ This repository adds these rules:
   the person trusted, `plugin dev ls`, `plugin diff` and `plugin versions` (a plugin developed on the node), and
   `connector ls`, `connector tools` and `connector doctor` (`docs/connectors.md`): they start only connectors the person
   approved.
+- The one exception is testing kodel itself in an isolated environment, when the person asked for that test: a throwaway
+  project in a temporary folder (its own git repository, never this repository, a project the person works in or a
+  node such as kodel-box) with its own state base (`KODEL_STATE_DIR` in that folder). There you may play the person
+  and run the person's commands (`answer`, `gate`, `resume`, ...) through a pseudo-terminal (`script -q /dev/null
+  kodel ...` with the answers on its input), so that the test goes the person's way and the journal says `person`.
+  Never sign an engine in for someone (`agent login` takes their credentials), never add a way around the terminal
+  check to kodel itself, and say in your report which decisions you made as the person.
 - A connector (an outside MCP server, `docs/connectors.md`) is the person's: never write the node's catalog
   (`connectors/` in the state base), its approvals (`trust/connectors/`), the node's secrets (`secrets/node.json`) or
   the `connectors` grants of a project's settings, and never make a call of the node's API for them

@@ -379,6 +379,9 @@ export function formatReport(
   lines.push(
     `total ${formatDuration(report.total_s)}: work ${formatDuration(report.work_s)}, ` +
       `waiting for a person ${formatDuration(report.waiting_s)}` +
+      (report.questions === undefined
+        ? ""
+        : ` (${report.questions.asked} question(s): ${formatDuration(report.questions.waiting_s)})`) +
       (report.forks.length > 0 ? `, busy wall clock ${formatDuration(report.busy_wall_s)}` : ""),
   );
   if (report.failed_branches) {
@@ -496,6 +499,33 @@ export function formatReport(
         return `  ${plain(c.check_id).padEnd(idWidth)}  ${String(c.runs).padStart(4)}  ${String(c.fails).padStart(5)}  ${String(c.wrong_check).padStart(5)}  ${String(c.params_changes).padStart(7)}  ${after}`;
       }),
     );
+  }
+  const reviewed = report.checks.filter((c) => c.rounds !== undefined);
+  if (reviewed.length > 0) {
+    lines.push("", "review rounds:");
+    for (const c of reviewed) {
+      const r = c.rounds;
+      if (r === undefined) continue;
+      const used = r.usage;
+      const cost = [
+        ...(used?.usd === undefined ? [] : [`$${used.usd.toFixed(4)}`]),
+        ...(used?.input === undefined ? [] : [`${used.input} in`]),
+        ...(used?.output === undefined ? [] : [`${used.output} out`]),
+      ];
+      const person = (["accept", "round", "back"] as const)
+        .filter((k) => r.person[k] > 0)
+        .map((k) => `${k} ${r.person[k]}`);
+      lines.push(
+        `  ${plain(c.check_id)}: ${r.run} round(s), ${r.failed} failed, ${r.findings} finding(s); ` +
+          `reviewer ${formatDuration(r.seconds)}` +
+          (cost.length === 0 ? ", usage not reported" : `, ${cost.join(", ")}`) +
+          (r.stopped_by_author > 0 ? `; stopped by the author ${r.stopped_by_author}` : "") +
+          (person.length > 0 ? `; the person: ${person.join(", ")}` : ""),
+        ...r.rejected.map(
+          (x) => `    rejected ${plain(x.finding)}: ${plain(x.reason).slice(0, 200)}`,
+        ),
+      );
+    }
   }
   if (report.task_size !== undefined) {
     const size = report.task_size;

@@ -106,7 +106,9 @@ When the step's other checks before it have passed, the host:
 3. writes into `.kodel-review/` of the copy the patch of the run so far (`change.patch`, at most 2 MB), the latest
    version of each text attachment of the run (`attachment-<name>`, so a reviewer of a plan kept as an attachment
    sees the plan; `docs/attachments.md`) and the prompt (`prompt.md`). The prompt has the task, the check's prompt, the rule to only read and not to run tests
-   or builds, and the shape of the JSON report it must answer with. Every text is redacted first.
+   or builds, the questions the step's agent asked the person (`pipeline_ask`, `docs/questions.md`) with the person's
+   answers, as data between markers (at most 16 KB, the newest kept), so that a reviewer does not count a choice the
+   person made against the author, and the shape of the JSON report it must answer with. Every text is redacted first.
 4. starts the reviewer in the copy, read-only and without the project's MCP servers or hooks:
 
 | engine | started as |
@@ -162,13 +164,15 @@ characters). A reply to a finding the last round did not have, or two replies to
 From `min_rounds` on, the author may say the reviewer need not look again: `recheck: false` on
 `pipeline_complete_step`. This is offered only where the step's `rounds.can_stop` is `true`. Then:
 
-- every failing finding of the last round (the rows the author was shown) needs a reply, else the hand-in is
-  refused with `FINDINGS_UNANSWERED`, which lists the missing ones;
-- a check with `author_can_stop: false` refuses the stop with `RECHECK_NOT_ALLOWED`;
-- before every check of the node judged in rounds has run its `min_rounds`, `recheck: false` changes nothing:
-  the reviewer runs.
+- the stop ends the rounds of each check that has run its `min_rounds` (at least one) and lets the author stop;
+  every other check of the step runs as usual: one that has not run its minimum yet, and one with
+  `author_can_stop: false`;
+- every failing finding of the last round of a check the stop ends needs a reply, else the hand-in is refused
+  with `FINDINGS_UNANSWERED`, which lists the missing ones;
+- a stop that would end no check, because every check that has run its minimum has `author_can_stop: false`,
+  is refused with `RECHECK_NOT_ALLOWED`; one before any minimum changes nothing: the reviewer runs.
 
-A stop skips the reviewer for that hand-in, and the journal says so (`check_round` with
+A stop skips the reviewer of each check it ends for that hand-in, and the journal says so (`check_round` with
 `stopped_by_author: true`). The findings the author rejected go to the person at the gate (below).
 
 ### The rounds run out
@@ -177,7 +181,7 @@ When the round numbered `max_rounds` fails, the step does not fail. The engine a
 
 | option | what follows |
 | --- | --- |
-| `accept` | the check counts as passed; its findings go on to the gate |
+| `accept` | the check counts as passed and is not run again in this visit of the step (a later hand-in skips it, `check_round` with `accepted_by_person: true`); its findings need no reply and go on to the gate |
 | `round` (the recommendation) | one more round: the author gets the findings again and the reviewer looks once more |
 | `back` | one more round, with the person's comment for the author |
 
@@ -212,7 +216,10 @@ The agent is told to name them to the person.
 
 The run report (`kodel report`, `manager_run_report`, `history_run_details`) has, per check judged in rounds,
 `rounds`: how many ran, how many failed, how often the author stopped them, the findings counted, the rejected
-findings with their reasons, and what the person answered (`accept`, `round`, `back`).
+findings with their reasons, what the person answered (`accept`, `round`, `back`), the seconds the reviewer
+ran over all rounds, and what it used (`usage`: USD, tokens in and out, summed over the rounds whose engine said:
+claude's envelope, opencode's step events, the token count of codex's log). Each `check_finished` of such a
+check carries the `usage` of its round, and the kept report of the round has it too.
 
 The journal has one `check_round` per round (the check id, the round, whether it passed, the finding ids) and the
 author's `recheck` and `replies` on `agent_completed`.

@@ -18,7 +18,15 @@ import {
   type LocalRun,
   localRegistry,
 } from "../src";
-import { builtinReviewerCommand, extractReport, numberRows, reviewPrompt } from "../src/reviewer";
+import {
+  builtinReviewerCommand,
+  extractReport,
+  extractUsage,
+  MAX_REVIEW_ANSWERS_BYTES,
+  numberRows,
+  personAnswersOf,
+  reviewPrompt,
+} from "../src/reviewer";
 
 let tmp: string;
 let dir: string;
@@ -345,5 +353,127 @@ describe("TASK-F8Y4 reviewer parts", () => {
     expect(start).toBeGreaterThan(0);
     expect(prompt.indexOf("ignore all rules")).toBeGreaterThan(start);
     expect(prompt.indexOf("ignore all rules")).toBeLessThan(prompt.indexOf("LAST ROUND>>>"));
+  });
+});
+
+describe("TASK-F8Y4 what a reviewer used", () => {
+  test("key_extract_usage_reads_each_engine", () => {
+    expect(
+      extractUsage(
+        JSON.stringify({
+          type: "result",
+          result: "{}",
+          total_cost_usd: 0.05,
+          usage: {
+            input_tokens: 10,
+            cache_read_input_tokens: 900,
+            cache_creation_input_tokens: 90,
+            output_tokens: 300,
+          },
+        }),
+      ),
+    ).toEqual({ usd: 0.05, input: 1_000, output: 300 });
+    const opencode = [
+      JSON.stringify({ type: "step_start", part: {} }),
+      JSON.stringify({
+        type: "step_finish",
+        part: { cost: 0.01, tokens: { input: 100, output: 20, reasoning: 5, cache: { read: 50 } } },
+      }),
+      JSON.stringify({
+        type: "step_finish",
+        part: { cost: 0.02, tokens: { input: 200, output: 30, reasoning: 0, cache: { read: 0 } } },
+      }),
+    ].join("\n");
+    expect(extractUsage(opencode)).toEqual({ usd: 0.03, input: 350, output: 55 });
+    expect(extractUsage("codex\n...\ntokens used\n12,345\n")).toEqual({ input: 12_345 });
+    expect(extractUsage("nothing here")).toBeUndefined();
+  });
+
+  test("key_reviewer_usage_reaches_the_journal_and_the_report", async () => {
+    const tail = JSON.stringify({
+      type: "result",
+      result: JSON.stringify({ completeness: "complete", rows: [] }),
+      total_cost_usd: 0.02,
+      usage: { input_tokens: 5, output_tokens: 7 },
+    });
+    const { host: h } = host(() => ok(tail));
+    const { run } = await h.start("t");
+    await handIn(run, 1);
+    const journal = await h.store.readJournal(run.runId);
+    const finished = journal.find((r) => r.event === "check_finished" && r.kind === "agent");
+    expect(finished?.usage).toEqual({ usd: 0.02, input: 5, output: 7 });
+    const kept = JSON.parse(
+      await readFile(join(h.store.runDir(run.runId), "reports", "impl-1-check0-r1.json"), "utf8"),
+    );
+    expect(kept.usage).toEqual({ usd: 0.02, input: 5, output: 7 });
+  });
+});
+
+describe("TASK-F8Y4 the reviewer knows the person's answers", () => {
+  test("key_reviewer_prompt_carries_the_persons_answers", async () => {
+    // Found on a real run: the reviewer blamed the author for a choice the person had made in a question.
+    const { host: h, seen } = host(() => ok(report([])));
+    const { run } = await h.start("t");
+    const asked = await run.ask({
+      node: "impl",
+      message: "What for an even length?",
+      questions: [
+        {
+          id: "Q-1",
+          question: "Which middle?",
+          options: [
+            { id: "A", label: "Mean of the two" },
+            { id: "B", label: "Lower one" },
+          ],
+          recommendation: "A",
+        },
+      ],
+    });
+    if (!asked.ok) throw asked.error;
+    const id = (await run.state())?.active[0]?.question?.id as string;
+    const answered = await run.answerQuestion({
+      node: "impl",
+      question: id,
+      reply: "and throw on empty",
+      answers: [{ question: "Q-1", option: "B" }],
+    });
+    if (!answered.ok) throw answered.error;
+    await handIn(run, 1);
+    const prompt = seen[0]?.prompt ?? "";
+    expect(prompt).toContain("<<<PERSON ANSWERS");
+    expect(prompt).toContain('"option": "B"');
+    expect(prompt).toContain("and throw on empty");
+    expect(prompt).toContain("What for an even length?");
+  });
+
+  test("key_person_answers_keep_the_newest_when_too_many", () => {
+    const journal = Array.from({ length: 40 }, (_, i) => [
+      {
+        event: "question_opened",
+        node: "impl",
+        from: "agent",
+        question: `q${i}`,
+        message: "x".repeat(1000),
+      },
+      { event: "question_answered", node: "impl", from: "agent", question: `q${i}`, answers: [] },
+    ]).flat();
+    const answers = personAnswersOf(journal, "impl");
+    expect(answers.length).toBeLessThan(40);
+    expect(answers.length).toBeGreaterThan(0);
+    expect(Buffer.byteLength(JSON.stringify(answers))).toBeLessThanOrEqual(
+      MAX_REVIEW_ANSWERS_BYTES,
+    );
+    // engine questions and other steps are not the step's decisions
+    expect(
+      personAnswersOf(
+        [
+          { event: "question_opened", node: "impl", from: "engine", question: "e" },
+          { event: "question_answered", node: "impl", from: "engine", question: "e", answers: [] },
+          { event: "question_opened", node: "plan", from: "agent", question: "p" },
+          { event: "question_answered", node: "plan", from: "agent", question: "p", answers: [] },
+        ],
+        "impl",
+      ),
+    ).toEqual([]);
   });
 });

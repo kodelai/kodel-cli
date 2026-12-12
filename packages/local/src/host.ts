@@ -214,10 +214,12 @@ import {
   DEFAULT_REVIEW_TIMEOUT_S,
   engineOfClient,
   extractReport,
+  extractUsage,
   MAX_REVIEW_OUTPUT_BYTES,
   MAX_REVIEW_PATCH_BYTES,
   MAX_REVIEW_PROMPT_BYTES,
   numberRows,
+  personAnswersOf,
   profileReviewerCommand,
   REVIEW_DIR,
   REVIEWER_ENGINES,
@@ -3891,11 +3893,13 @@ export class LocalRun {
           };
         }
       }
+      const answers = personAnswersOf(await store.readJournal(this.runId), effect.node);
       const prompt = reviewPrompt({
         prompt: String(params.prompt ?? ""),
         task: state?.task ?? "",
         columns: (params.columns ?? {}) as Record<string, unknown>,
         round,
+        ...(answers.length === 0 ? {} : { answers }),
         ...(changeFile === undefined ? {} : { changeFile }),
         ...(attachmentFiles.length === 0 ? {} : { attachmentFiles }),
         ...(carried === undefined ? {} : { carried }),
@@ -3954,12 +3958,13 @@ export class LocalRun {
         );
       }
       const report = numberRows(found, round, carriedIds);
+      const usage = extractUsage(output.tail);
       await mkdir(reportsDir, { recursive: true });
       await writeFile(
         join(reportsDir, reviewReportName(effect.node, effect.attempt, effect.index, round)),
-        `${JSON.stringify({ v: 1, round, engine, tree, report }, null, 1)}\n`,
+        `${JSON.stringify({ v: 1, round, engine, tree, report, ...(usage === undefined ? {} : { usage }) }, null, 1)}\n`,
       );
-      return { kind: "review", report };
+      return { kind: "review", report, ...(usage === undefined ? {} : { usage }) };
     } catch (error) {
       return broken(`the reviewer could not run: ${errorText(error)}`);
     } finally {

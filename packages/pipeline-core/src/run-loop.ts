@@ -13,6 +13,7 @@ import type {
   KeptOutput,
   Owners,
   Redactor,
+  ReviewUsage,
   RunStore,
   SnapshotKey,
   Wake,
@@ -185,7 +186,7 @@ export function judgeCheck(
   effect: CheckEffect,
   facts: CheckFacts,
   rules: RedactRule[],
-): CheckVerdict & KeptOutput & { findings?: string[]; broken?: boolean } {
+): CheckVerdict & KeptOutput & { findings?: string[]; broken?: boolean; usage?: ReviewUsage } {
   switch (facts.kind) {
     case "command": {
       const timeout = (effect.params.timeout as number | undefined) ?? DEFAULT_COMMAND_TIMEOUT_S;
@@ -213,16 +214,22 @@ export function judgeCheck(
       return { ...facts.verdict, ...keptFields(facts.verdict, rules) };
     case "review": {
       const valid = validateReport(facts.report, effect.params);
+      const usage = facts.usage === undefined ? {} : { usage: facts.usage };
       if (!valid.ok) {
-        return { passed: false, broken: true, reason: `the reviewer's report: ${valid.message}` };
+        return {
+          passed: false,
+          broken: true,
+          reason: `the reviewer's report: ${valid.message}`,
+          ...usage,
+        };
       }
       // An incomplete report is no judgement: the reviewer did not finish, and the author cannot fix that.
       if (valid.report.completeness !== "complete") {
         const verdict = evaluateResult(valid.report, effect.params);
-        return { passed: false, broken: true, reason: redactText(verdict.reason, rules) };
+        return { passed: false, broken: true, reason: redactText(verdict.reason, rules), ...usage };
       }
       const verdict = evaluateReview(valid.report, effect.params);
-      return { ...verdict, reason: redactText(verdict.reason, rules) };
+      return { ...verdict, reason: redactText(verdict.reason, rules), ...usage };
     }
     case "broken":
       return { passed: false, broken: true, reason: redactText(facts.reason, rules) };
@@ -618,6 +625,7 @@ export class RunLoop {
           ...(specHash === undefined ? {} : { specHash }),
           ...(verdict.findings === undefined ? {} : { findings: verdict.findings }),
           ...(verdict.broken === true ? { broken: true } : {}),
+          ...(verdict.usage === undefined ? {} : { usage: verdict.usage }),
         };
       }
       case "run_host":
