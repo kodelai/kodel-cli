@@ -11,6 +11,7 @@ fn main() {
             "node_stream_close",
             "nodes_list",
             "node_select",
+            "node_setup",
             "node_pair",
             "node_forget",
             "cli_command_status",

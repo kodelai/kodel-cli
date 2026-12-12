@@ -12,6 +12,7 @@
     "allow-node-stream-close",
     "allow-nodes-list",
     "allow-node-select",
+    "allow-node-setup",
     "allow-node-pair",
     "allow-node-forget",
     "allow-cli-command-status",

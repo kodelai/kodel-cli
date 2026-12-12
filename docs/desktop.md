@@ -164,9 +164,23 @@ which goes to the tray (`tray_set_waiting`), and a `node` event or the stream's 
 node again, so a node that goes away shows "Kodel is not running" again. Every other paired node is watched in the
 background by a stream of its own ("Notifications and the tray" below).
 
+### The first run
+
+Where Kodel runs the tasks is the person's to say, once. `nodes.json` keeps it as `local`: `on` (this machine's node
+is set up), `off` (only remote nodes), or no value until the person says. `nodes_list` settles what the machine says
+by itself first (`src-tauri/src/commands/nodes_list.rs`): a node that answers on this machine's socket is `on` (the
+person started it); with remote nodes paired and no answer, it is `on` when the app started this machine's node before
+(its mark, `<state base>/desktop/node.pid`), else `off`. With nothing at all the window asks
+(`src/node/onboarding.tsx`, "Where will Kodel run tasks?"): "On this computer" keeps `on` (`node_setup`) and starts the
+node; "On a server" pairs a node that runs there and keeps `off`. A grey "On this computer" says why the app cannot
+start a node here (no kodel in it, or `KODEL_DESKTOP_NODE_SOCKET` pointed it at another socket). While `local` is not
+`on` the app does not start this machine's node, does not watch it in the background, and its row in the node switch
+says "not set up · Set up". Forgetting the last remote node while `local` is `off` asks again.
+
 ### Starting the node
 
-When the window opens and nothing answers on the socket, the app starts the node itself: `node_start` runs `kodel
+When the window opens, this machine's node is set up (`local: on`, "The first run" above) and nothing answers on the
+socket, the app starts the node itself: `node_start` runs `kodel
 daemon run` (`src-tauri/src/node/start.rs`) with the kodel of "Which kodel" above, and the window shows "Starting
 the Kodel node…" until the node answers, then its projects. The app starts it on its own only once, when the window
 opens; a node that goes away later (the person stopped it, say) is not started again behind their back: the window
@@ -229,8 +243,9 @@ Application Support/ai.kodel.desktop`, `~/.local/share/ai.kodel.desktop`; `KODEL
 each node's id, name, address, the id of the app's device there, and which node is open; no secret. `node_fetch`
 and `node_stream_open` take the node's id (`node`; none or `local` is this machine's), and Rust adds `Authorization:
 Bearer <credential>` to the call: the window's own `Authorization` and cookie are dropped there as on the socket.
-`nodes_list` lists the nodes (this machine's first) and the open one, `node_select { id }` opens another (kept for
-the next start), `node_forget { id }` removes a remote one and its credential; the device stays paired on that node
+`nodes_list` lists the nodes (this machine's first), the open one and the first run's `setup`, `node_select { id }`
+opens another (kept for the next start), `node_setup { local }` keeps whether this machine's node is set up ("The
+first run" above), `node_forget { id }` removes a remote one and its credential; the device stays paired on that node
 until a person there runs `kodel web revoke <device>`, which the window names.
 
 - **The address**: `https://host[:port]`, with nothing after the host. Plain `http://` only for a host of a local

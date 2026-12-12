@@ -180,6 +180,16 @@ export interface NodesAnswer {
   current: string;
   /** This machine's node first. */
   nodes: NodeEntry[];
+  setup: NodeSetup;
+}
+
+/** Whether this machine's node is set up in the app, and whether the window asks where tasks run (the first run). */
+export interface NodeSetup {
+  local: "on" | "off" | "unknown";
+  /** Nothing is set up and no node answers on this machine: the window shows the first run's choice. */
+  onboarding: boolean;
+  /** Whether the app may start this machine's node. */
+  canStart: boolean;
 }
 
 /** The nodes the window can open, and the open one. */
@@ -190,6 +200,11 @@ export function nodesList(): Promise<NodesAnswer> {
 /** Opens another node, kept for the next start of the app. Rejects with `NODE_UNKNOWN`. */
 export function nodeSelect(id: string): Promise<NodesAnswer> {
   return call<NodesAnswer>("node_select", { id });
+}
+
+/** Keeps whether this machine's node is set up; turned on, it is the open node (`node_setup`). */
+export function nodeSetup(local: "on" | "off"): Promise<NodesAnswer> {
+  return call<NodesAnswer>("node_setup", { local });
 }
 
 /**

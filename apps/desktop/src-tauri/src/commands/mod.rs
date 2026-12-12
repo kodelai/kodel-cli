@@ -9,6 +9,7 @@ pub mod node_fetch;
 pub mod node_forget;
 pub mod node_pair;
 pub mod node_select;
+pub mod node_setup;
 pub mod node_start;
 pub mod node_stream;
 pub mod nodes_list;
@@ -33,6 +34,7 @@ pub fn handler<R: Runtime>() -> impl Fn(Invoke<R>) -> bool + Send + Sync + 'stat
         node_stream::node_stream_close,
         nodes_list::nodes_list,
         node_select::node_select,
+        node_setup::node_setup,
         node_pair::node_pair,
         node_forget::node_forget,
         cli_command::cli_command_status,

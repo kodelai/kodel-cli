@@ -10,6 +10,7 @@ const LIST: NodesAnswer = {
     { id: "box", kind: "remote", name: "kodel-box", address: "https://kodel-box.lab:4317" },
     { id: "build", kind: "remote", name: "build-1", address: "https://build-1.lab" },
   ],
+  setup: { local: "on", onboarding: false, canStart: true },
 };
 
 const noop = () => undefined;
@@ -25,6 +26,7 @@ const input = (over: Partial<Parameters<typeof nodeMenu>[0]> = {}) => ({
   select: noop,
   settings: noop,
   add: noop,
+  setupLocal: noop,
   ...over,
 });
 
@@ -87,4 +89,10 @@ test("tasknshz_where_a_node_is_and_its_counts_without_it", () => {
   expect(whereOf("local", "/x/node.sock")).toBe("this computer");
   expect(whereOf("remote", "not a url")).toBe("not a url");
   expect(Object.keys(withoutNode(input().waiting, "box"))).toEqual([countKey("local", "p")]);
+});
+
+test("tasknshz_this_machine_not_set_up_rides_with_the_menu", () => {
+  const off = nodeMenu(input({ list: { ...LIST, setup: { ...LIST.setup, local: "off" } } }));
+  expect(off.local).toBe("off");
+  expect(off.setupLocal).toBeDefined();
 });

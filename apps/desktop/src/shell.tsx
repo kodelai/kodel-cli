@@ -29,6 +29,7 @@ import {
   nodeForget,
   nodePair,
   nodeSelect,
+  nodeSetup,
   nodeStart,
   nodesList,
   notifyListen,
@@ -46,6 +47,7 @@ import { buildHint } from "./node/build.ts";
 import { ipcFetch, NODE_ORIGIN } from "./node/ipc-fetch.ts";
 import { countKey, nodeMenu, ofNode, openStateOf, withoutNode } from "./node/menu.ts";
 import { WaitNotes } from "./node/notes.ts";
+import { Onboarding } from "./node/onboarding.tsx";
 import { openTarget } from "./node/open.ts";
 import { NodeForget, PairScreen } from "./node/picker.tsx";
 import { startFailedText } from "./node/start-failed.ts";
@@ -326,6 +328,7 @@ const clientOf = (id: string) =>
 const LOCAL_ONLY: NodesAnswer = {
   current: LOCAL_NODE,
   nodes: [{ id: LOCAL_NODE, kind: "local", name: "This node", address: "" }],
+  setup: { local: "on", onboarding: false, canStart: false },
 };
 
 export function Shell() {
@@ -336,6 +339,8 @@ export function Shell() {
   // The node is started by itself once, when the window opens on no node; after that only when the person asks: a
   // node the person stopped is not started again behind their back (`node/autostart.ts`).
   const autoStart = useRef(new AutoStart());
+  // The person chose this machine's node (the first run, or "Set up" in the node switch): the next check starts it.
+  const startAsked = useRef(false);
 
   useEffect(() => {
     nodeConfig()
@@ -357,6 +362,8 @@ export function Shell() {
   const current: NodeEntry | undefined = list?.nodes.find((n) => n.id === list.current);
   const currentId = current?.id;
   const remote = current?.kind === "remote";
+  // The app starts this machine's node on its own only when the person set it up (`node_setup`).
+  const localOn = list === undefined || list.setup.local === "on";
   /** Where the open node is: this machine's socket, or a remote node's address. */
   const where = remote ? current?.address : socket;
   const fetchNode = useMemo(
@@ -394,15 +401,19 @@ export function Shell() {
     const id = currentId;
     const probed = await probeNode(where, fetchNode, undefined, remote);
     // Only this machine's node is started by the app.
-    if (!remote && id === openId.current && autoStart.current.take(probed.kind, canStart)) {
-      await start();
-      return;
+    if (!remote && id === openId.current) {
+      const asked = startAsked.current && probed.kind === "unreachable" && canStart;
+      startAsked.current = false;
+      if (asked || autoStart.current.take(probed.kind, canStart && localOn)) {
+        await start();
+        return;
+      }
     }
     // A failed start stays on screen until the node answers (one that came up late, or one the person started).
     show(id, (shown) =>
       probed.kind === "unreachable" && shown.kind === "start_failed" ? shown : probed,
     );
-  }, [where, fetchNode, currentId, remote, canStart, start, show]);
+  }, [where, fetchNode, currentId, remote, canStart, localOn, start, show]);
 
   // Which kodel the app runs: the foot of the left column says it, and a node that runs another release is told.
   const [kodel, setKodel] = useState<Status>({ kind: "loading" });
@@ -509,7 +520,12 @@ export function Shell() {
   }, [watchOf]);
   useEffect(() => {
     if (list === undefined) return;
-    background.current?.sync(list.nodes.map((n) => n.id).filter((id) => id !== currentId));
+    // This machine's node is not watched while it is not set up: nothing answers there.
+    background.current?.sync(
+      list.nodes
+        .map((n) => n.id)
+        .filter((id) => id !== currentId && (id !== LOCAL_NODE || list.setup.local === "on")),
+    );
   }, [list, currentId]);
 
   const ready = node.kind === "ready" && shownFor === currentId;
@@ -567,6 +583,12 @@ export function Shell() {
         },
         add: () => {
           location.hash = "#/node-add";
+        },
+        setupLocal: () => {
+          startAsked.current = true;
+          nodeSetup("on")
+            .then(setList)
+            .catch((e: unknown) => console.warn("node setup:", e));
         },
       }),
     [list, openKind, waiting, ready, hint, choose],
@@ -641,6 +663,32 @@ export function Shell() {
           ),
     [fetchNode, watch],
   );
+
+  // The first run: nothing is set up and no node answers here, so the window asks where tasks run.
+  if (list?.setup.onboarding) {
+    return (
+      <Onboarding
+        drag={MAC}
+        localBlocked={
+          kodel.kind === "error"
+            ? `Kodel is not found in this app: ${kodel.error.message}`
+            : !list.setup.canStart
+              ? "This app was pointed at another node's socket, and does not start one."
+              : undefined
+        }
+        useThisComputer={async () => {
+          startAsked.current = true;
+          setList(await nodeSetup("on"));
+        }}
+        pair={nodePair}
+        onPaired={(next) => {
+          nodeSetup("off")
+            .then(setList)
+            .catch(() => setList(next));
+        }}
+      />
+    );
+  }
 
   // The frame of the workspace stays through a switch of node and while a node is asked: only what the node fills in
   // changes, and the notice of a node that is not ready shows in the middle (`App`'s `notice`).

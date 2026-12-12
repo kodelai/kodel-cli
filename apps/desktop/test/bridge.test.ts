@@ -8,7 +8,9 @@ import {
   installCliCommand,
   isCommandError,
   kodelVersion,
+  type NodesAnswer,
   nodeConfig,
+  nodeSetup,
   nodeStart,
   notify,
   notifyListen,
@@ -160,4 +162,21 @@ test("traySetWaiting sends the count to tray_set_waiting", async () => {
   });
   await traySetWaiting(3);
   expect(calls).toEqual([["tray_set_waiting", { count: 3 }]]);
+});
+
+test("tasknshz nodeSetup hands on or off to node_setup and returns the list", async () => {
+  const seen: unknown[] = [];
+  const list: NodesAnswer = {
+    current: "local",
+    nodes: [],
+    setup: { local: "on", onboarding: false, canStart: true },
+  };
+  mockIPC((cmd, args) => {
+    if (cmd === "node_setup") {
+      seen.push(args);
+      return list;
+    }
+  });
+  expect(await nodeSetup("on")).toEqual(list);
+  expect(seen).toEqual([{ local: "on" }]);
 });

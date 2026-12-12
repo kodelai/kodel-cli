@@ -38,12 +38,25 @@ pub struct RemoteNode {
     pub paired_at: u64,
 }
 
+/// Whether the person set up this machine's node in the app: the app starts it on its own only when it is `On`
+/// (the first run asks, `docs/desktop.md`, "The first run").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LocalSetup {
+    On,
+    Off,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Stored {
     v: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     current: Option<String>,
+    /// Not set: the person has not said (the first run has not been through, or the last remote node was forgotten
+    /// while this machine's node was off).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    local: Option<LocalSetup>,
     #[serde(default)]
     remotes: Vec<RemoteNode>,
 }
@@ -212,6 +225,26 @@ impl Remotes {
         }
     }
 
+    /// Whether this machine's node is set up in the app; `None` until the person says.
+    pub fn local(&self) -> Option<LocalSetup> {
+        self.lock().stored.local
+    }
+
+    /// Keeps whether this machine's node is set up. Turned on, it is the open node.
+    pub fn set_local(&self, local: LocalSetup) -> Result<(), CommandError> {
+        let mut inner = self.lock();
+        let before = inner.stored.clone();
+        inner.stored.local = Some(local);
+        if local == LocalSetup::On {
+            inner.stored.current = None;
+        }
+        if let Err(e) = Self::save(&inner) {
+            inner.stored = before;
+            return Err(e);
+        }
+        Ok(())
+    }
+
     pub fn list(&self) -> Vec<RemoteNode> {
         self.lock().stored.remotes.clone()
     }
@@ -353,6 +386,10 @@ impl Remotes {
         inner.stored.remotes.retain(|r| r.id != node.id);
         if inner.stored.current.as_deref() == Some(id) {
             inner.stored.current = None;
+        }
+        // No node is left to open: the first run asks again where tasks run.
+        if inner.stored.remotes.is_empty() && inner.stored.local == Some(LocalSetup::Off) {
+            inner.stored.local = None;
         }
         inner.credentials.remove(id);
         if let Err(e) = Self::save(&inner) {
@@ -569,5 +606,31 @@ mod tests {
         );
         assert_eq!(data_dir(env(""), system.clone()), system);
         assert_eq!(data_dir(env("rel"), system.clone()), system);
+    }
+
+    #[test]
+    fn tasknshz_the_local_setup_is_kept_and_cleared_when_no_node_is_left() {
+        let dir = Dir::new("local-setup");
+        let remotes = Remotes::default();
+        remotes.open(&dir.0, Secrets::memory()).unwrap();
+        assert_eq!(remotes.local(), None);
+        remotes.set_local(LocalSetup::Off).unwrap();
+        let again = Remotes::default();
+        again.open(&dir.0, Secrets::memory()).unwrap();
+        assert_eq!(again.local(), Some(LocalSetup::Off));
+        let text = std::fs::read_to_string(dir.0.join(NODES_FILE)).unwrap();
+        assert!(text.contains("\"local\": \"off\""), "{text}");
+        let address = Address::parse("https://a.example").unwrap();
+        let id = block(again.add(&address, None, paired("d", "d.c1")))
+            .unwrap()
+            .id;
+        block(again.forget(&id)).unwrap();
+        assert_eq!(
+            again.local(),
+            None,
+            "no node is left: the first run asks again"
+        );
+        again.set_local(LocalSetup::On).unwrap();
+        assert_eq!(again.current(), LOCAL_ID);
     }
 }

@@ -54,6 +54,8 @@ export interface MenuInput {
   select(id: string): void;
   settings(id: string): void;
   add(): void;
+  /** Sets up this machine's node, where the person had not. */
+  setupLocal(): void;
 }
 
 export function nodeMenu(input: MenuInput): NodeMenu {
@@ -75,9 +77,11 @@ export function nodeMenu(input: MenuInput): NodeMenu {
   return {
     rows,
     open: list.current,
+    local: list.setup.local,
     ...(input.hint ? { hint: input.hint } : {}),
     select: input.select,
     settings: input.settings,
     add: input.add,
+    setupLocal: input.setupLocal,
   };
 }

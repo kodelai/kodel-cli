@@ -4,8 +4,11 @@
 use serde::Serialize;
 use tauri::State;
 
-use crate::node::Node;
-use crate::node::remotes::{LOCAL_ID, RemoteNode};
+use std::time::Duration;
+
+use crate::error::CommandError;
+use crate::node::remotes::{LOCAL_ID, LocalSetup, RemoteNode};
+use crate::node::{Node, start};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -38,6 +41,56 @@ impl From<RemoteNode> for NodeEntry {
 pub struct NodesAnswer {
     pub current: String,
     pub nodes: Vec<NodeEntry>,
+    pub setup: Setup,
+}
+
+/// Whether this machine's node is set up in the app, and whether the window asks where tasks run (the first run).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Setup {
+    /// `on`, `off`, or `unknown` until the person says.
+    pub local: &'static str,
+    /// The window shows the first run's choice: nothing is set up and no node answers here.
+    pub onboarding: bool,
+    /// Whether the app may start this machine's node (`node_config`'s `canStart`).
+    pub can_start: bool,
+}
+
+/// How long the first run waits for a node already running on this machine.
+const PROBE: Duration = Duration::from_millis(800);
+
+/// Settles what the person has not said, where the machine says it (TASK-NSHZ, plan PR 2): a node that answers on
+/// this machine's socket is set up (the person started it themselves); with remote nodes and no answer, the node is
+/// set up if the app started it before (its mark, `node.pid`), else it is off. With nothing at all it stays unknown,
+/// and the window asks.
+pub async fn settle(node: &Node) {
+    let remotes = node.remotes();
+    if remotes.local().is_some() {
+        return;
+    }
+    let answers = match node.socket() {
+        Ok(socket) => start::answers(socket, PROBE).await,
+        Err(_) => false,
+    };
+    let said = if answers {
+        Some(LocalSetup::On)
+    } else if !remotes.list().is_empty() {
+        let started = node
+            .base()
+            .is_some_and(|base| start::mark_path(base).exists());
+        Some(if started {
+            LocalSetup::On
+        } else {
+            LocalSetup::Off
+        })
+    } else {
+        None
+    };
+    if let Some(local) = said
+        && let Err(e) = remotes.set_local(local)
+    {
+        eprintln!("kodel-desktop: {}", e.message);
+    }
 }
 
 /// The list as the window is shown it.
@@ -54,13 +107,24 @@ pub fn answer(node: &Node) -> NodesAnswer {
     };
     let mut nodes = vec![local];
     nodes.extend(node.remotes().list().into_iter().map(NodeEntry::from));
+    let local = node.remotes().local();
     NodesAnswer {
         current: node.remotes().current(),
         nodes,
+        setup: Setup {
+            local: match local {
+                Some(LocalSetup::On) => "on",
+                Some(LocalSetup::Off) => "off",
+                None => "unknown",
+            },
+            onboarding: local.is_none() && node.remotes().list().is_empty(),
+            can_start: node.can_start(),
+        },
     }
 }
 
 #[tauri::command]
-pub fn nodes_list(node: State<'_, Node>) -> NodesAnswer {
-    answer(&node)
+pub async fn nodes_list(node: State<'_, Node>) -> Result<NodesAnswer, CommandError> {
+    settle(&node).await;
+    Ok(answer(&node))
 }
