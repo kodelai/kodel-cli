@@ -15,6 +15,7 @@ import {
   layoutPipeline,
   lineDiff,
   placeText,
+  stepLineOf,
   TEMPLATES,
   unchangedSteps,
 } from "../../ui/src/pipelines-model";
@@ -166,5 +167,32 @@ describe("e2e where the pipelines are kept", () => {
     expect(placeText("home")).toContain("needs no commit");
     const doc = readFileSync(join(import.meta.dir, "../../../docs/pipelines.md"), "utf8");
     expect(doc).toContain("the node commits nothing, the person commits it like any other change");
+  });
+});
+
+describe("pscr_a the one-line description of a step in the window", () => {
+  test("pscr_a_the_node_view_carries_the_description_and_the_window_reads_it", () => {
+    const view = viewOf(
+      [
+        "name: demo",
+        "nodes:",
+        "  - slug: write",
+        "    description: Writes the change.",
+        "    kind: agent",
+        "    prompt: write",
+        "  - slug: verify",
+        "    kind: command",
+        "    command: bun test",
+        "edges:",
+        "  - { from: write, to: verify }",
+        "  - { from: verify, to: write, when: failed }",
+        "",
+      ].join("\n"),
+    );
+    const [write, verify] = view.nodes;
+    expect(write?.description).toBe("Writes the change.");
+    expect(verify).not.toHaveProperty("description");
+    expect(write && stepLineOf(write)).toBe("Writes the change.");
+    expect(verify && stepLineOf(verify)).toBeUndefined();
   });
 });

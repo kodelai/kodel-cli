@@ -193,6 +193,11 @@ export function holderOf(kind: string): string {
   return kind === "human" ? "you" : kind;
 }
 
+/** The one line a step's block says under its title: the step's own description, if the pipeline gives one. */
+export function stepLineOf(node: PipelineNodeSpec): string | undefined {
+  return node.description;
+}
+
 /** The main text of a step: its prompt, its command, or what the person is asked. */
 export function workOf(node: PipelineNodeSpec): { field: string; text: string } | undefined {
   for (const field of ["prompt", "command", "instructions"]) {

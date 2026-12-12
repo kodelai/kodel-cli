@@ -15,6 +15,7 @@ import {
   stepConnectors,
 } from "./connectors";
 import { type ErrorCode, KodelError } from "./errors";
+import { hiddenCharacterProblem } from "./new-pipeline";
 import {
   beginsAsSession,
   defaultRegistry,
@@ -46,6 +47,8 @@ export interface CheckSpec {
 export interface NodeSpec {
   slug: string;
   name?: string;
+  /** One line for people on what the step does; words only, never part of what it does. */
+  description?: string;
   kind: string;
   /** Seconds per attempt; the node fails when it runs longer. */
   timeout?: number;
@@ -133,6 +136,7 @@ export const DEFAULT_MAX_ATTEMPTS = 10;
 const GENERIC_NODE_FIELDS = new Set([
   "slug",
   "name",
+  "description",
   "kind",
   "timeout",
   "expected_duration",
@@ -145,6 +149,7 @@ const GENERIC_NODE_FIELDS = new Set([
 ]);
 
 const nonEmpty = z.string().min(1);
+export const MAX_NODE_DESCRIPTION = 200;
 const positiveInt = z.number().int().positive();
 
 export const topSchema = z
@@ -172,7 +177,7 @@ export const topSchema = z
     mcp: pipelineMcpSchema
       .optional()
       .describe(
-        "The outside MCP servers (connectors of the node's catalog) each agent step may call: { servers: [{ name, tools?, optional? }] }. A request: a step gets only what the person granted the project.",
+        "The outside MCP servers (connectors of the node's catalog) each agent step may call. A request: a step gets only what the person granted the project.",
       ),
     nodes: z.array(z.unknown()).min(1).describe("The steps; the first one is where a run starts."),
     // `edges:` with nothing under it reads as null; that means no edges.
@@ -189,6 +194,19 @@ export const commonNodeShape = {
     .regex(/^[a-z0-9][a-z0-9-]{0,62}$/, "slug must be lowercase letters, digits and dashes")
     .describe("The step's id: lowercase letters, digits and dashes. Edges and reports use it."),
   name: nonEmpty.optional().describe("A title for people; the slug is used if absent."),
+  description: z
+    .string()
+    .min(1)
+    .max(MAX_NODE_DESCRIPTION, `description must be at most ${MAX_NODE_DESCRIPTION} characters`)
+    .refine((text) => !/[\r\n]/.test(text), "description must be one line")
+    .refine(
+      (text) => hiddenCharacterProblem(text) === undefined,
+      "description has a character that is not shown to a person; leave it out",
+    )
+    .optional()
+    .describe(
+      `One line for people on what the step does (at most ${MAX_NODE_DESCRIPTION} characters).`,
+    ),
   kind: nonEmpty.describe("What the step does; the node kinds are listed below."),
   timeout: positiveInt.optional().describe("Seconds an attempt may take; the limit."),
   expected_duration: positiveInt
@@ -209,7 +227,7 @@ export const commonNodeShape = {
   mcp: nodeMcpSchema
     .optional()
     .describe(
-      "Agent steps only: { inherit?, servers?, remove? }. Starts from the pipeline's connectors (unless inherit: false); an entry of servers replaces the pipeline's entry of that name or adds one; remove drops one.",
+      "Agent steps only. Starts from the pipeline's connectors (unless inherit: false); an entry of servers replaces the pipeline's entry of that name or adds one; remove drops one.",
     ),
 };
 
@@ -528,6 +546,7 @@ export function validatePipeline(text: string, options: ParseOptions = {}): Pars
       );
     }
     if (data.name !== undefined) node.name = data.name as string;
+    if (data.description !== undefined) node.description = data.description as string;
     if (timeout !== undefined) node.timeout = timeout;
     if (expected !== undefined) node.expected_duration = expected;
     if (data.join !== undefined) node.join = data.join as "all";
