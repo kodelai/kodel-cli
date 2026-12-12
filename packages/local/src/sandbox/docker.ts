@@ -269,9 +269,14 @@ class DockerSandbox implements ProcessSandbox {
   }
 
   private mounts(policy: DiskPolicy): Mount[] {
+    const opened = new Set([...policy.allowRead, ...policy.allowReadWrite]);
     return [
       ...policy.allowRead.map((path) => ({ path, readOnly: true })),
       ...policy.allowReadWrite.map((path) => ({ path, readOnly: false })),
+      // On itself, as bubblewrap does: a mount point cannot be renamed, so `.git` stays where its config is read-only.
+      ...policy.fixed
+        .filter((path) => !opened.has(path) && existsSync(path))
+        .map((path) => ({ path, readOnly: false })),
       ...policy.readOnly.map((path) => ({ path, readOnly: true })),
     ].sort((a, b) => a.path.split("/").length - b.path.split("/").length);
   }

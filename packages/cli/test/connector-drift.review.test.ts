@@ -25,13 +25,16 @@ afterEach(async () => {
   await rm(state, { recursive: true, force: true });
 });
 
-async function cli(args: string[], o: { interactive?: boolean; stdin?: string } = {}) {
+async function cli(
+  args: string[],
+  o: { interactive?: boolean; stdin?: string; cwd?: string } = {},
+) {
   let out = "";
   let err = "";
   const questions: string[] = [];
   process.exitCode = 0;
   const code = await runCli(args, {
-    cwd: dir,
+    cwd: o.cwd ?? dir,
     out: (t) => {
       out += t;
     },
@@ -185,13 +188,17 @@ describe("review connector drift", () => {
     expect((await cli(["connector", "ls"])).out).toContain("no connector in the node's catalog");
   });
 
-  test("review_connector_add_keeps_cwd_as_an_absolute_folder", async () => {
+  test("review_connector_add_keeps_cwd_as_an_absolute_folder_of_the_shell", async () => {
+    // run from a folder inside the project: a relative --cwd is of the shell's folder, not of the project's root
+    const inside = join(dir, "sub");
+    await mkdir(inside, { recursive: true });
     const r = await cli(["connector", "add", "x1", "--cwd", "rel", "--", "cmd"], {
       interactive: true,
+      cwd: inside,
     });
     expect(r.code, r.err).toBe(0);
     const catalog = await readFile(join(state, "connectors", "catalog.yaml"), "utf8");
-    expect(catalog).toContain(join(dir, "rel"));
+    expect(catalog).toContain(join(inside, "rel"));
   });
 
   test("review_connector_approve_of_a_plugin_shows_what_it_reads", async () => {

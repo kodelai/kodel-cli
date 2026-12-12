@@ -32,6 +32,7 @@ import {
 import {
   createNodeDaemon,
   NODE_DRAIN_MS,
+  NODE_EXIT_CRASHED,
   NODE_EXIT_REFUSED,
   type NodeDaemon,
   type ProjectRuntime,
@@ -100,6 +101,47 @@ export interface RunNodeInput {
   cycleMs?: number;
   /** The host's queue of the node's executor: told the executor's `max_agents` at each read of the registry. */
   queue?: { queue: HostQueue; setMaxAgents(max: number): void };
+  /** How the node leaves on an error nothing caught; `process.exit` when not given. */
+  exit?: (code: number) => void;
+}
+
+/** What the guard needs to say why the node leaves, and how it leaves (`process.exit` outside tests). */
+export interface CrashGuardInput {
+  err: (text: string) => void;
+  audit: (line: string) => void;
+  exit: (code: number) => void;
+}
+
+/**
+ * Turns an exception or a rejection nothing caught into a logged exit with `NODE_EXIT_CRASHED`: the node
+ * neither dies without a word nor goes on in a state nobody knows. The text of the error is redacted (it may
+ * carry a token from a request). Returns the function that removes the guard.
+ */
+export function installCrashGuard(input: CrashGuardInput): () => void {
+  let leaving = false;
+  const crash = (kind: string) => (error: unknown) => {
+    if (leaving) return;
+    leaving = true;
+    const what =
+      error instanceof Error ? (error.stack ?? `${error.name}: ${error.message}`) : String(error);
+    const line = `${kind}: ${redactText(what)}`;
+    try {
+      input.err(
+        `kodel: the node stops on an error nothing caught (exit ${NODE_EXIT_CRASHED}): ${plain(line)}\n`,
+      );
+      input.audit(`node crashed: ${line.split("\n")[0] ?? kind}`);
+    } finally {
+      input.exit(NODE_EXIT_CRASHED);
+    }
+  };
+  const onException = crash("uncaught exception");
+  const onRejection = crash("unhandled rejection");
+  process.on("uncaughtException", onException);
+  process.on("unhandledRejection", onRejection);
+  return () => {
+    process.off("uncaughtException", onException);
+    process.off("unhandledRejection", onRejection);
+  };
 }
 
 /** Runs the node until a signal (0), a new build on disk (75) or a refusal at the start (78). */
@@ -141,6 +183,11 @@ export async function runNode(input: RunNodeInput): Promise<number> {
     return NODE_EXIT_REFUSED;
   }
   const log = (line: string) => input.out(`${iso(Date.now())} ${plain(line)}\n`);
+  const removeGuard = installCrashGuard({
+    err: input.err,
+    audit: input.audit,
+    exit: input.exit ?? ((code) => process.exit(code)),
+  });
   const controller = new AbortController();
   const stop = (why: string) => {
     if (controller.signal.aborted) return;
@@ -248,6 +295,7 @@ export async function runNode(input: RunNodeInput): Promise<number> {
       log(`exit ${result.exit}: ${plain(result.reason ?? "")}; start it again`);
     return result.exit;
   } finally {
+    removeGuard();
     for (const { name, handler } of handlers) process.off(name, handler);
     await closeWeb();
     await record.release();

@@ -44,8 +44,11 @@ tasks:
 Kodel ships one plugin of its own, `github` (`plugins/github/` in this repository, `dist/plugins/github/` beside the
 built `kodel.js`, its entry turned into JavaScript there: npm puts kodel under `node_modules`, where Node strips no
 types). It is a plugin like any other (its own process, its manifest, the same contract), but its code is
-trusted with kodel: a source `from: builtin:github` needs no trust record, and the trust summary says
-`bundled with kodel <version>`.
+trusted with kodel: a source `from: builtin:github` without options needs no trust record, and the trust summary says
+`bundled with kodel <version>`. A source of it that gives options (`api_url`, `web_host`) says where it talks and where
+the node's GitHub sign-in goes, so the person trusts that source like any other (`kodel plugin trust github`, or the
+Review step of the window); its record pins the source, not kodel's code, and a change of its options turns it off until
+it is trusted again. A GitHub Enterprise source added before this rule is untrusted until the person trusts it.
 
 ```yaml
     - kind: plugin:github
@@ -60,10 +63,14 @@ Its policies (who creates tasks there, who moves them, which start on their own)
   there is no `repo` option. Statuses Open, In progress (the label `in progress`), Closed and Not planned; the other
   labels are the task's labels (`capabilities.labels`: a task is created and changed with them, the list filters by
   one, and the source's Autostart can wait for one); the runs of a task are comments marked `<!-- kodel:run … -->`.
+  Such a mark counts only in a comment written by the node's own GitHub login: anyone can write the same text in a
+  comment of their own, and it ties no run to the task. The list reads the newest 1000 issues of the repository (and
+  says so when there are more).
 - **Code host**: pull requests, their checks and merges (below) for every remote on `github.com`, with no source to
   add: when no trusted plugin of the project names the host of a remote, the bundled one serves `github.com`.
-- It uses the node's GitHub sign-in at every request (`credentials: ["github"]`). Options: `api_url` and `web_host`
-  for a GitHub Enterprise server.
+- It uses the node's GitHub sign-in at every request (`credentials: ["github"]`), sent only to the API's own origin.
+  Options: `api_url` and `web_host` for a GitHub Enterprise server; `api_url` must be an `https` address, and a source
+  with options needs the person's trust (above).
 - Added as a task source like any plugin, with `builtin:github` for its place: `kodel plugin add builtin:github
   --prefix GH`, or the folder `builtin:github` in the window's add form.
 
@@ -196,13 +203,17 @@ it, the next ones continue it; idle, it frees its process, and a message continu
 
 - **It runs in the node's sandbox**, its area the plugin's working folder (`docs/sandbox.md`, "The working folder of a
   plugin"): it reads and writes that folder and nothing else of the state base. With `executor.sandbox.mode: none` it
-  runs as any session there does.
-- **Its tools:** the file tools and a shell (claude's `Read`, `Write`, `Edit`, `Glob`, `Grep`, `Bash`), and the tools of
-  `kodel mcp --role plugin-dev --plugin <id>`, which its holder runs outside the sandbox:
+  runs as any session there does, but **without a shell**: nothing would hold a command to the working folder, so
+  `Bash` is not given and is refused (its file tools stay, and are not held to the folder either).
+- **Its tools:** the file tools and, in the sandbox, a shell (claude's `Read`, `Write`, `Edit`, `Glob`, `Grep`, `Bash`),
+  and the tools of `kodel mcp --role plugin-dev --plugin <id>`, which its holder runs outside the sandbox:
   - `plugin_check`: the folder as accepting it now would read it (the next version, the files changed, what it reads,
     where it talks, its tools), or why it cannot be accepted; no code runs;
   - `plugin_try_tool`: one tool of the folder as it is, with the arguments given, in the plugin's own process under
-    Node's `--permission`, with no secret (`kodel plugin test --tool` does the same at a terminal);
+    Node's `--permission`, with no secret. It runs a private copy of the folder, made for that one try, inside the
+    node's sandbox (the session's own code is not trusted, so the try is not either), and it is refused while the
+    node's sandbox is off (`executor.sandbox.mode: none`): then `kodel plugin test --tool` at a terminal is the
+    person's way to try it;
   - `plugin_versions`: the versions the person accepted.
 
   It has no subagent, no web tool, no decision tool, and the person's commands are refused to its shell.

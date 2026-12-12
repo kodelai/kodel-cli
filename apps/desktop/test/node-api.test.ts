@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
-import type { Fetch } from "@kodel-ai/node-client";
-import { probeNode } from "../src/node/api.ts";
+import { type Fetch, NODE_API_HEADER, NODE_API_VERSION } from "@kodel-ai/node-client";
+import { API_HEADER, API_VERSION, probeNode } from "../src/node/api.ts";
 import { NODE_ORIGIN, NodeTransportError } from "../src/node/ipc-fetch.ts";
 import { type FakeNode, startFakeNode } from "./fake-node.ts";
 
@@ -138,4 +138,11 @@ test("a refusal of the shell itself is an error, not a node that is away", async
     code: "NODE_PATH_REFUSED",
     message: "the window may not ask for that",
   });
+});
+
+test("review_the_window_speaks_the_api_version_of_the_node_client", async () => {
+  expect([API_VERSION, API_HEADER]).toEqual([NODE_API_VERSION, NODE_API_HEADER]);
+  // one source: the window names no version of its own
+  const source = await Bun.file(new URL("../src/node/api.ts", import.meta.url)).text();
+  expect(source).not.toMatch(/API_VERSION = "\d+"/);
 });

@@ -5,12 +5,12 @@
  *
  * Every answer of a `/v1` node carries `Kodel-Api: <version>`; something that answers without it is not such a node.
  */
-import type { Fetch } from "@kodel-ai/node-client";
+import { type Fetch, NODE_API_HEADER, NODE_API_VERSION } from "@kodel-ai/node-client";
 import { NODE_ORIGIN } from "./ipc-fetch.ts";
 
-/** The version of the node's API these screens speak. */
-export const API_VERSION = "1";
-export const API_HEADER = "kodel-api";
+/** The version of the node's API these screens speak: the node client's, the one source of it. */
+export const API_VERSION = NODE_API_VERSION;
+export const API_HEADER = NODE_API_HEADER;
 /** How long a check of the node waits before it calls the node not running. */
 export const PROBE_TIMEOUT_MS = 3_000;
 

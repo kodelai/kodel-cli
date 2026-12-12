@@ -662,6 +662,7 @@ function Center(props: {
             <StepScreen
               key={`${project}:${route.id}:${route.index}`}
               id={route.id}
+              project={project}
               index={route.index}
               title={nameOf(session)}
             />
@@ -669,6 +670,7 @@ function Center(props: {
             <RunScreen
               key={`${project}:${route.id}`}
               id={route.id}
+              project={project}
               session={session}
               me={me}
               now={data.now}

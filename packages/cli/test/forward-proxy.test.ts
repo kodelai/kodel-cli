@@ -2,7 +2,7 @@
 // never reaches the node's routes, nothing of the node's credentials reaches the program, a link is taken once, a page
 // of a neighbouring forward is refused, and the node's routes refuse a host that is not theirs.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, realpathSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { createServer, request, type Server } from "node:http";
 import { createServer as createNetServer, connect as netConnect } from "node:net";
 import { tmpdir } from "node:os";
@@ -348,6 +348,35 @@ describe("TASK-WS the proxy of the ports of workspaces", () => {
     expect(await theirs.list()).toEqual([]);
     await expect(theirs.link(forward.id)).rejects.toThrow("no such forwarded port");
     await expect(theirs.close(forward.id)).rejects.toThrow("no such forwarded port");
+  });
+
+  test("left_a_workspace_record_that_cannot_be_read_does_not_take_down_the_list", async () => {
+    const path = join(top, "ws-broken");
+    mkdirSync(path, { recursive: true });
+    const record = createWorkspaceRecord(state, {
+      project: join(top, "shop"),
+      path,
+      owner: { kind: "run", runId: "r_0000000fw_0003" },
+      isolation: "worktree",
+      status: "ready",
+      repos: [],
+    });
+    const broken = await openForward({
+      stateBase: state,
+      workspace: record.id,
+      port: appPort + 2,
+      visibility: "owner",
+      createdVia: "agent",
+      check: async () => forwardTarget(state, record.id, appPort + 2, probe),
+    });
+    writeFileSync(join(state, "workspaces", `${record.id}.json`), "{ not json");
+    const ids = (await webForwards(join(top, "shop"), state).list()).map((f) => f.id);
+    expect(ids).toContain(forward.id);
+    expect(ids).not.toContain(broken.id);
+    await expect(webForwards(join(top, "shop"), state).link(broken.id)).rejects.toThrow(
+      "no such forwarded port",
+    );
+    await closeForward(state, broken.id).catch(() => undefined);
   });
 
   test("tws_a_forward_whose_program_is_gone_is_dead", async () => {

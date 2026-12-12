@@ -2,6 +2,7 @@
 import { describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -13,6 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseWorkspaceId, workspaceIdOf } from "@kodel-ai/pipeline-core";
 import { DEFAULT_WORKTREE } from "../src/config";
+import { forwardTarget } from "../src/forwards";
 import {
   liveUsersAmong,
   removeWorkspace,
@@ -22,6 +24,7 @@ import {
 import {
   createWorkspaceRecord,
   joinWorkspace,
+  listWorkspaceRecords,
   readWorkspaceRecord,
   updateWorkspaceRecord,
   workspaceOfFolder,
@@ -283,6 +286,43 @@ describe("review taking a workspace and taking it away do not cross", () => {
       text.replace('"isolation": "worktree"', '"isolation": "x"'),
     );
     expect(() => workspaceOfFolder(f.base, f.made.path)).toThrow("cannot be read");
+  });
+
+  test("left_a_record_that_is_there_but_cannot_be_read_is_never_taken_for_none", async () => {
+    const f = await fixture();
+    const file = join(f.base, "workspaces", `${f.id}.json`);
+    const text = readFileSync(file, "utf8");
+    // No file: none.
+    expect(readWorkspaceRecord(f.base, "00000000-0000-4000-8000-000000000000")).toBeUndefined();
+    expect(readWorkspaceRecord(f.base, "../x")).toBeUndefined();
+    writeFileSync(file, text.replace('"v": 1', '"v": 2'));
+    expect(() => readWorkspaceRecord(f.base, f.id)).toThrow("upgrade kodel");
+    writeFileSync(file, text.replace('"isolation": "worktree"', '"isolation": "x"'));
+    expect(() => readWorkspaceRecord(f.base, f.id)).toThrow("cannot be read");
+    // The list shows what it can read; a join refuses; a removal refuses and leaves the folder.
+    expect(listWorkspaceRecords(f.base)).toEqual([]);
+    await expect(joinWorkspace(f.base, f.id, { kind: "run", runId: RUN })).rejects.toThrow(
+      "cannot be read",
+    );
+    const removed = await removeWorkspace(f.base, f.id, { liveUsers: async () => [] });
+    expect(removed).toMatchObject({ ok: false, code: "failed" });
+    expect(existsSync(f.made.path)).toBe(true);
+    expect(forwardTarget(f.base, f.id, 1)).toMatchObject({ ok: false });
+    // A record the node cannot open at all may hold any folder: a start there refuses.
+    writeFileSync(file, text);
+    chmodSync(file, 0o000);
+    try {
+      expect(() => workspaceOfFolder(f.base, f.made.path)).toThrow("cannot be read");
+      expect(() => readWorkspaceRecord(f.base, f.id)).toThrow("cannot be read");
+      await expect(
+        new GitWorktreeProvider(f.repo, DEFAULT_WORKTREE, { stateBase: f.base }).prepare({
+          runId: "r_0000000bb_0009",
+          callerCwd: f.made.path,
+        }),
+      ).rejects.toThrow("cannot be read");
+    } finally {
+      chmodSync(file, 0o600);
+    }
   });
 });
 

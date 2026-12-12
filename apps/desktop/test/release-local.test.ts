@@ -86,3 +86,21 @@ test("an updater key cut short or not a key is refused before the build, without
   expect(updaterKeyProblem("hunter2", false)).toMatch(/7 characters/);
   expect(updaterKeyProblem("hunter2", false)).not.toContain("hunter2");
 });
+
+test("review_release_yml_binds_the_channel_to_its_branch_and_checks_the_microphone_as_release_local_does", async () => {
+  const yml = await Bun.file(
+    new URL("../../../.github/workflows/release.yml", import.meta.url),
+  ).text();
+  expect(yml).toContain('if [ "$INPUT_CHANNEL" = alpha ]; then branch=alpha; else branch=main; fi');
+  expect(yml).toContain('if [ "$GITHUB_REF" != "refs/heads/$branch" ]; then');
+  expect(yml).toContain('git merge-base --is-ancestor "$GITHUB_SHA" "origin/$branch"');
+  // the branch is checked before the plan says what is released
+  expect(yml.indexOf("The channel's branch")).toBeLessThan(
+    yml.indexOf("The version, the channel and the platforms"),
+  );
+  expect(yml).toContain("grep -q com.apple.security.device.audio-input");
+  // release-local.ts holds the same
+  const local = await Bun.file(new URL("../scripts/release-local.ts", import.meta.url)).text();
+  expect(local).toContain('const branch = options.channel === "alpha" ? "alpha" : "main";');
+  expect(local).toContain("com.apple.security.device.audio-input");
+});

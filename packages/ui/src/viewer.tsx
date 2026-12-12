@@ -47,7 +47,7 @@ export function useFullDiff(
   runId: string,
   path: string,
   since: { node: string; attempt: number } | undefined,
-  opts: { skip?: boolean; version?: string } = {},
+  opts: { skip?: boolean; version?: string; project?: string | undefined } = {},
 ): WebDiff | undefined {
   const api = useClient();
   const [diff, setDiff] = useState<{ key: string; diff: WebDiff } | undefined>();
@@ -56,13 +56,17 @@ export function useFullDiff(
     if (opts.skip) return;
     let on = true;
     api
-      .diff(runId, path, { full: true, ...(since ? { since } : {}) })
+      .diff(runId, path, {
+        full: true,
+        ...(since ? { since } : {}),
+        ...(opts.project === undefined ? {} : { project: opts.project }),
+      })
       .then((d) => on && setDiff({ key, diff: d }))
       .catch((e: Error) => on && setDiff({ key, diff: { kind: "error", message: e.message } }));
     return () => {
       on = false;
     };
-  }, [runId, key, opts.version, opts.skip]);
+  }, [runId, key, opts.version, opts.skip, opts.project]);
   return diff?.key === key ? diff.diff : undefined;
 }
 
@@ -580,6 +584,8 @@ function useShowPlace(
  */
 export function Viewer(props: {
   runId: string;
+  /** The project of the run; the client's open project when absent. */
+  project?: string | undefined;
   file: ReviewFile | { path: string; artifact: true };
   since: { node: string; attempt: number } | undefined;
   at?: Commenting | undefined;
@@ -602,6 +608,7 @@ export function Viewer(props: {
   const since = "earlier" in file && file.earlier ? undefined : props.since;
   const read = useFullDiff(props.runId, path, since, {
     skip: "diff" in props,
+    project: props.project,
   });
   const diff = "diff" in props ? props.diff : read;
   const lines = useMemo(() => (diff?.kind === "rows" ? linesOf(diff.rows) : undefined), [diff]);

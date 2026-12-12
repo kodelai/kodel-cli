@@ -293,6 +293,36 @@ test("review_update_line_a_refused_install_says_why_and_a_retry_installs_again",
   expect(body.find("#update")?.getAttribute("data-state")).toBe("installing");
 });
 
+test("review_update_line_an_install_refused_as_unavailable_says_so_and_the_next_check_decides_again", async () => {
+  const fake = fakeShellIpc();
+  fake.check = updateCheckOf("replace");
+  render(h(Shell, null), root);
+  await until("the node ready", () => state() === "ready");
+  fireChecks();
+  await until("the install button", () => body.find("#update-install") !== undefined);
+
+  body.find("#update-install")?.fire("click");
+  await until("the install", () => fake.install !== undefined);
+  fake.install?.reject({
+    code: "UPDATE_UNAVAILABLE",
+    message: "this app does not install updates itself: install the new package",
+  });
+  await until("the failure", () => body.find("#update")?.getAttribute("data-state") === "failed");
+  expect(body.find("#update-text")?.textContent).toBe(
+    "The update to 0.2.0 failed: this app does not install updates itself: install the new package",
+  );
+
+  // The next check is asked again once the install is over, and what it says replaces the failure: here the
+  // build turns out to be one that downloads, so the line links to the release and offers no install.
+  fake.install = undefined;
+  fake.check = updateCheckOf("download");
+  fireChecks();
+  await until("the download link", () => body.find("#update-download") !== undefined);
+  expect(body.find("#update")?.getAttribute("data-state")).toBe("available");
+  expect(body.find("#update-install")).toBeUndefined();
+  expect(fake.calls.filter((c) => c.cmd === "update_install").length).toBe(1);
+});
+
 test("review_update_line_a_deb_links_to_the_release_and_installs_nothing", async () => {
   const fake = fakeShellIpc();
   fake.check = updateCheckOf("download");

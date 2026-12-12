@@ -525,7 +525,12 @@ export function forwardTarget(
   port: number,
   probe: ProcessProbe = systemProbe(stateBase),
 ): TargetCheck {
-  const record = readWorkspaceRecord(stateBase, workspace);
+  let record: ReturnType<typeof readWorkspaceRecord>;
+  try {
+    record = readWorkspaceRecord(stateBase, workspace);
+  } catch (error) {
+    return { ok: false, reason: error instanceof Error ? error.message : String(error) };
+  }
   if (record === undefined || record.status === "deleted") {
     return { ok: false, reason: `there is no workspace ${workspace}` };
   }

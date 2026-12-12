@@ -48,7 +48,15 @@ export function webForwards(root: string, base: string): WebForwards {
       return root;
     }
   })();
-  const ours = (f: ForwardRecord) => readWorkspaceRecord(base, f.workspace)?.project === project;
+  // A workspace record that cannot be read is no proof the port is this project's: leave it out, so one damaged
+  // record does not take down the list of every forward.
+  const ours = (f: ForwardRecord) => {
+    try {
+      return readWorkspaceRecord(base, f.workspace)?.project === project;
+    } catch {
+      return false;
+    }
+  };
   const one = (id: string): ForwardRecord => {
     const found = readForward(base, id);
     if (found === undefined || !ours(found)) {

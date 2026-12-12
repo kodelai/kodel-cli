@@ -370,6 +370,7 @@ function RenderedDiff(props: {
 
 function FileRow(props: {
   runId: string;
+  project: string | undefined;
   path: string;
   lines: number;
   comments: Comment[];
@@ -387,13 +388,13 @@ function FileRow(props: {
     if (!open || diff !== undefined) return;
     let live = true;
     api
-      .diff(props.runId, props.path)
+      .diff(props.runId, props.path, props.project === undefined ? {} : { project: props.project })
       .then((r) => live && setDiff(r))
       .catch((e: Error) => live && setDiff({ kind: "error", message: e.message }));
     return () => {
       live = false;
     };
-  }, [open, diff, props.runId, props.path]);
+  }, [open, diff, props.runId, props.path, props.project]);
   const mine = props.comments.filter(
     (c) => c.location === props.path || c.location.startsWith(`${props.path}:`),
   );
@@ -513,6 +514,8 @@ function StepLog(props: { d: GateDetail; v: Visit }) {
 /** One step of a run's history on a page of its own: how it ended, its checks, and its log. */
 export function StepScreen(props: {
   id: string;
+  /** The project of the run; the client's open project when absent. */
+  project?: string | undefined;
   index: number | "journal";
   title: string | undefined;
 }) {
@@ -523,7 +526,7 @@ export function StepScreen(props: {
   useEffect(() => {
     let live = true;
     api
-      .detail(id)
+      .detail(id, undefined, props.project)
       .then((d) => live && setDetail(d))
       .catch((e: Error) => live && setError(e.message));
     return () => {
@@ -652,6 +655,7 @@ type Canceling =
  */
 function CancelSheet(props: {
   runId: string;
+  project: string | undefined;
   onClose: () => void;
   notify: Notify;
   onDone: () => void;
@@ -662,7 +666,7 @@ function CancelSheet(props: {
   const check = async (reason: string) => {
     setBusy(true);
     try {
-      const { flow, task } = await api.checkCancel(props.runId, reason);
+      const { flow, task } = await api.checkCancel(props.runId, reason, props.project);
       setState({ step: "confirm", reason, flow, task });
     } catch (e) {
       props.notify(e instanceof ApiError ? e.message : String(e), false);
@@ -673,7 +677,7 @@ function CancelSheet(props: {
   const cancel = async (flow: number) => {
     setBusy(true);
     try {
-      const answer = await api.cancel(props.runId, flow);
+      const answer = await api.cancel(props.runId, flow, props.project);
       setState({ step: "done", answer });
       props.onDone();
     } catch (e) {
@@ -802,6 +806,8 @@ type Asking =
 
 export function RunScreen(props: {
   id: string;
+  /** The project of the run; the client's open project when absent. */
+  project?: string | undefined;
   session: Session | undefined;
   me: Me;
   now: number;
@@ -872,7 +878,7 @@ export function RunScreen(props: {
   const load = useCallback(async () => {
     const mine = ++asked.current;
     try {
-      const d = await api.detail(id, pick);
+      const d = await api.detail(id, pick, props.project);
       if (mine !== asked.current) return;
       setDetail(d);
       setError(undefined);
@@ -880,7 +886,7 @@ export function RunScreen(props: {
       if (mine !== asked.current) return;
       setError(e instanceof Error ? e.message : String(e));
     }
-  }, [id, pick?.kind, pick?.node]);
+  }, [id, pick?.kind, pick?.node, props.project]);
 
   useEffect(() => {
     void load();
@@ -896,7 +902,7 @@ export function RunScreen(props: {
   const addComment = async (c: Comment) => {
     if (!detail) return;
     try {
-      await api.addComment(id, detail.node, detail.attempt, c);
+      await api.addComment(id, detail.node, detail.attempt, c, props.project);
       props.notify("Comment saved", true);
       await load();
     } catch (e) {
@@ -907,7 +913,7 @@ export function RunScreen(props: {
   const deleteComment = async (index: number) => {
     if (!detail || !confirm("Delete this comment?")) return;
     try {
-      await api.deleteComment(id, detail.node, detail.attempt, index);
+      await api.deleteComment(id, detail.node, detail.attempt, index, props.project);
       await load();
     } catch (e) {
       props.notify((e as Error).message, false);
@@ -929,7 +935,24 @@ export function RunScreen(props: {
         picked.attempt === undefined
           ? { ...picked, attempt: detail.attempt }
           : picked;
-      const { flow, result } = await api.check(id, ref, decision, reason, comments);
+      // An approval names the commit the gate's detail showed at this attempt: a merge stands only on that one.
+      const head =
+        detail?.kind === "gate" &&
+        ref.kind === "gate" &&
+        detail.node === ref.node &&
+        detail.attempt === ref.attempt
+          ? detail.head
+          : undefined;
+      const { flow, result } = await api.check(
+        id,
+        ref,
+        decision,
+        reason,
+        comments,
+        props.project,
+        undefined,
+        head,
+      );
       if (!result.ok) {
         if (result.code === "GATE_COMMENTS_UNDECIDED") {
           setAsking({ step: "comments", count: result.comments ?? 0 });
@@ -951,7 +974,7 @@ export function RunScreen(props: {
     if (asking?.step !== "confirm") return;
     setBusy(true);
     try {
-      const outcome = await api.decide(id, asking.flow);
+      const outcome = await api.decide(id, asking.flow, props.project);
       props.notify(outcome.message, outcome.ok);
       setAsking(undefined);
       await load();
@@ -965,7 +988,7 @@ export function RunScreen(props: {
   const stopAsk = async () => {
     setBusy(true);
     try {
-      const r = await api.stopAgent(id);
+      const r = await api.stopAgent(id, undefined, props.project);
       if (r.step === "confirm") setStopping(r.flow);
       else props.notify(r.result.status === "stopped" ? "Agent stopped" : r.result.reason, false);
     } catch (e) {
@@ -978,7 +1001,7 @@ export function RunScreen(props: {
     if (stopping === undefined) return;
     setBusy(true);
     try {
-      const r = await api.stopAgent(id, stopping);
+      const r = await api.stopAgent(id, stopping, props.project);
       setStopping(undefined);
       if (r.step === "done") {
         const { result } = r;
@@ -998,7 +1021,7 @@ export function RunScreen(props: {
   const holdAsk = async () => {
     setBusy(true);
     try {
-      const r = await api.stopRun(id);
+      const r = await api.stopRun(id, undefined, props.project);
       if (r.step === "confirm") setHolding(r.flow);
     } catch (e) {
       props.notify((e as Error).message, false);
@@ -1010,7 +1033,7 @@ export function RunScreen(props: {
     if (holding === undefined) return;
     setBusy(true);
     try {
-      const r = await api.stopRun(id, holding);
+      const r = await api.stopRun(id, holding, props.project);
       setHolding(undefined);
       if (r.step === "done") {
         const { result } = r;
@@ -1033,8 +1056,11 @@ export function RunScreen(props: {
 
   const [linking, setLinking] = useState<"link" | "create" | undefined>();
   const linkOps = useMemo<TaskLinkOps>(
-    () => ({ draft: () => api.runTaskDraft(id), link: (input) => api.linkRunTask(id, input) }),
-    [api, id],
+    () => ({
+      draft: () => api.runTaskDraft(id, props.project),
+      link: (input) => api.linkRunTask(id, input, props.project),
+    }),
+    [api, id, props.project],
   );
   const linkable = me.canLinkTask === true && session !== undefined && !session.taskKey;
 
@@ -1201,7 +1227,12 @@ export function RunScreen(props: {
             the run until its agent is started again or the run is canceled.
           </span>
           {me.canRestartAgent === true ? (
-            <RestartButton runId={id} project={undefined} notify={props.notify} class="text-btn" />
+            <RestartButton
+              runId={id}
+              project={props.project}
+              notify={props.notify}
+              class="text-btn"
+            />
           ) : null}
         </div>
       ) : null}
@@ -1273,7 +1304,13 @@ export function RunScreen(props: {
           </div>
 
           {tab === "agent" ? (
-            <ChatPanel runId={id} canChat={me.canChat} runKey={sessionKey} notify={props.notify} />
+            <ChatPanel
+              runId={id}
+              project={props.project}
+              canChat={me.canChat}
+              runKey={sessionKey}
+              notify={props.notify}
+            />
           ) : null}
 
           {tab === "agent" && detail.instructions ? (
@@ -1361,6 +1398,7 @@ export function RunScreen(props: {
                         <FileRow
                           key={path}
                           runId={id}
+                          project={props.project}
                           path={path}
                           lines={lines}
                           comments={detail.comments}
@@ -1542,6 +1580,7 @@ export function RunScreen(props: {
       {canceling ? (
         <CancelSheet
           runId={id}
+          project={props.project}
           notify={props.notify}
           onClose={() => setCanceling(false)}
           onDone={() => void load()}

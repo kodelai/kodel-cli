@@ -417,7 +417,10 @@ export function codeHostRunner(o: CodeHostRunnerOptions): CodeHostRunner {
     for (;;) {
       const { checks, required_known } = await host.checks(repo, head, o);
       const fingerprint = JSON.stringify(checks.map((c) => [c.id, c.status, c.conclusion]));
-      const requiredOf = (c: CheckRun) => (required_known ? c.required : true);
+      // A branch that requires nothing (no protection, or none the host shows) does not make a red check green: when
+      // no check is required, every check that ran is.
+      const narrowed = required_known && checks.some((c) => c.required);
+      const requiredOf = (c: CheckRun) => (narrowed ? c.required : true);
       const view = checks.map((c) => checkView(c, requiredOf(c)));
       if (stale !== undefined && fingerprint === stale && now() - started < noChecksAfterMs) {
         await sleep(pollMs, ctx.signal);
@@ -475,6 +478,29 @@ export function codeHostRunner(o: CodeHostRunnerOptions): CodeHostRunner {
     }
   }
 
+  /** The pull requests the run's steps answered with in one repository (`repo` of a workspace of clones). */
+  const numbersOf = (ctx: RunHostContext, repo?: string): number[] =>
+    (ctx.pullRequests ?? []).filter((p) => p.repo === repo).map((p) => p.number);
+
+  /**
+   * After a restart, the pull request of `branch` that the interrupted attempt merged at exactly `approved`, if it did:
+   * the host no longer lists it as open. Only the run's own pull requests are looked at, each as the host tells it now.
+   */
+  async function mergedBefore(
+    host: CodeHost,
+    repo: RepoRef,
+    branch: string,
+    approved: string,
+    numbers: readonly number[],
+    o: { signal: AbortSignal },
+  ): Promise<PullRequest | undefined> {
+    for (const number of numbers) {
+      const pr = await host.getPr(repo, number, o);
+      if (pr?.state === "merged" && pr.head_ref === branch && pr.head_sha === approved) return pr;
+    }
+    return undefined;
+  }
+
   async function merge(
     effect: RunHostEffect,
     ctx: RunHostContext,
@@ -487,10 +513,29 @@ export function codeHostRunner(o: CodeHostRunnerOptions): CodeHostRunner {
     if (branch === undefined || branch === "") {
       throw new Refused("the run has no branch of its own, so it has no pull request to merge");
     }
-    const found = await host.findPr(repo, branch, o);
-    if (!found) throw new Refused(`there is no open pull request of the branch ${branch}`);
-    let current: PullRequest = (await host.getPr(repo, found.number, o)) ?? found;
     const approved = typeof p.approved_head === "string" ? p.approved_head : undefined;
+    const found = await host.findPr(repo, branch, o);
+    if (!found) {
+      const done =
+        effect.restart && approved !== undefined
+          ? await mergedBefore(host, repo, branch, approved, numbersOf(ctx), o)
+          : undefined;
+      if (done !== undefined) {
+        return {
+          outcome: "passed",
+          result: {
+            number: done.number,
+            url: done.url,
+            head_sha: approved,
+            ...(done.merged_sha === undefined ? {} : { sha: done.merged_sha }),
+            before_restart: true,
+          },
+          reason: `pull request #${done.number} was merged at the approved head before the restart`,
+        };
+      }
+      throw new Refused(`there is no open pull request of the branch ${branch}`);
+    }
+    let current: PullRequest = (await host.getPr(repo, found.number, o)) ?? found;
     if (approved === undefined || approved !== current.head_sha) {
       return {
         outcome: "changed_after_approval",
@@ -766,12 +811,28 @@ export function codeHostRunner(o: CodeHostRunnerOptions): CodeHostRunner {
       return { outcome: "failed", reason: "the approved heads add nothing past the bases" };
     const found: { r: CloneRepoCtx; number: number; draft: boolean }[] = [];
     const moved: string[] = [];
+    // Merged by an attempt a restart interrupted, at the approved head: not merged again.
+    const already: Record<string, unknown>[] = [];
     for (const r of work) {
       await withRepoHost(r, ctx, async (host, repo) => {
         const o = { signal: ctx.signal };
         const open = await host.findPr(repo, r.branch, o);
-        if (!open)
+        if (!open) {
+          const head = heads[r.name] as string;
+          const done = effect.restart
+            ? await mergedBefore(host, repo, r.branch, head, numbersOf(ctx, r.name), o)
+            : undefined;
+          if (done !== undefined) {
+            already.push({
+              repo: r.name,
+              number: done.number,
+              ...(done.merged_sha === undefined ? {} : { sha: done.merged_sha }),
+              before_restart: true,
+            });
+            return;
+          }
           throw new Refused(`there is no open pull request of ${r.name}'s branch ${r.branch}`);
+        }
         const current = (await host.getPr(repo, open.number, o)) ?? open;
         if (current.head_sha !== heads[r.name])
           moved.push(`${r.name} #${current.number} is at ${current.head_sha.slice(0, 12)}`);
@@ -788,7 +849,7 @@ export function codeHostRunner(o: CodeHostRunnerOptions): CodeHostRunner {
     const method: MergeMethod = (MERGE_METHODS as readonly unknown[]).includes(p.method)
       ? (p.method as MergeMethod)
       : "squash";
-    const merged: Record<string, unknown>[] = [];
+    const merged: Record<string, unknown>[] = [...already];
     for (const f of found) {
       const sha = heads[f.r.name] as string;
       const done = await withRepoHost(f.r, ctx, async (host, repo) => {

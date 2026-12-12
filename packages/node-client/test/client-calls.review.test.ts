@@ -200,3 +200,24 @@ describe("a removal with the files", () => {
     expect(await old.removeProject("app")).toEqual({ status: "gone" });
   });
 });
+
+describe("a run's calls go to the run's project", () => {
+  test("review_diff_and_task_link_calls_name_the_project_given", async () => {
+    const paths: string[] = [];
+    const client = clientOf(async (url) => {
+      paths.push(new URL(String(url)).pathname);
+      return Response.json({ ok: true, diff: { kind: "none" }, draft: {}, result: {} });
+    });
+    await client.diff("r1", "a.ts", { full: true, project: "other" });
+    await client.runTaskDraft("r1", "other");
+    await client.linkRunTask("r1", { key: "T-1" } as never, "other");
+    await client.diff("r1", "a.ts");
+    expect(paths.slice(0, 3)).toEqual([
+      "/v1/projects/other/runs/r1/diff",
+      "/v1/projects/other/runs/r1/task/draft",
+      "/v1/projects/other/runs/r1/task",
+    ]);
+    // without one, the client's open project
+    expect(paths[3]).not.toContain("/other/");
+  });
+});
