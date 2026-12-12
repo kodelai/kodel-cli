@@ -172,6 +172,7 @@ export async function runAgentDoctor(input: AgentDoctorInput): Promise<boolean> 
   });
 
   // 3. Each engine's program: found, its version (only printed: it never decides anything), signed in.
+  const unsigned: string[] = [];
   const which = ctx.which ?? ((name: string) => findOnPath(name, environment));
   const exec = ctx.exec ?? execChild;
   for (const p of engines) {
@@ -182,6 +183,8 @@ export async function runAgentDoctor(input: AgentDoctorInput): Promise<boolean> 
   async function programRows(p: AgentProfile, program: string): Promise<void> {
     if (sandbox !== undefined && sandbox.mode !== "none") {
       const signed = engineSignedIn(base, p.name, environment);
+      // The start refuses an engine that is not signed in for the sandbox (opencode may sign in otherwise).
+      if (!signed && p.name !== "opencode") unsigned.push(p.name);
       say({
         check: `${p.name} signed in for the sandbox`,
         // opencode may sign in by a provider's key the person keeps elsewhere: kodel cannot tell.
@@ -353,7 +356,16 @@ export async function runAgentDoctor(input: AgentDoctorInput): Promise<boolean> 
       return { ok: false, reason: reasonOf(error) };
     }
   };
-  const person = await verdict(false);
+  // The launcher's preflight does not sign in; the start itself refuses an engine that is not signed in for
+  // the sandbox, so the verdict says so rather than promise a start that fails.
+  const signedVerdict = (found: PreflightResult): PreflightResult =>
+    !found.ok || unsigned.length === 0
+      ? found
+      : {
+          ok: false,
+          reason: `${unsigned.join(", ")} not signed in for the sandbox: run \`kodel agent login ${unsigned[0]}\``,
+        };
+  const person = signedVerdict(await verdict(false));
   // Set apart from the checks: an empty line, and no indent.
   ctx.out("\n");
   say(

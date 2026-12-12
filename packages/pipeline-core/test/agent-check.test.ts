@@ -625,6 +625,10 @@ describe("TASK-F8Y4 a check the person accepted", () => {
     h.send(START);
     const id = h.state.active.find((v) => v.node === "impl")?.question?.id as string;
     expect(id).toBeDefined();
+    // the person is shown what is left, not sent to look for it
+    expect(h.journal.find((j) => j.event === "question_opened")?.message).toBe(
+      "The last round of impl/agent#1 failed:\n1 blocking finding",
+    );
     h.send({
       type: "question_answered",
       node: "impl",

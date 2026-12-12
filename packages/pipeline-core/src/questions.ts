@@ -82,7 +82,7 @@ export function engineQuestion(checkId: string, round: number): Question {
     id: ENGINE_QUESTION_ID,
     question: `The check ${checkId} still fails after round ${round}. What now?`,
     context:
-      "The reviewer's findings and the author's replies are in the step's history; the gate after the step shows them.",
+      "The message above has the findings of the last round; the author's replies to them are in the step's history, and the gate after the step shows the ones the author rejected.",
     options: [
       {
         id: ENGINE_OPTIONS.accept,

@@ -41,6 +41,7 @@ import {
   completeAnswers,
   ENGINE_OPTIONS,
   engineQuestion,
+  QUESTION_LIMITS,
   type Question,
   type QuestionAnswer,
   type QuestionFrom,
@@ -3639,11 +3640,16 @@ class Machine {
     if (round >= limit) {
       // The rounds ran out: the person decides (D-11), not a pause and not a failure of the step.
       visit.pendingFailure = failure;
+      // The person sees what is left: the findings of the last round, as the author was shown them.
+      const head = `The last round of ${checkId} failed:\n`;
+      const limit = QUESTION_LIMITS.message - head.length;
+      const left =
+        event.reason.length > limit ? `${event.reason.slice(0, limit - 1)}\u2026` : event.reason;
       this.openQuestion(
         visit,
         "engine",
         "checks",
-        "",
+        `${head}${left}`,
         [engineQuestion(checkId, round)],
         event.index,
       );
