@@ -408,6 +408,13 @@ const pipelineEdit = z.discriminatedUnion("op", [
     })
     .strict(),
   z.object({ op: z.literal("remove_step"), slug: z.string().regex(PIPELINE_NAME) }).strict(),
+  z
+    .object({
+      op: z.literal("duplicate_step"),
+      slug: z.string().regex(PIPELINE_NAME),
+      as: z.string().max(63).optional(),
+    })
+    .strict(),
 ]);
 const pipelineCheckBody = z
   .object({
@@ -769,6 +776,12 @@ const settingsBody = z
     pipelines: z.record(z.unknown()).optional(),
     repositories: z.array(z.record(z.unknown())).optional(),
     sync: z.record(z.unknown()).optional(),
+    // Of the `serve` block only its `start` rules: the rest is the config's (`docs/serve.md`).
+    serve: z
+      .object({ start: z.unknown() })
+      .strict()
+      .refine((serve) => serve.start !== undefined)
+      .optional(),
   })
   .strict()
   .refine((b) => Object.keys(b).length > 0);
@@ -997,6 +1010,8 @@ function projectRoutes(
   clock: () => number,
   id: string,
   noteCard?: (note: CardNote) => Promise<unknown>,
+  /** The node's managers: the models each engine listed to them (`GET …/engines`). */
+  managers?: () => ManagerService | undefined,
 ): ProjectRoute {
   /** The checks a device asked for, by flow: a decision writes only what was checked. */
   const flows = new Map<
@@ -2133,9 +2148,24 @@ function projectRoutes(
       case "GET /v1/projects/{id}/engines": {
         if (!api.workers) return fail(403, "read_only", "Sessions cannot be started here.");
         const found = await api.workers.engines();
-        return found.ok
-          ? json(200, { ok: true, engines: found.engines })
-          : fail(409, "refused", redact(found.reason));
+        if (!found.ok) return fail(409, "refused", redact(found.reason));
+        // The models each engine listed to the node: the probe of the managers, the same program and account.
+        const listed = await managers?.()
+          ?.engines()
+          .catch(() => undefined);
+        return json(200, {
+          ok: true,
+          engines: found.engines.map((engine) => {
+            const probed = listed?.find((one) => one.name === engine.name);
+            return probed?.models === undefined || engine.ready === false
+              ? engine
+              : {
+                  ...engine,
+                  models: probed.models,
+                  ...(probed.models_at === undefined ? {} : { models_at: probed.models_at }),
+                };
+          }),
+        });
       }
       case "POST /v1/projects/{id}/runs/{run}/ack/check": {
         if (!api.handEdit) return fail(403, "read_only", "Runs cannot be accepted here.");
@@ -2514,6 +2544,7 @@ export function createHandler(options: HandlerOptions): Handler {
           );
         }
       },
+      () => source.managers?.(),
     );
     routes.set(project.id, { api: project.api, run });
     return run;

@@ -1124,6 +1124,14 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         });
         return found.filter((e) => e.found).map((e) => e.name);
       },
+      facts: async () => {
+        const { engineFacts } = await import("./engine-facts");
+        return engineFacts({
+          base: resolveBase(environment),
+          environment: process.env,
+          platform: process.platform,
+        });
+      },
       redact: (text) => h.historyRedact(text),
     });
   }

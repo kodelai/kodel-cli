@@ -42,6 +42,7 @@ export * from "./real-path";
 export * from "./sandbox";
 export * from "./sdk-watcher";
 export * from "./serve";
+export * from "./serve-start";
 export * from "./session-env";
 export * from "./session-finder";
 export * from "./session-guard";

@@ -133,3 +133,59 @@ describe("pe1 the form changes the text", () => {
     expect((error as KodelError).code).toBe("INVALID_ARGUMENTS");
   });
 });
+
+describe("pscr_e a step duplicated from the form", () => {
+  test("pscr_e_a_duplicated_step_is_a_copy_after_it_that_takes_its_way_on", () => {
+    const out = editPipelineText(TEXT, [{ op: "duplicate_step", slug: "write" }]);
+    const spec = parsePipeline(out);
+    expect(spec.nodes.map((n) => n.slug)).toEqual(["write", "write-copy", "build", "look"]);
+    expect(spec.nodes[1]?.kind).toBe("agent");
+    expect(spec.nodes[1]?.params.prompt).toBe("write it");
+    // The copy keeps the comments of the original's lines.
+    expect(out.match(/# the work/g)?.length).toBe(2);
+    expect(spec.edges).toContainEqual({ from: "write", to: "write-copy", when: "passed" });
+    expect(spec.edges).toContainEqual({ from: "write-copy", to: "build", when: "passed" });
+    // Only the original's lines are there twice: the rest of the text is as it was.
+    expect(out.startsWith(TEXT.slice(0, TEXT.indexOf("  - slug: build")))).toBe(true);
+  });
+
+  test("pscr_e_a_duplicate_takes_the_slug_asked_for_or_the_next_free_one", () => {
+    const named = editPipelineText(TEXT, [{ op: "duplicate_step", slug: "build", as: "build-2" }]);
+    expect(parsePipeline(named).nodes.map((n) => n.slug)).toEqual([
+      "write",
+      "build",
+      "build-2",
+      "look",
+    ]);
+    expect(parsePipeline(named).nodes[2]?.params.command).toBe("bun run build");
+    // The copy goes back where its original goes on a failure.
+    expect(parsePipeline(named).edges).toContainEqual({
+      from: "build-2",
+      to: "write",
+      when: "failed",
+    });
+    const twice = editPipelineText(TEXT, [
+      { op: "duplicate_step", slug: "look" },
+      { op: "duplicate_step", slug: "look" },
+    ]);
+    expect(parsePipeline(twice).nodes.map((n) => n.slug)).toEqual([
+      "write",
+      "build",
+      "look",
+      "look-copy-2",
+      "look-copy",
+    ]);
+  });
+
+  test("pscr_e_a_duplicate_that_does_not_fit_is_refused", () => {
+    expect(() => editPipelineText(TEXT, [{ op: "duplicate_step", slug: "nope" }])).toThrow(
+      'no step "nope"',
+    );
+    expect(() =>
+      editPipelineText(TEXT, [{ op: "duplicate_step", slug: "write", as: "build" }]),
+    ).toThrow("already there");
+    expect(() =>
+      editPipelineText(TEXT, [{ op: "duplicate_step", slug: "write", as: "Bad Slug" }]),
+    ).toThrow("slug");
+  });
+});

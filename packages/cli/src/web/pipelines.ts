@@ -48,6 +48,8 @@ export interface WebPipelines {
   proposal(name: string): Promise<PipelineProposalView | undefined>;
   accept(name: string, hash: string): Promise<{ ok: true } | { ok: false; message: string }>;
   discard(name: string): Promise<boolean>;
+  /** The proposals that wait, with the hash an accept sends back: what the node's stream compares. */
+  proposals(): Promise<{ name: string; kind: "new" | "change"; hash: string; at: number }[]>;
 }
 
 const OVER = new Set(["completed", "failed", "canceled"]);
@@ -188,6 +190,15 @@ export function webPipelines(host: LocalPipelineHost): WebPipelines {
   };
 
   return {
+    async proposals() {
+      return (await proposalsOf()).map((p) => ({
+        name: p.name,
+        kind: p.kind,
+        hash: hashSource(p.yaml),
+        at: p.proposed_at,
+      }));
+    },
+
     async list() {
       const [{ pipelines, problems }, place, runs, proposals] = await Promise.all([
         host.list(),
@@ -218,7 +229,13 @@ export function webPipelines(host: LocalPipelineHost): WebPipelines {
         place: placeView(place),
         pipelines: views,
         problems: problems.map((p) => ({ file: p.file, message: p.message })),
-        proposals: proposals.map((p) => ({ name: p.name, kind: p.kind, summary: p.summary })),
+        proposals: proposals.map((p) => ({
+          name: p.name,
+          kind: p.kind,
+          summary: p.summary,
+          at: p.proposed_at,
+          hash: hashSource(p.yaml),
+        })),
       };
     },
 

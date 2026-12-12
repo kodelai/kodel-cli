@@ -650,11 +650,36 @@ export interface EngineDiff {
 }
 
 /** An engine a session can be started with: its `worker` in the working copy is `sdk`. */
-export interface WorkerEngine {
+/** What the node knows of an engine's program, as `kodel agent doctor` checks it. */
+export interface EngineFactsView {
+  /** Its program is on the node's PATH. */
+  installed: boolean;
+  /** Only for showing. */
+  version?: string;
+  /** Signed in: for the sandbox of the agents when there is one, else the engine's own sign-in. */
+  signed_in: "yes" | "no" | "unknown";
+}
+
+/**
+ * An engine a session or a run can be driven with in a project (`GET /v1/projects/{id}/engines`): every `worker: sdk`
+ * engine of the project, ready or not. A node older than these facts sends only `name`, `default` and `needs_confirm`.
+ */
+export interface WorkerEngine extends Partial<EngineFactsView> {
   name: string;
+  /** The first one ready (claude when it is). */
   default?: true;
   /** Its settings are not the committed ones: starting it needs the person's confirmation. */
   needs_confirm?: true;
+  /** It can be started now; else `why`, in kodel's words. */
+  ready?: boolean;
+  why?: string;
+  /**
+   * The models the window may offer, as the engine itself listed them to the node (the probe the managers use): absent
+   * until it said them. Each `ModelChoice` also names the efforts it takes; the per-engine table of efforts is PSCR-C1's.
+   */
+  models?: ModelChoice[];
+  /** When it said them (ms). */
+  models_at?: number;
 }
 
 export interface StartWorkerBody {
@@ -1116,6 +1141,29 @@ export interface ProjectSettings {
    * (`docs/workspaces.md`, "Keeping the checkout up to date").
    */
   sync?: { enabled: boolean; interval_s: number };
+  /**
+   * Which pipeline takes which task when the node starts tasks on its own (`serve.start` of the project's config,
+   * `docs/serve.md`): the rules in order, the first that matches decides. `start` absent: the config writes no rule
+   * (a project with one pipeline starts its tasks with it); `[]`: it starts nothing on its own. `problem`: the config
+   * cannot be read.
+   */
+  serve?: { start?: ServeStartRule[]; problem?: string };
+}
+
+/** One rule of `serve.start`, as the person wrote it (`docs/serve.md`, "The `serve` block"). */
+export interface ServeStartRule {
+  pipeline: string;
+  /** Kept as it is: a save from the window sends back what it read. */
+  engine?: string;
+  match?: {
+    /** Names of sources of `tasks.sources`. */
+    source?: string[];
+    status?: string[];
+    priority?: string[];
+    parent?: string;
+    /** `required` (the default): a task an agent made or changed waits for `kodel task approve`. */
+    approval?: "required" | "any";
+  };
 }
 
 /** One source of a project's tasks (`tasks.sources`, `docs/tasks.md`). */
@@ -1503,6 +1551,8 @@ export interface ProjectSettingsPatch {
   repositories?: { name: string; default_branch: string }[];
   /** `interval_s` from 10 to 86400. */
   sync?: { enabled?: boolean; interval_s?: number };
+  /** The rules given replace the whole list, in their order; `[]`: start nothing; `null`: no rule written. */
+  serve?: { start: ServeStartRule[] | null };
 }
 
 /** The settings as the node read them, and what the screen needs to show them. */
@@ -1798,6 +1848,20 @@ export interface PipelineProposalSummary {
   name: string;
   kind: "new" | "change";
   summary: string;
+  /** When it was proposed (ms). */
+  at?: number;
+  /** The hash an accept sends back (`POST …/proposals/{name}/accept`): a new one is a new text. */
+  hash?: string;
+}
+
+/**
+ * `event: pipeline_proposals` on `/v1/events`: the pipelines an agent proposed in a project (the manager too,
+ * `pipeline_propose_change`), sent when the list changes: a new one, another text under the same name (another
+ * `hash`), one accepted or dropped. The last list of each project is sent when a page connects.
+ */
+export interface PipelineProposalsEvent {
+  project: string;
+  proposals: { name: string; kind: "new" | "change"; hash: string; at: number }[];
 }
 
 export interface PipelinePlaceView {
@@ -1855,12 +1919,14 @@ export interface PipelineNodeChange {
 
 /**
  * A change the form makes to the text: a value set or removed at a path (`["nodes", 2, "prompt"]`), a step added
- * after another, a step removed. The node applies it to the text, its comments kept, and checks the result.
+ * after another, a step removed or duplicated. The node applies it to the text, its comments kept, and checks the result.
  */
 export type PipelineEdit =
   | { op: "set"; path: (string | number)[]; value?: unknown }
   | { op: "add_step"; after: string; slug: string; kind: string }
-  | { op: "remove_step"; slug: string };
+  | { op: "remove_step"; slug: string }
+  /** A copy of a step right after it, under `as` or the first free `<slug>-copy`. */
+  | { op: "duplicate_step"; slug: string; as?: string };
 
 /** The engine's reading of a text the person edits: what is wrong, or the steps it makes. */
 export interface PipelineCheckView {

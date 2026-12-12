@@ -277,7 +277,7 @@ no ceiling on how many a person has alive.
 | `GET /v1/projects/<project>/workers/<wid>/events[?from=<id>:<seq>][&native=1]` | the stream as of a run's agent; its `event: agent` frame is the `WorkerView` and the cursor's first half is the record's id |
 | `POST /v1/projects/<project>/workers/<wid>/send`, `/interrupt`, `/stop` | `{"ok":true}`; `409 not_running` (`send`: a session that cannot be continued) |
 | `POST /v1/projects/<project>/workers/<wid>/model` `{model}` | `{"ok":true}`: the model from the next turn on, told to the session's holder (the feed says `session.model`), or kept for the session that continues one that is over; `409 not_supported` for an engine that cannot change it |
-| `GET /v1/projects/<project>/engines` | `{"ok":true,"engines":[{name, default?, needs_confirm?}]}`: the engines whose `worker` is `sdk` in the working copy |
+| `GET /v1/projects/<project>/engines` | `{"ok":true,"engines":[{name, default?, needs_confirm?, installed, version?, signed_in, ready, why?, models?, models_at?}]}`: the engines whose `worker` is `sdk` in the working copy, installed or not; `signed_in` (`yes`, `no`, `unknown`) as `kodel agent doctor` checks it (for the sandbox of the agents when there is one); `default` the first one `ready`; `models` as the engine itself listed them to the node's managers, absent until it did |
 | `GET /v1/projects/<project>/workers/<wid>/task/draft` | `{"ok":true,"draft":{title, body}}`: a task drafted from what the person asked in the session (TS5) |
 | `POST /v1/projects/<project>/workers/<wid>/task` `{key}` or `{create:{title, body?, priority?}}` | `{"ok":true,"result":{status: linked\|already, key, warning?}\|{status: refused, code, reason}, created?}`: the session tied to a task afterwards, made first from the draft with `create` (`docs/tasks.md`) |
 
@@ -534,7 +534,9 @@ The window gives each part 45 seconds and then says which one the node did not a
 
 `/v1/events` sends `event: runs` with `{"project", "sessions", "proposals"}` when a project's runs change, and
 `event: workers` with `{"project", "workers"}` when a session started by hand starts, ends or changes state (not when an
-agent prints), and `event: node` with the projects when they change. `/v1/inbox` lists what waits for a person in every project, each
+agent prints), `event: pipeline_proposals` with `{"project", "proposals": [{name, kind, hash, at}]}` when the pipelines
+an agent proposed change (a new one, another text under the same name, one accepted or dropped; `hash` is what an accept
+sends back), and `event: node` with the projects when they change; a page that connects gets the last of each. `/v1/inbox` lists what waits for a person in every project, each
 entry with its `project`. Every answer of a project goes through that project's redaction; a reason why a project
 cannot be served is the node's own words, redacted as well. No path adds or removes a device or a token: those are a
 person's commands at a terminal. A paired device may make a pairing code for another device (`POST /v1/pair/code`,
@@ -571,7 +573,7 @@ redaction; a pipeline whose text it changed is answered with `redacted: true` an
 | `GET /v1/projects/<project>/pipelines` | `{"ok":true, place, pipelines, problems, proposals}`: where they are kept (`{store, chosen, folder}`), each pipeline as a card (`{name, description?, file, steps, gates, forks, strip, going, runs, proposal}`), the files that do not read (`{file, message}`) and the agent's proposals that wait (`{name, kind, summary}`) |
 | `GET /v1/projects/<project>/pipelines/<name>` | `{"ok":true,"pipeline":{name, file, hash, yaml, spec, place, versions, going, stats, proposal, redacted?}}`: `spec` the steps as the engine reads them, each with the labels it ends with (`emits`); `versions` those the node keeps (`{n, at, by, summary?}`); `stats` how each step fared over the runs of its present definition; `404 not_found` |
 | `GET /v1/projects/<project>/pipelines/<name>/versions/<n>` | `{"ok":true,"yaml"}`; `404 not_found` for a version not kept |
-| `POST /v1/projects/<project>/pipelines/check` `{yaml, base?, edits?}` | `{"ok":true,"check":{yaml?, ok, issues, spec?, changes?}}`: the engine's own reading of the text, after the form's `edits` (`set`, `add_step`, `remove_step`, made in the text so the rest stays as written); `issues` each `{message, path, line?, col?}`; `changes` what differs per step from the pipeline `base` |
+| `POST /v1/projects/<project>/pipelines/check` `{yaml, base?, edits?}` | `{"ok":true,"check":{yaml?, ok, issues, spec?, changes?}}`: the engine's own reading of the text, after the form's `edits` (`set`, `add_step`, `remove_step`, `duplicate_step {slug, as?}`, made in the text so the rest stays as written); `issues` each `{message, path, line?, col?}`; `changes` what differs per step from the pipeline `base` |
 | `POST /v1/projects/<project>/pipelines` `{yaml, base_hash?, summary?}` | `{"ok":true,"saved":{name, file, kind, hash}}`: the person's save, with a version kept; `422 invalid` (the engine refuses it, or it holds something that looks like a secret), `409 conflict` (it changed since `base_hash` was read), `409 exists` (a new one whose name is taken), `422 refused` (a step this kodel cannot run) |
 | `GET /v1/projects/<project>/proposals/<name>` | `{"ok":true,"proposal":{name, kind, summary, at, yaml, base_yaml?, hash, spec?, changes?, commands, refused?, redacted?}}`; `404 not_found` |
 | `POST /v1/projects/<project>/proposals/<name>/accept` `{hash}` | `{"ok":true}`: the pipeline written as it was shown (`hash`) and a version kept; `409 refused` with the reason |
@@ -624,8 +626,8 @@ socket**: it may make them from anywhere, over Tailscale, a reverse proxy or a p
 | POST | `/v1/projects/clone` | clones a repository into a new folder; registers nothing |
 | POST | `/v1/projects` | adds a project, setting up an empty folder |
 | DELETE | `/v1/projects/<project>` | takes a project out of the registry |
-| GET | `/v1/projects/<project>/settings` | reads your settings of a project, kept by the node (where its tasks are kept, their sources, the limits of its agents) |
-| POST | `/v1/projects/<project>/settings` | changes them |
+| GET | `/v1/projects/<project>/settings` | reads your settings of a project, kept by the node (where its tasks are kept, their sources, the limits of its agents, its `serve.start` rules) |
+| POST | `/v1/projects/<project>/settings` | changes them; `{"serve":{"start":[...]}}` replaces the rules in their order (`[]`: start nothing; `null`: no rule), `docs/serve.md` |
 
 Every answer is `{"ok":true,...}` or `{"ok":false,"code","message"}`; the text of a message is kodel's own words;
 the only path in one is the project root a refusal names (`not_project_root`, `check`'s `problem`).
