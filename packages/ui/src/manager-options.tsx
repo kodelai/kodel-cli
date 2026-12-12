@@ -78,6 +78,7 @@ export function ManagerOptions(props: {
           class="ws-opt ws-opt-chip"
           label="Model"
           title={props.when ? `The model ${props.when}` : "The model"}
+          {...(models.length > 6 ? { search: "Find a model" } : {})}
           value={props.model ?? defaultModel?.id}
           placeholder={labelOf(models, props.model) || "Model"}
           options={[

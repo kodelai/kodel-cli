@@ -4690,6 +4690,26 @@ body:has(.ws) {
 .ws-picker-list button[aria-selected="true"] .ws-picker-lbl {
   font-weight: 600;
 }
+.ws-picker-find {
+  position: sticky;
+  top: -4px;
+  z-index: 1;
+  margin: -4px -4px 4px;
+  padding: 8px 12px;
+  border: 0;
+  border-bottom: 1px solid var(--ws-line-2, var(--line));
+  border-radius: 10px 10px 0 0;
+  background: var(--ws-bg, var(--band));
+  color: var(--ws-ink, var(--text));
+  font: inherit;
+  font-size: 13px;
+  outline: none;
+}
+.ws-picker-none {
+  padding: 6px 10px;
+  font-size: 12.5px;
+  color: var(--ws-muted, var(--muted));
+}
 .ws-picker-note {
   font-size: 11.5px;
   color: var(--ws-muted, var(--muted));
