@@ -217,6 +217,42 @@ describe("TASK-WS publishing a workspace of several repositories", () => {
     // An approval that names no heads the node kept merges nothing either.
     const unknown = await runner.op({ ...merge, params: { approved_head: "e".repeat(64) } }, ctx);
     expect(unknown.outcome).toBe("changed_after_approval");
+    // A restart after the interrupted attempt merged it: the host lists it as merged, not open, and it is not merged
+    // again. Not on a first attempt, and not a pull request merged at another head.
+    let mergedHead = head;
+    const after = async () =>
+      ({
+        ...(await host()),
+        findPr: async () => undefined,
+        getPr: async (_repo: unknown, number: number) =>
+          number === 7
+            ? {
+                number: 7,
+                url: "u",
+                head_sha: mergedHead,
+                head_ref: BRANCH,
+                state: "merged",
+                merged_sha: "1".repeat(40),
+              }
+            : undefined,
+      }) as unknown as OpenedCodeHost;
+    const restarted = codeHostRunner({
+      base: w.state,
+      projectRoot: w.top,
+      openHost: after,
+      pollMs: 1,
+    });
+    const known = { ...ctx, pullRequests: [{ repo: "api", number: 7 }] };
+    calls.length = 0;
+    const again = await restarted.op({ ...merge, restart: true }, known);
+    expect(again.outcome).toBe("passed");
+    expect(again.result).toMatchObject({
+      merged: [{ repo: "api", number: 7, before_restart: true }],
+    });
+    expect(calls).toEqual([]);
+    expect((await restarted.op(merge, known)).outcome).toBe("failed");
+    mergedHead = "3".repeat(40);
+    expect((await restarted.op({ ...merge, restart: true }, known)).outcome).toBe("failed");
   });
 
   test("tws_ci_waits_for_the_checks_of_each_repository_with_commits", async () => {

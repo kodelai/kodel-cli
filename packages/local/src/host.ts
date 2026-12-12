@@ -314,6 +314,12 @@ export interface RunHostContext {
   }[];
   /** The heads of each repository an approved id names, as the node kept them (a workspace of clones). */
   headsOf?: (id: string) => Record<string, string> | undefined;
+  /**
+   * The pull requests the run's code-host steps answered with, newest first (`repo` in a workspace of clones): where a
+   * restarted step looks for what its interrupted attempt may have done already. Only hints: each is read again from
+   * the host and checked there.
+   */
+  pullRequests?: { repo?: string; number: number }[];
   /** Aborted when the work is stopped or its time is up. */
   signal: AbortSignal;
 }
@@ -328,6 +334,37 @@ export interface RunHostAnswer {
 
 /** Does the operation of a `pr`, `ci` or `merge` node on the code host of the run's repository. */
 export type RunHostOp = (effect: RunHostEffect, ctx: RunHostContext) => Promise<RunHostAnswer>;
+
+const prNumber = (v: unknown): number | undefined =>
+  typeof v === "number" && Number.isSafeInteger(v) && v > 0 ? v : undefined;
+
+/** The pull requests a run's journal names in what its code-host steps answered, newest first, each once. */
+export function pullRequestsOf(
+  journal: readonly JournalRecord[],
+): NonNullable<RunHostContext["pullRequests"]> {
+  const out: NonNullable<RunHostContext["pullRequests"]> = [];
+  const seen = new Set<string>();
+  const add = (number: number | undefined, repo?: string) => {
+    if (number === undefined || out.length >= 50) return;
+    const key = `${repo ?? ""}#${number}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push({ ...(repo === undefined ? {} : { repo }), number });
+  };
+  for (const record of [...journal].reverse()) {
+    if (record.event !== "command_finished") continue;
+    const result = record.result as Record<string, unknown> | undefined;
+    if (result === null || typeof result !== "object") continue;
+    add(prNumber(result.number));
+    const many = Array.isArray(result.prs) ? result.prs : [];
+    for (const one of many as unknown[]) {
+      if (one === null || typeof one !== "object") continue;
+      const { repo, number } = one as { repo?: unknown; number?: unknown };
+      if (typeof repo === "string") add(prNumber(number), repo);
+    }
+  }
+  return out;
+}
 
 /** What an agent may ask of the checks of its run's head (`pipeline_ci_logs`, `pipeline_ci_rerun`). */
 export interface RunCodeTools {
@@ -3412,12 +3449,14 @@ export class LocalRun {
     const journal = await this.host.store.readJournal(this.runId);
     const base = journal.find((r) => r.event === "run_started")?.base_commit;
     const task = (await this.meta())?.task;
+    const pullRequests = pullRequestsOf(journal);
     return {
       runId: this.runId,
       cwd,
       ...(where?.branch === undefined ? {} : { branch: where.branch }),
       ...(typeof base === "string" ? { baseCommit: base } : {}),
       ...(task === undefined || task === "" ? {} : { task }),
+      ...(pullRequests.length === 0 ? {} : { pullRequests }),
       ...(await this.cloneRepos(cwd)),
       signal,
     };
