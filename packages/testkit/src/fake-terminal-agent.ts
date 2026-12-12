@@ -162,6 +162,9 @@ for (const line of config.startup ?? []) act(line);
 setInterval(() => {}, 1_000);
 if (process.stdin.isTTY === true) {
   const lines = createInterface({ input: process.stdin });
+  // readline passes a read error of its input (EIO once the terminal is gone) on as its own, and an unheard one
+  // ends the process: an agent that ignores the hangup must outlive it.
+  lines.on("error", () => {});
   lines.on("line", act);
   lines.on("close", () => {
     if (!config.ignoreHangup) process.exit(0);
