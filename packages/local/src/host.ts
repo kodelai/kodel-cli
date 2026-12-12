@@ -100,6 +100,7 @@ import {
   type ProjectIdentity,
   type ProposeOutcome,
   parsePipeline,
+  proposalNameProblem,
   type Question,
   type QuestionAnswer,
   type RecordStamp,
@@ -200,6 +201,7 @@ import { defaultIntegrityDir, FileIntegrity, type IntegrityStore } from "./integ
 import { MultiSnapshotter } from "./multi-snapshotter";
 import { nodeProjectOfFolder } from "./node-roots";
 import { MAX_PATCH_KB, PATCH_READ_MARGIN } from "./patch-text";
+import { pipelinePlace, withPipelineLock } from "./pipeline-store";
 import { ensureProjectIdentity, newUuid, readProjectIdentity } from "./project-identity";
 import {
   addRepositoryToWorkspace,
@@ -314,6 +316,12 @@ export interface RunHostContext {
   }[];
   /** The heads of each repository an approved id names, as the node kept them (a workspace of clones). */
   headsOf?: (id: string) => Record<string, string> | undefined;
+  /**
+   * The pull requests the run's code-host steps answered with, newest first (`repo` in a workspace of clones): where a
+   * restarted step looks for what its interrupted attempt may have done already. Only hints: each is read again from
+   * the host and checked there.
+   */
+  pullRequests?: { repo?: string; number: number }[];
   /** Aborted when the work is stopped or its time is up. */
   signal: AbortSignal;
 }
@@ -328,6 +336,37 @@ export interface RunHostAnswer {
 
 /** Does the operation of a `pr`, `ci` or `merge` node on the code host of the run's repository. */
 export type RunHostOp = (effect: RunHostEffect, ctx: RunHostContext) => Promise<RunHostAnswer>;
+
+const prNumber = (v: unknown): number | undefined =>
+  typeof v === "number" && Number.isSafeInteger(v) && v > 0 ? v : undefined;
+
+/** The pull requests a run's journal names in what its code-host steps answered, newest first, each once. */
+export function pullRequestsOf(
+  journal: readonly JournalRecord[],
+): NonNullable<RunHostContext["pullRequests"]> {
+  const out: NonNullable<RunHostContext["pullRequests"]> = [];
+  const seen = new Set<string>();
+  const add = (number: number | undefined, repo?: string) => {
+    if (number === undefined || out.length >= 50) return;
+    const key = `${repo ?? ""}#${number}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push({ ...(repo === undefined ? {} : { repo }), number });
+  };
+  for (const record of [...journal].reverse()) {
+    if (record.event !== "command_finished") continue;
+    const result = record.result as Record<string, unknown> | undefined;
+    if (result === null || typeof result !== "object") continue;
+    add(prNumber(result.number));
+    const many = Array.isArray(result.prs) ? result.prs : [];
+    for (const one of many as unknown[]) {
+      if (one === null || typeof one !== "object") continue;
+      const { repo, number } = one as { repo?: unknown; number?: unknown };
+      if (typeof repo === "string") add(prNumber(number), repo);
+    }
+  }
+  return out;
+}
 
 /** What an agent may ask of the checks of its run's head (`pipeline_ci_logs`, `pipeline_ci_rerun`). */
 export interface RunCodeTools {
@@ -1235,7 +1274,10 @@ export class LocalHost {
         if (workdir && options.pipelineCopy) {
           const target = join(workdir.path, await this.projectRel(), options.pipelineCopy.path);
           await mkdir(dirname(target), { recursive: true });
-          await this.store.replaceFile(target, options.pipelineCopy.text);
+          const copy = options.pipelineCopy;
+          await this.withPipelineFileLock(this.spec.name, () =>
+            this.store.replaceFile(target, copy.text),
+          );
         }
         const meta: RunMeta = {
           v: META_VERSION,
@@ -1354,6 +1396,24 @@ export class LocalHost {
     }
     const clones = clonesOf(identity, await realPath(this.options.root));
     return clones === undefined ? {} : { clones };
+  }
+
+  /**
+   * A write of a run into a pipeline file, under the lock a save or an accepted proposal of the same pipeline takes
+   * (`withPipelineLock`), so none of them slips between another's check and its write. A name no save can take needs
+   * no lock.
+   */
+  async withPipelineFileLock<T>(name: string, fn: () => Promise<T>): Promise<T> {
+    if (proposalNameProblem(name) !== undefined) return fn();
+    const storeRoot = this.options.storeRoot ?? `${this.options.root}/.kodel`;
+    const folder = await pipelinePlace(this.options.root, {
+      env: this.options.environment ?? process.env,
+      dataDir: storeRoot,
+    }).then(
+      (place) => place.folder,
+      () => storeRoot,
+    );
+    return withPipelineLock(folder, name, fn);
   }
 
   /**
@@ -1902,7 +1962,9 @@ export class LocalRun {
     }
     const text = await this.host.store.readSpec(this.runId, target);
     if (text === undefined) throw new KodelError("UNKNOWN_RUN", `no kept version ${target}`);
-    await this.host.store.replaceFile(where.path, text);
+    await this.host.withPipelineFileLock(spec.name, () =>
+      this.host.store.replaceFile(where.path, text),
+    );
     return { path: where.relative, hash: target };
   }
 
@@ -2150,7 +2212,11 @@ export class LocalRun {
     await this.host.store.writeSpec(this.runId, to, input.text);
     if (input.source === "proposal") {
       const where = await this.watched(state);
-      if (where) await this.host.store.replaceFile(where.path, input.text);
+      if (where) {
+        await this.host.withPipelineFileLock(before.name, () =>
+          this.host.store.replaceFile(where.path, input.text),
+        );
+      }
     }
     const decision = await this.apply({
       type: "pipeline_accepted",
@@ -3412,12 +3478,14 @@ export class LocalRun {
     const journal = await this.host.store.readJournal(this.runId);
     const base = journal.find((r) => r.event === "run_started")?.base_commit;
     const task = (await this.meta())?.task;
+    const pullRequests = pullRequestsOf(journal);
     return {
       runId: this.runId,
       cwd,
       ...(where?.branch === undefined ? {} : { branch: where.branch }),
       ...(typeof base === "string" ? { baseCommit: base } : {}),
       ...(task === undefined || task === "" ? {} : { task }),
+      ...(pullRequests.length === 0 ? {} : { pullRequests }),
       ...(await this.cloneRepos(cwd)),
       signal,
     };
@@ -4782,8 +4850,17 @@ export class LocalRun {
         // An approval is of the commit the person saw (TASK-WS): one that moved between the look and this write (a
         // run or a session sharing the workspace committed) is refused here, under the run's lock, not approved unseen.
         if (decision === "approved" && head !== undefined) {
-          const now = await this.head().catch(() => undefined);
-          if (now !== undefined && now !== head) {
+          // A commit that cannot be read now (git fails, the worktree is gone) is not the one the person saw.
+          const now = await this.head().catch((error: unknown) =>
+            error instanceof Error ? error : new Error(String(error)),
+          );
+          if (now === undefined || now instanceof Error) {
+            return new KodelError(
+              "INVALID_ARGUMENTS",
+              `the run's commit cannot be read now (you saw ${head.slice(0, 12)})${now instanceof Error ? `: ${scrubHome(now.message, this.host.options.storage)}` : ""}; look again`,
+            );
+          }
+          if (now !== head) {
             return new KodelError(
               "INVALID_ARGUMENTS",
               `the run's commit moved since you looked (you saw ${head.slice(0, 12)}, it is now at ${now.slice(0, 12)}): look again`,

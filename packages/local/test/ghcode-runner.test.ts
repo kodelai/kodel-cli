@@ -9,7 +9,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { RunHostEffect } from "@kodel-ai/pipeline-core";
+import type { JournalRecord, RunHostEffect } from "@kodel-ai/pipeline-core";
 import {
   BUNDLED_GITHUB_ENTRY,
   type CodeHostRunner,
@@ -22,6 +22,7 @@ import {
   type RunHostContext,
   tokenRemote,
 } from "../src";
+import { pullRequestsOf } from "../src/host";
 import { ProjectSecrets } from "../src/project-secrets";
 import { HARDENED_GIT } from "../src/workspace-clones";
 import { type FakeGitHub, startFakeGitHub } from "./helpers/fake-github";
@@ -319,6 +320,82 @@ describe("ghcode: the code host runner", () => {
     expect(merged.result).toMatchObject({ number: 1, sha: "c".repeat(40) });
     expect(pr.draft).toBe(false);
     expect(pr.merged).toBe(true);
+  }, 30_000);
+
+  test("left_ci_red_checks_of_a_branch_that_requires_none_do_not_pass", async () => {
+    fake.reset();
+    const c = checkout();
+    const s = fake.state;
+    // No protection and no rulesets: the host says, truthfully, that nothing is required (a 404).
+    s.checkRuns[c.head] = [
+      { id: 2, name: "build", status: "completed", conclusion: "failure" },
+      { id: 3, name: "lint", status: "completed", conclusion: "success" },
+    ];
+    const red = await runner(c.root).op(effect("ci"), ctx(c));
+    expect(red.outcome).toBe("required_failed");
+    expect(red.reason).toContain("build (failure)");
+    expect(red.result).toMatchObject({ required_known: true });
+    s.checkRuns[c.head] = [
+      { id: 2, name: "build", status: "completed", conclusion: "success" },
+      { id: 3, name: "lint", status: "completed", conclusion: "success" },
+    ];
+    expect((await runner(c.root).op(effect("ci"), ctx(c))).outcome).toBe("all_passed");
+  }, 30_000);
+
+  test("left_a_restarted_merge_answers_the_merge_its_interrupted_attempt_made", async () => {
+    fake.reset();
+    const c = checkout();
+    const r = runner(c.root);
+    await r.op(effect("pr", { draft: true }), ctx(c));
+    const pr = fake.state.pulls[0];
+    if (!pr) throw new Error("no pull request");
+    pr.head.sha = c.head;
+    const approved = { method: "squash", ready: true, approved_head: c.head };
+    expect((await r.op(effect("merge", approved), ctx(c))).outcome).toBe("passed");
+    const puts = () => fake.state.requests.filter((q) => q.startsWith("PUT")).length;
+    const before = puts();
+    const known = { ...ctx(c), pullRequests: [{ number: 1 }] };
+    // Its answer was lost; the step is issued again.
+    const again = await r.op({ ...effect("merge", approved), restart: true }, known);
+    expect(again.outcome).toBe("passed");
+    expect(again.result).toMatchObject({ number: 1, head_sha: c.head, before_restart: true });
+    expect(puts()).toBe(before);
+    // Not a restart, or a merge at another head than the approved one: nothing to answer for.
+    expect((await r.op(effect("merge", approved), known)).outcome).toBe("failed");
+    const other = { ...approved, approved_head: "e".repeat(40) };
+    expect((await r.op({ ...effect("merge", other), restart: true }, known)).outcome).toBe(
+      "failed",
+    );
+  }, 30_000);
+
+  test("left_the_pull_requests_of_a_run_come_from_its_code_host_answers", () => {
+    const rec = (result: unknown, event = "command_finished") =>
+      ({ event, result }) as unknown as JournalRecord;
+    expect(
+      pullRequestsOf([
+        rec({ number: 1, url: "u" }),
+        rec({ number: 9 }, "step_completed"),
+        rec({
+          prs: [
+            { repo: "api", number: 4 },
+            { repo: "web", number: "5" },
+          ],
+        }),
+        rec({ number: 2 }),
+        rec({ number: 1 }),
+      ]),
+    ).toEqual([{ number: 1 }, { number: 2 }, { repo: "api", number: 4 }]);
+  });
+
+  test("left_a_restarted_pr_reuses_the_open_pull_request_of_the_branch", async () => {
+    fake.reset();
+    const c = checkout();
+    const r = runner(c.root);
+    expect((await r.op(effect("pr"), ctx(c))).outcome).toBe("passed");
+    const again = await r.op({ ...effect("pr"), restart: true }, ctx(c));
+    expect(again.outcome).toBe("passed");
+    expect(again.result).toMatchObject({ number: 1, opened: false });
+    expect(fake.state.pulls).toHaveLength(1);
   }, 30_000);
 
   test("ghcode_ci_tools_read_logs_and_rerun_of_a_head", async () => {

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,7 +20,17 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
-const HEAD = "c".repeat(40);
+/** A commit in the run's folder: an approval is of the commit the run is at, which git must be able to read. */
+const commitIn = (cwd: string): string => {
+  const git = (...args: string[]) =>
+    execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], {
+      cwd,
+      encoding: "utf8",
+    }).trim();
+  git("init", "-q", "-b", "main");
+  git("commit", "-q", "--allow-empty", "-m", "one");
+  return git("rev-parse", "HEAD");
+};
 const secret = ["AKIA", "IOSFODNN7EXAMPLE"].join("");
 
 const spec = (ciTimeout = 600) =>
@@ -66,6 +77,7 @@ describe("ghcode: the host dispatches run_host", () => {
   });
 
   test("ghcode_a_fake_code_host_routes_every_step_and_merge_gets_the_approved_head", async () => {
+    const HEAD = commitIn(dir);
     const calls: { effect: RunHostEffect; ctx: RunHostContext }[] = [];
     const answers: Record<string, RunHostAnswer> = {
       pr: { outcome: "passed", result: { number: 7, note: `token ${secret}` } },

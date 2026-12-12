@@ -16,6 +16,7 @@ import {
 } from "@kodel-ai/pipeline-core";
 import {
   LOCAL_SOURCE,
+  type ProjectSettings,
   type TaskSourcePolicy,
   type TaskSourceSettings,
 } from "@kodel-ai/pipeline-core/node";
@@ -32,8 +33,9 @@ import {
   type TrustSummary,
   type TrustVia,
 } from "@kodel-ai/pipeline-core/plugins";
+import { updateProjectSettings } from "../project-identity";
 import { ProjectSecrets } from "../project-secrets";
-import { projectHome, readProjectSettings, writeProjectSettings } from "../project-settings";
+import { projectHome, readProjectSettings } from "../project-settings";
 import { resolveBase } from "../storage-paths";
 import { fetchGitSource } from "./git-source";
 import {
@@ -234,8 +236,24 @@ export async function addPluginSource(place: PluginPlace, input: AddPlugin): Pro
     from = parseFrom(input.folder as string);
     id = (await inspectPlugin(place.store.sourceDir("", from))).manifest.id;
   }
-  const settings = await readProjectSettings(place.home);
   const kind = pluginKind(id);
+  // Read, checked and written under the settings' lock: a change made meanwhile is not written over.
+  await updateProjectSettings(place.home, (settings) =>
+    addedSource(place, input, { id, kind, from }, settings),
+  );
+  const status = (await pluginStatuses(place)).find((s) => s.id === id);
+  if (!status)
+    throw new KodelError("PLUGIN_NOT_FOUND", `plugin "${id}" was added but cannot be read back`);
+  return status;
+}
+
+/** The settings with the plugin's source added or replaced, its policies set at the node. */
+async function addedSource(
+  place: PluginPlace,
+  input: AddPlugin,
+  { id, kind, from }: { id: string; kind: string; from: PluginFrom },
+  settings: ProjectSettings,
+): Promise<ProjectSettings> {
   const others = settings.tasks.sources.filter((s) => s.kind !== kind);
   const previous = settings.tasks.sources.find((s) => s.kind === kind);
   const next: Record<string, unknown> = {
@@ -288,14 +306,10 @@ export async function addPluginSource(place: PluginPlace, input: AddPlugin): Pro
   if (Object.keys(given).length > 0) {
     await setSourcePolicies(place.base, place.project, kind, given, by, now);
   }
-  await writeProjectSettings(place.home, {
+  return {
     ...settings,
     tasks: { ...settings.tasks, sources: [...others, next as unknown as TaskSourceSettings] },
-  });
-  const status = (await pluginStatuses(place)).find((s) => s.id === id);
-  if (!status)
-    throw new KodelError("PLUGIN_NOT_FOUND", `plugin "${id}" was added but cannot be read back`);
-  return status;
+  };
 }
 
 /**
@@ -321,19 +335,20 @@ export async function setPluginOptions(
   id: string,
   options: Record<string, unknown>,
 ): Promise<PluginStatus> {
-  const settings = await readProjectSettings(place.home);
   const kind = pluginKind(id);
-  const source = settings.tasks.sources.find((s) => s.kind === kind);
-  if (!source)
-    throw new KodelError("PLUGIN_NOT_FOUND", `no source of this project is the plugin "${id}"`);
-  const next = { ...source, options };
-  await place.store.inspect(place.project, id, entryOf(next));
-  await writeProjectSettings(place.home, {
-    ...settings,
-    tasks: {
-      ...settings.tasks,
-      sources: settings.tasks.sources.map((s) => (s.kind === kind ? next : s)),
-    },
+  await updateProjectSettings(place.home, async (settings) => {
+    const source = settings.tasks.sources.find((s) => s.kind === kind);
+    if (!source)
+      throw new KodelError("PLUGIN_NOT_FOUND", `no source of this project is the plugin "${id}"`);
+    const next = { ...source, options };
+    await place.store.inspect(place.project, id, entryOf(next));
+    return {
+      ...settings,
+      tasks: {
+        ...settings.tasks,
+        sources: settings.tasks.sources.map((s) => (s.kind === kind ? next : s)),
+      },
+    };
   });
   const status = (await pluginStatuses(place)).find((s) => s.id === id);
   if (!status) throw new KodelError("PLUGIN_NOT_FOUND", `plugin "${id}" cannot be read back`);
@@ -342,20 +357,18 @@ export async function setPluginOptions(
 
 /** Remove the plugin's source and its trust record; the project's secrets stay, they may serve others. */
 export async function removePluginSource(place: PluginPlace, id: string): Promise<void> {
-  const settings = await readProjectSettings(place.home);
   const kind = pluginKind(id);
-  if (!settings.tasks.sources.some((s) => s.kind === kind)) {
-    throw new KodelError("PLUGIN_NOT_FOUND", `no source of this project is the plugin "${id}"`);
-  }
-  const sources = settings.tasks.sources.filter((s) => s.kind !== kind);
-  const removed = settings.tasks.sources.find((s) => s.kind === kind);
-  const defaultCreate =
-    removed && settings.tasks.default_create === removed.name
-      ? "local"
-      : settings.tasks.default_create;
-  await writeProjectSettings(place.home, {
-    ...settings,
-    tasks: { ...settings.tasks, sources, default_create: defaultCreate },
+  await updateProjectSettings(place.home, (settings) => {
+    if (!settings.tasks.sources.some((s) => s.kind === kind)) {
+      throw new KodelError("PLUGIN_NOT_FOUND", `no source of this project is the plugin "${id}"`);
+    }
+    const sources = settings.tasks.sources.filter((s) => s.kind !== kind);
+    const removed = settings.tasks.sources.find((s) => s.kind === kind);
+    const defaultCreate =
+      removed && settings.tasks.default_create === removed.name
+        ? "local"
+        : settings.tasks.default_create;
+    return { ...settings, tasks: { ...settings.tasks, sources, default_create: defaultCreate } };
   });
   await place.store.removeTrust(place.project, id);
   await removeSourcePolicies(place.base, place.project, kind);

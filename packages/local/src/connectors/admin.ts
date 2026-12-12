@@ -12,8 +12,9 @@ import {
   KodelError,
 } from "@kodel-ai/pipeline-core";
 import { readRegistry } from "../node/registry-file";
+import { updateProjectSettings } from "../project-identity";
 import { ProjectSecrets } from "../project-secrets";
-import { projectHome, readProjectSettings, writeProjectSettings } from "../project-settings";
+import { projectHome, readProjectSettings } from "../project-settings";
 import { commandSandbox } from "../sandbox";
 import { resolveBase } from "../storage-paths";
 import { LocalConnectorSource } from "./source";
@@ -80,25 +81,24 @@ export async function grantConnector(
       `no connector "${id}" in the node's catalog (kodel connector ls)`,
     );
   }
-  const settings = await readProjectSettings(place.home);
-  await writeProjectSettings(place.home, {
+  await updateProjectSettings(place.home, (settings) => ({
     ...settings,
     connectors: { ...(settings.connectors ?? {}), [id]: grant },
-  });
+  }));
 }
 
 /** Take a grant away; whether there was one. */
 export async function revokeConnector(place: ConnectorPlace, id: string): Promise<boolean> {
-  const settings = await readProjectSettings(place.home);
-  const grants = { ...(settings.connectors ?? {}) };
-  if (grants[id] === undefined) return false;
-  delete grants[id];
-  const { connectors: _, ...rest } = settings;
-  await writeProjectSettings(
-    place.home,
-    Object.keys(grants).length === 0 ? rest : { ...rest, connectors: grants },
-  );
-  return true;
+  let had = false;
+  await updateProjectSettings(place.home, (settings) => {
+    const grants = { ...(settings.connectors ?? {}) };
+    if (grants[id] === undefined) return settings;
+    had = true;
+    delete grants[id];
+    const { connectors: _, ...rest } = settings;
+    return Object.keys(grants).length === 0 ? rest : { ...rest, connectors: grants };
+  });
+  return had;
 }
 
 /**

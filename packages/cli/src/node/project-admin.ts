@@ -43,6 +43,8 @@ import {
   SAFE_CONFIG,
   setProjectsFolder,
   taskStoreRoot,
+  updateProjectSettings,
+  withSettingsLock,
   writeProjectSettings,
 } from "@kodel-ai/local";
 import {
@@ -910,11 +912,10 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
           const found = await homeOf(entry.id);
           if (!found.ok) throw new Error(found.message);
           const { home } = found;
-          const current = await readProjectSettings(home);
-          await writeProjectSettings(home, {
+          await updateProjectSettings(home, (current) => ({
             ...current,
             sync: { ...current.sync, enabled: true },
-          });
+          }));
         } catch {
           // The project is added all the same; the person turns sync on in its settings.
         }
@@ -1242,94 +1243,99 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
       if (!found.ok) return found;
       const { home } = found;
       try {
-        const current = await readProjectSettings(home);
-        const change = parsed.data.tasks ?? {};
-        const limits = parsed.data.agents ?? {};
-        const max = limits.max === undefined ? current.agents.max : (limits.max ?? undefined);
-        // Who the project is is the machine's; of its repositories the person sets only the branch work starts from.
-        const branches = parsed.data.repositories ?? [];
-        const project = current.project;
-        if (branches.length > 0 && project === undefined) {
-          return fail(422, "settings_invalid", "the project has no repositories yet");
-        }
-        for (const b of branches) {
-          if (!project?.repositories.some((r) => r.name === b.name)) {
-            return fail(
-              422,
-              "settings_invalid",
-              `repositories: the project has no repository "${b.name}"`,
+        // One step under the settings' lock: a change another writer made meanwhile is never written over.
+        return await withSettingsLock(home, async () => {
+          const current = await readProjectSettings(home);
+          const change = parsed.data.tasks ?? {};
+          const limits = parsed.data.agents ?? {};
+          const max = limits.max === undefined ? current.agents.max : (limits.max ?? undefined);
+          // Who the project is is the machine's; of its repositories the person sets only the branch work starts from.
+          const branches = parsed.data.repositories ?? [];
+          const project = current.project;
+          if (branches.length > 0 && project === undefined) {
+            return fail(422, "settings_invalid", "the project has no repositories yet");
+          }
+          for (const b of branches) {
+            if (!project?.repositories.some((r) => r.name === b.name)) {
+              return fail(
+                422,
+                "settings_invalid",
+                `repositories: the project has no repository "${b.name}"`,
+              );
+            }
+          }
+          const next: ProjectSettings = parseProjectSettings({
+            version: current.version,
+            ...(project === undefined
+              ? {}
+              : {
+                  project: {
+                    ...project,
+                    repositories: project.repositories.map((r) => {
+                      const given = branches.find((b) => b.name === r.name);
+                      return given === undefined
+                        ? r
+                        : { ...r, default_branch: given.default_branch };
+                    }),
+                  },
+                }),
+            tasks: {
+              store: change.store ?? current.tasks.store,
+              // The policies of a source are not changed here (`POST …/sources/{source}/policies` does): what the
+              // settings hold of them stays as it was, so a trust that pins them is not broken by a change of another key.
+              sources:
+                change.sources?.map((given) => {
+                  const was = current.tasks.sources.find((s) => s.kind === given.kind);
+                  return was === undefined
+                    ? given
+                    : { ...given, create: was.create, transition: was.transition };
+                }) ?? current.tasks.sources,
+              default_create: change.default_create ?? current.tasks.default_create,
+            },
+            agents: {
+              ...(max === undefined ? {} : { max }),
+              max_runs: limits.max_runs ?? current.agents.max_runs,
+              max_parallel: limits.max_parallel ?? current.agents.max_parallel,
+            },
+            ...((parsed.data.pipelines?.store ?? current.pipelines.store) === undefined
+              ? {}
+              : { pipelines: { store: parsed.data.pipelines?.store ?? current.pipelines.store } }),
+            sync: {
+              enabled: parsed.data.sync?.enabled ?? current.sync.enabled,
+              interval_s: parsed.data.sync?.interval_s ?? current.sync.interval_s,
+            },
+            // The grants of connectors are changed by their own calls; a save of the rest keeps them.
+            ...(current.connectors === undefined ? {} : { connectors: current.connectors }),
+          });
+          // Checked as the tracker reads it: a kind this node does not know, or a block it refuses, is not written.
+          const kinds = createTaskRegistry(taskStoreRoot(home, next));
+          for (const source of next.tasks.sources) {
+            // A plugin's source is checked by the plugin layer (its manifest, its options, its trust), not here.
+            if (source.kind.startsWith("plugin:") && source.from !== undefined) continue;
+            try {
+              await kinds.create(source.kind, {
+                options: source.options,
+                ...(source.prefix === undefined ? {} : { prefix: source.prefix }),
+                clock: now,
+                random: Math.random,
+              });
+            } catch (error) {
+              if (!(error instanceof KodelError)) throw error;
+              throw new KodelError(error.code, `tasks.sources (${source.name}): ${error.message}`);
+            }
+          }
+          const before = await pipelinePlace(home.root, { home });
+          const written = await writeProjectSettings(home, next);
+          // At the person's word, the pipelines of the place left are copied into the new one when it has none.
+          const to = parsed.data.pipelines?.store;
+          if (parsed.data.pipelines?.bring === true && to !== undefined && to !== before.store) {
+            await bringPipelines(
+              before.store === "home" ? before.homeDir : before.projectDir,
+              to === "home" ? before.homeDir : before.projectDir,
             );
           }
-        }
-        const next: ProjectSettings = parseProjectSettings({
-          version: current.version,
-          ...(project === undefined
-            ? {}
-            : {
-                project: {
-                  ...project,
-                  repositories: project.repositories.map((r) => {
-                    const given = branches.find((b) => b.name === r.name);
-                    return given === undefined ? r : { ...r, default_branch: given.default_branch };
-                  }),
-                },
-              }),
-          tasks: {
-            store: change.store ?? current.tasks.store,
-            // The policies of a source are not changed here (`POST …/sources/{source}/policies` does): what the
-            // settings hold of them stays as it was, so a trust that pins them is not broken by a change of another key.
-            sources:
-              change.sources?.map((given) => {
-                const was = current.tasks.sources.find((s) => s.kind === given.kind);
-                return was === undefined
-                  ? given
-                  : { ...given, create: was.create, transition: was.transition };
-              }) ?? current.tasks.sources,
-            default_create: change.default_create ?? current.tasks.default_create,
-          },
-          agents: {
-            ...(max === undefined ? {} : { max }),
-            max_runs: limits.max_runs ?? current.agents.max_runs,
-            max_parallel: limits.max_parallel ?? current.agents.max_parallel,
-          },
-          ...((parsed.data.pipelines?.store ?? current.pipelines.store) === undefined
-            ? {}
-            : { pipelines: { store: parsed.data.pipelines?.store ?? current.pipelines.store } }),
-          sync: {
-            enabled: parsed.data.sync?.enabled ?? current.sync.enabled,
-            interval_s: parsed.data.sync?.interval_s ?? current.sync.interval_s,
-          },
-          // The grants of connectors are changed by their own calls; a save of the rest keeps them.
-          ...(current.connectors === undefined ? {} : { connectors: current.connectors }),
+          return { ok: true as const, ...(await viewOfSettings(home, written)) };
         });
-        // Checked as the tracker reads it: a kind this node does not know, or a block it refuses, is not written.
-        const kinds = createTaskRegistry(taskStoreRoot(home, next));
-        for (const source of next.tasks.sources) {
-          // A plugin's source is checked by the plugin layer (its manifest, its options, its trust), not here.
-          if (source.kind.startsWith("plugin:") && source.from !== undefined) continue;
-          try {
-            await kinds.create(source.kind, {
-              options: source.options,
-              ...(source.prefix === undefined ? {} : { prefix: source.prefix }),
-              clock: now,
-              random: Math.random,
-            });
-          } catch (error) {
-            if (!(error instanceof KodelError)) throw error;
-            throw new KodelError(error.code, `tasks.sources (${source.name}): ${error.message}`);
-          }
-        }
-        const before = await pipelinePlace(home.root, { home });
-        const written = await writeProjectSettings(home, next);
-        // At the person's word, the pipelines of the place left are copied into the new one when it has none.
-        const to = parsed.data.pipelines?.store;
-        if (parsed.data.pipelines?.bring === true && to !== undefined && to !== before.store) {
-          await bringPipelines(
-            before.store === "home" ? before.homeDir : before.projectDir,
-            to === "home" ? before.homeDir : before.projectDir,
-          );
-        }
-        return { ok: true, ...(await viewOfSettings(home, written)) };
       } catch (error) {
         return settingsRefusal(error);
       }
