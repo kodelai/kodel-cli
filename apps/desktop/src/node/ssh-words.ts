@@ -77,20 +77,49 @@ export function blocker(facts: SshFacts): string | undefined {
   return undefined;
 }
 
-/** What the server has, one line each. */
-export function factLines(facts: SshFacts): string[] {
-  return [
-    `${facts.os} ${facts.arch}, user ${facts.user}`,
-    facts.node === "" ? "Node.js: not there, the app installs it" : `Node.js ${facts.node}`,
-    facts.git === "" ? "git: not there (the node needs it for projects)" : facts.git,
+/** One thing the server has, as a row of a checklist: ready, a caveat, what stops it, or what the installer adds. */
+export interface FactRow {
+  state: "ok" | "warn" | "fail" | "todo";
+  name: string;
+  text?: string;
+}
+
+/** What the server has, as a checklist. Sudo is listed only while linger is off: it is asked for linger only. */
+export function factRows(facts: SshFacts): FactRow[] {
+  const system = `${facts.os || "Unknown system"} ${facts.arch}`.trim();
+  const rows: FactRow[] = [
+    blocker(facts) === undefined
+      ? { state: "ok", name: `${system}, systemd --user`, text: `signed in as ${facts.user}` }
+      : { state: "fail", name: system, text: blocker(facts) },
+    facts.node === ""
+      ? { state: "todo", name: "Node.js", text: "not there: the installer adds it" }
+      : { state: "ok", name: `Node.js ${facts.node}` },
+    facts.git === ""
+      ? { state: "warn", name: "git", text: "not there: the node needs it to work on projects" }
+      : { state: "ok", name: facts.git.replace(/^git version /, "git ") },
     facts.kodel === ""
-      ? "kodel: not there"
-      : `kodel ${facts.kodel}${facts.nodeRunning ? ", a node runs" : ""}`,
+      ? { state: "todo", name: "kodel", text: "not there: the installer adds it" }
+      : {
+          state: "ok",
+          name: `kodel ${facts.kodel}`,
+          ...(facts.nodeRunning ? { text: "a node runs" } : {}),
+        },
     facts.linger
-      ? "linger is on: a node runs after logout and reboot"
-      : "linger is off: a node would stop when you log out",
-    facts.admin ? "you may use sudo here (your groups say so)" : "you are not in a sudo group",
+      ? { state: "ok", name: "Linger", text: "a node runs after logout and reboot" }
+      : { state: "warn", name: "Linger is off", text: "a node would stop when you log out" },
   ];
+  if (!facts.linger) {
+    rows.push(
+      facts.admin
+        ? { state: "ok", name: "sudo", text: "your groups let you use it: it can turn linger on" }
+        : {
+            state: "todo",
+            name: "sudo",
+            text: "you are in no sudo group: the installer tries it all the same",
+          },
+    );
+  }
+  return rows;
 }
 
 /** The steps of the installation, in order, with their names. */

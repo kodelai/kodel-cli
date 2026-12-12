@@ -386,13 +386,6 @@
   font-size: 12px;
   overflow-wrap: anywhere;
 }
-.ssh-facts ul {
-  margin: 0;
-  padding-left: 18px;
-  font-size: 13px;
-  display: grid;
-  gap: 2px;
-}
 .ssh-way {
   display: grid;
   gap: 6px;
@@ -440,17 +433,48 @@
   align-items: flex-start;
   gap: 10px;
 }
+.ssh-steps li {
+  align-items: center;
+}
 .ssh-mark {
-  width: 18px;
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  width: 16px;
+  height: 16px;
   flex: none;
-  text-align: center;
+  border-radius: 50%;
   color: var(--ws-faint);
+}
+.ssh-steps li[data-state="wait"] .ssh-mark {
+  border: 1.5px solid var(--ws-line-2);
+}
+.ssh-steps li[data-state="todo"] .ssh-mark {
+  border: 1.5px solid var(--ws-faint);
+}
+.ssh-steps li[data-state="wait"] .ws-pn {
+  color: var(--ws-muted);
+}
+/* A ring with one side lit, turning. */
+.ssh-steps li[data-state="run"] .ssh-mark {
+  border: 2px solid var(--ws-line-2);
+  border-top-color: var(--ws-ink);
+  animation: ssh-spin 0.8s linear infinite;
+}
+@keyframes ssh-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ssh-steps li[data-state="run"] .ssh-mark {
+    animation-duration: 2.4s;
+  }
 }
 .ssh-steps li[data-state="ok"] .ssh-mark {
   color: var(--ws-done);
 }
-.ssh-steps li[data-state="warn"] .ssh-mark,
-.ssh-steps li[data-state="run"] .ssh-mark {
+.ssh-steps li[data-state="warn"] .ssh-mark {
   color: var(--ws-wait);
 }
 .ssh-steps li[data-state="fail"] .ssh-mark {

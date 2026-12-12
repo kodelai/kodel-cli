@@ -16,7 +16,7 @@ import {
   authHelp,
   blocker,
   closestHost,
-  factLines,
+  factRows,
   lingerHelp,
   listenOk,
   STEPS,
@@ -85,12 +85,18 @@ test("tasknshz_only_linux_with_systemd_is_installed_on", () => {
   expect(blocker(facts)).toBeUndefined();
   expect(blocker({ ...facts, os: "Darwin" })).toContain("macOS");
   expect(blocker({ ...facts, systemd: false })).toContain("systemd");
-  expect(factLines(facts)).toContain("Node.js: not there, the app installs it");
-  expect(factLines({ ...facts, kodel: "0.1.0", nodeRunning: true })).toContain(
-    "kodel 0.1.0, a node runs",
-  );
-  expect(factLines(facts)).toContain("you may use sudo here (your groups say so)");
-  expect(factLines({ ...facts, admin: false })).toContain("you are not in a sudo group");
+  const row = (f: SshFacts, name: string) => factRows(f).find((r) => r.name.startsWith(name));
+  expect(row(facts, "Node.js")?.state).toBe("todo");
+  expect(row({ ...facts, kodel: "0.1.0", nodeRunning: true }, "kodel")).toEqual({
+    state: "ok",
+    name: "kodel 0.1.0",
+    text: "a node runs",
+  });
+  expect(row({ ...facts, git: "" }, "git")?.state).toBe("warn");
+  expect(row({ ...facts, os: "Darwin" }, "Darwin")?.state).toBe("fail");
+  expect(row(facts, "sudo")?.state).toBe("ok");
+  expect(row({ ...facts, admin: false }, "sudo")?.state).toBe("todo");
+  expect(row({ ...facts, linger: true }, "sudo")).toBeUndefined();
   expect(STEPS.map((s) => s.step)).toEqual([
     "node",
     "kodel",

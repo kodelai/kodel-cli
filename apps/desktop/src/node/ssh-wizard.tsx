@@ -26,7 +26,7 @@ import {
   authHelp,
   blocker,
   closestHost,
-  factLines,
+  factRows,
   lingerHelp,
   listenOk,
   STEPS,
@@ -110,6 +110,37 @@ function HostField(props: { hosts: string[]; value: string; onInput(value: strin
             </button>
           ))}
         </span>
+      ) : null}
+    </span>
+  );
+}
+
+/** The mark of a step of the installation: a ring that waits, one that turns while it runs, then how it ended. */
+function StepMark(props: { state: string }) {
+  const label =
+    { wait: "waiting", todo: "to install", run: "running" }[props.state as string] ?? props.state;
+  const path =
+    props.state === "ok"
+      ? "M4.5 8.2l2.3 2.3 4.7-4.9"
+      : props.state === "warn"
+        ? "M8 4.6v4.2M8 11.2v.2"
+        : props.state === "fail"
+          ? "M5.4 5.4l5.2 5.2M10.6 5.4l-5.2 5.2"
+          : undefined;
+  return (
+    <span class="ssh-mark" role="img" aria-label={label}>
+      {path ? (
+        <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+          <circle cx="8" cy="8" r="8" fill="currentColor" />
+          <path
+            d={path}
+            fill="none"
+            stroke="var(--ws-bg)"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          />
+        </svg>
       ) : null}
     </span>
   );
@@ -325,14 +356,17 @@ export function SshWizard(props: {
             </div>
           ) : null}
           {probe?.facts ? (
-            <div class="ssh-facts" id="ssh-facts">
-              <ul>
-                {factLines(probe.facts).map((line) => (
-                  <li key={line}>{line}</li>
-                ))}
-              </ul>
-              {stop ? <p class="bad">{stop}</p> : null}
-            </div>
+            <ol class="ssh-steps" id="ssh-facts">
+              {factRows(probe.facts).map((row) => (
+                <li key={row.name} data-state={row.state}>
+                  <StepMark state={row.state} />
+                  <span class="ws-pt">
+                    <span class="ws-pn">{row.name}</span>
+                    {row.text ? <span class="ws-ps">{row.text}</span> : null}
+                  </span>
+                </li>
+              ))}
+            </ol>
           ) : null}
           <div class="ws-ap-acts">
             <span />
@@ -477,17 +511,7 @@ export function SshWizard(props: {
               const at = states[s.step];
               return (
                 <li key={s.step} data-step={s.step} data-state={at?.state ?? "wait"}>
-                  <span class="ssh-mark">
-                    {at === undefined
-                      ? "·"
-                      : at.state === "ok"
-                        ? "✓"
-                        : at.state === "warn"
-                          ? "!"
-                          : at.state === "fail"
-                            ? "✕"
-                            : "…"}
-                  </span>
+                  <StepMark state={at?.state ?? "wait"} />
                   <span class="ws-pt">
                     <span class="ws-pn">{s.name}</span>
                     {at && at.text !== "" && at.text !== s.name ? (
