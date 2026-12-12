@@ -6,11 +6,12 @@
  */
 import { beforeAll, describe, expect, test } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { ensureBuilt } from "./built";
 
 const REPO = resolve(import.meta.dir, "..", "..");
 const ARTIFACT = join(REPO, "packages", "cli", "dist", "kodel.js");
@@ -75,13 +76,7 @@ fi
 
 describe("TASK-F8Y4 a check of kind agent on the built binary", () => {
   beforeAll(() => {
-    const built = spawnSync("bun", ["run", "build"], {
-      cwd: REPO,
-      stdio: "pipe",
-      encoding: "utf8",
-    });
-    if (built.status !== 0) throw new Error(`the build failed: ${built.stdout}${built.stderr}`);
-    if (!existsSync(ARTIFACT)) throw new Error(`the build left no ${ARTIFACT}`);
+    ensureBuilt(REPO, ARTIFACT);
   }, 180_000);
 
   test("key_reviewer_runs_from_the_built_artifact", async () => {

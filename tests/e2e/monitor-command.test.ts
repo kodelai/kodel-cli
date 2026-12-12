@@ -2,17 +2,18 @@
  * `kodel monitor` on the built binary, on plain Node (TASK-VAKC): what the unit tests cannot show. The
  * output goes into a real pipe (more than the pipe holds, a reader that is slow, a reader that leaves),
  * the process that started the command goes away, and a real file-system event wakes the watch before
- * its safety look. Like the other tests of this folder, it builds `packages/cli/dist/kodel.js` itself
- * (CI runs `bun test` before `bun run build`).
+ * its safety look. Like the other tests of this folder, it builds `packages/cli/dist/kodel.js` first
+ * (`./built.ts`).
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { type ChildProcessWithoutNullStreams, spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { shellQuote } from "../../packages/cli/src/claude-worker";
 import { LocalPipelineHost, monitorDeps } from "../../packages/local/src";
 import { emptyMonitorBase, encodeCursorBase } from "../../packages/pipeline-core/src";
+import { ensureBuilt } from "./built";
 
 const REPO = resolve(import.meta.dir, "..", "..");
 const ARTIFACT = join(REPO, "packages", "cli", "dist", "kodel.js");
@@ -105,15 +106,7 @@ type Json = Record<string, unknown>;
 
 describe("vakc kodel monitor on the built binary", () => {
   beforeAll(() => {
-    const built = spawnSync("bun", ["run", "build"], {
-      cwd: REPO,
-      stdio: "pipe",
-      encoding: "utf8",
-    });
-    if (built.status !== 0) {
-      throw new Error(`the build failed: ${built.stdout}${built.stderr}`);
-    }
-    if (!existsSync(ARTIFACT)) throw new Error(`the build left no ${ARTIFACT}`);
+    ensureBuilt(REPO, ARTIFACT);
   }, 120_000);
 
   test("vakc_monitor_on_the_built_binary", async () => {

@@ -404,16 +404,22 @@ describe("a patch is not influenced by what the agent wrote into the repository"
 
   test("t36tw_hardening_private_dir_is_removed", async () => {
     const { s, before, after } = await states();
-    const listing = () =>
-      readdirSync(tmpdir()).filter(
-        (n) => n.startsWith("kodel-patch-") && !n.startsWith("kodel-patch-test-"),
-      );
-    const was = listing();
-    await patchBetween(s.root, before, after, { maxBytes: MAX });
-    await expect(patchBetween(s.root, before, "0".repeat(40), { maxBytes: MAX })).rejects.toThrow();
-    // Other kodel processes on the machine share the temporary folder and may remove their own folders
-    // meanwhile: only a folder that was not there before would be ours.
-    expect(listing().filter((n) => !was.includes(n))).toEqual([]);
+    // A temporary folder of its own: other tests and processes on the machine make and remove theirs in the shared
+    // one meanwhile. `tmpdir()` reads TMPDIR at each call, and the variable is this file's process alone.
+    const own = await mkdtemp(join(tmpdir(), "kodel-patch-test-own-"));
+    const shared = process.env.TMPDIR;
+    process.env.TMPDIR = own;
+    try {
+      await patchBetween(s.root, before, after, { maxBytes: MAX });
+      await expect(
+        patchBetween(s.root, before, "0".repeat(40), { maxBytes: MAX }),
+      ).rejects.toThrow();
+      expect(readdirSync(own)).toEqual([]);
+    } finally {
+      if (shared === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = shared;
+      await rm(own, { recursive: true, force: true });
+    }
   });
 
   test("t36tw_hardening_tree_id_option_injection", async () => {
