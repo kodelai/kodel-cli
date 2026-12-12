@@ -33,10 +33,15 @@ fn failed(message: impl Into<String>) -> CommandError {
     CommandError::new(SSH_FAILED, message)
 }
 
-/// The aliases of `~/.ssh/config`, for the field's suggestions: only the names of its `Host` lines are read.
+/// The aliases of `~/.ssh/config` (or of the file [`ssh::CONFIG_ENV`] names), for the field's suggestions: only the
+/// names of its `Host` lines are read.
 #[tauri::command]
 pub fn ssh_hosts() -> Vec<String> {
-    std::fs::read_to_string(home().join(".ssh").join("config"))
+    let config = match ssh::config_args().get(1) {
+        Some(file) => std::path::PathBuf::from(file),
+        None => home().join(".ssh").join("config"),
+    };
+    std::fs::read_to_string(config)
         .map(|text| ssh::hosts_of(&text))
         .unwrap_or_default()
 }

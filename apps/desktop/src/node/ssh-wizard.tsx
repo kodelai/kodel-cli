@@ -27,6 +27,86 @@ import { authHelp, blocker, factLines, lingerHelp, listenOk, STEPS } from "./ssh
 const messageOf = (e: unknown): string =>
   isCommandError(e) ? (e as CommandError).message : e instanceof Error ? e.message : String(e);
 
+/**
+ * The server field with the aliases of the SSH config below it: a list of our own, since the browser's `datalist`
+ * draws a native menu that ignores the window's styles. The arrows move through it, Enter takes one, Esc closes it.
+ */
+function HostField(props: { hosts: string[]; value: string; onInput(value: string): void }) {
+  const [open, setOpen] = useState(false);
+  const [active, setActive] = useState(-1);
+  const typed = props.value.trim().toLowerCase();
+  const shown = props.hosts.filter((h) => h.toLowerCase().includes(typed) && h !== props.value);
+  const visible = open && shown.length > 0;
+  const take = (h: string) => {
+    props.onInput(h);
+    setOpen(false);
+    setActive(-1);
+  };
+  return (
+    <span class="ssh-host">
+      <input
+        id="ssh-host"
+        class="ws-ap-input"
+        role="combobox"
+        aria-expanded={visible}
+        aria-controls="ssh-hosts"
+        aria-autocomplete="list"
+        value={props.value}
+        placeholder="kodel-box, or deploy@build-1.example.com:2222"
+        autocomplete="off"
+        spellcheck={false}
+        onFocus={() => setOpen(true)}
+        onBlur={() => setOpen(false)}
+        onInput={(e) => {
+          props.onInput((e.target as HTMLInputElement).value);
+          setOpen(true);
+          setActive(-1);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+            if (shown.length === 0) return;
+            e.preventDefault();
+            setOpen(true);
+            const step = e.key === "ArrowDown" ? 1 : -1;
+            setActive((i) => (i + step + shown.length) % shown.length);
+          } else if (e.key === "Enter" && visible && active >= 0 && shown[active] !== undefined) {
+            e.preventDefault();
+            take(shown[active]);
+          } else if (e.key === "Escape" && visible) {
+            e.preventDefault();
+            setOpen(false);
+          }
+        }}
+      />
+      {visible ? (
+        <span class="ssh-hosts" id="ssh-hosts" role="listbox" aria-label="Hosts of the SSH config">
+          {shown.map((h, i) => (
+            <button
+              key={h}
+              type="button"
+              role="option"
+              class="ssh-hosts-item"
+              tabIndex={-1}
+              aria-selected={i === active}
+              ref={(el) => {
+                if (i === active) el?.scrollIntoView({ block: "nearest" });
+              }}
+              // Taken before the field loses the focus, which would close the list first.
+              onMouseDown={(e) => {
+                e.preventDefault();
+                take(h);
+              }}
+              onMouseEnter={() => setActive(i)}
+            >
+              {h}
+            </button>
+          ))}
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
 function Command(props: {
   host: string;
   terminal: boolean;
@@ -174,26 +254,16 @@ export function SshWizard(props: {
             void check();
           }}
         >
-          <label class="ws-ap-field">
+          <label class="ws-ap-field" for="ssh-host">
             <span class="ws-ap-lbl">SSH host</span>
-            <input
-              id="ssh-host"
-              class="ws-ap-input"
-              list="ssh-hosts"
+            <HostField
+              hosts={hosts}
               value={host}
-              placeholder="kodel-box, or deploy@build-1.example.com:2222"
-              autocomplete="off"
-              spellcheck={false}
-              onInput={(e) => {
-                setHost((e.target as HTMLInputElement).value);
+              onInput={(v) => {
+                setHost(v);
                 setProbe(undefined);
               }}
             />
-            <datalist id="ssh-hosts">
-              {hosts.map((h) => (
-                <option key={h} value={h} />
-              ))}
-            </datalist>
           </label>
           {error ? <p class="bad">{error}</p> : null}
           {probe && help ? (
