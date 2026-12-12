@@ -1,5 +1,6 @@
-# `cargo deny check licenses bans sources`: every crate of the desktop shell must have a license compatible with
-# Apache-2.0 and come from crates.io. Run in CI (`desktop` job) next to scripts/check-licenses.mjs.
+# `cargo deny check advisories licenses bans sources`: no crate of the desktop shell with a known advisory, each with
+# a license compatible with Apache-2.0, and all from crates.io. Run in CI (`licenses` job) next to
+# scripts/check-licenses.mjs.
 
 [graph]
 targets = [

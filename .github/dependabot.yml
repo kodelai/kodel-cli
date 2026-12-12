@@ -1,0 +1,37 @@
+# Weekly updates of the dependencies, grouped by ecosystem so that each brings one PR, into alpha (the working
+# branch). The security updates Dependabot opens on its own for an alert are not grouped.
+version: 2
+updates:
+  - package-ecosystem: bun
+    directory: /
+    target-branch: alpha
+    schedule:
+      interval: weekly
+    groups:
+      workspace:
+        patterns: ["*"]
+  - package-ecosystem: bun
+    directory: /apps/desktop/e2e
+    target-branch: alpha
+    schedule:
+      interval: weekly
+    groups:
+      desktop-e2e:
+        patterns: ["*"]
+  - package-ecosystem: cargo
+    directory: /apps/desktop/src-tauri
+    target-branch: alpha
+    schedule:
+      interval: weekly
+    groups:
+      desktop-crates:
+        patterns: ["*"]
+  # The actions are pinned to a commit with the version in a comment; Dependabot moves both.
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: alpha
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
