@@ -224,6 +224,22 @@ export async function openRunFacts(
       part: "runs",
     });
   };
+  const question = (node: string, prompt: string | undefined, command: string) => {
+    const visit = state.active.find((v) => v.node === node);
+    const id = visit?.question?.id ?? "";
+    const opened = journal.find((r) => r.event === "question_opened" && r.question === id);
+    facts.push({
+      kind: "question",
+      id: factId("question", monitorKey.question(runId, node, visit?.attempt ?? 0, id), deps),
+      ...base,
+      node_slug: node,
+      attempt: visit?.attempt,
+      ...(prompt === undefined ? {} : { prompt }),
+      command,
+      at: iso(opened?.ts ?? visit?.startedAt ?? started),
+      part: "runs",
+    });
+  };
   const file = { read: false, info: undefined as { mtimeMs: number } | undefined };
   const paused = async (node: string, prompt: string | undefined, command: string) => {
     const reason = state.pauses.find((p) => p.node === node)?.reason;
@@ -261,6 +277,8 @@ export async function openRunFacts(
   const also = async (list: AlsoWaiting[] | undefined) => {
     for (const other of list ?? []) {
       if (other.reason === "gate") gate(other.node_slug, other.prompt, other.how_to_decide.cli);
+      else if (other.reason === "question")
+        question(other.node_slug, other.prompt, other.how_to_decide.cli);
       else await paused(other.node_slug, other.prompt, other.how_to_decide.cli);
     }
   };
@@ -272,6 +290,8 @@ export async function openRunFacts(
     if (waiting.reason !== "pipeline_changed") {
       if (waiting.reason === "gate") {
         gate(waiting.node_slug, waiting.prompt, waiting.how_to_decide.cli);
+      } else if (waiting.reason === "question") {
+        question(waiting.node_slug, waiting.prompt, waiting.how_to_decide.cli);
       } else {
         await paused(waiting.node_slug, waiting.prompt, waiting.how_to_decide.cli);
       }

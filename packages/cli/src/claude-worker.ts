@@ -32,6 +32,7 @@ export const WORKER_TOOLS = ["Read", "Write", "Edit", "Glob", "Grep", "Bash", "A
 export const WORKER_DENIED = [
   "mcp__kodel__pipeline_decide_gate",
   "mcp__kodel__pipeline_accept_change",
+  "mcp__kodel__pipeline_answer_question",
   "mcp__kodel__manager_cancel_run",
 ] as const;
 
@@ -44,6 +45,7 @@ const WAIT_COMMAND_PATTERN = "wait r_*";
 /** The human-only commands, as `Bash` patterns refuse them: a verb after any spelling of the binary. */
 export const WORKER_DENIED_COMMANDS: readonly string[] = [
   "gate*",
+  "answer*",
   "ack*",
   "seal*",
   "resume*",
@@ -476,6 +478,7 @@ export function sdkWorkerArgv(input: Omit<ProfileWorkerArgv, "mechanism" | "comm
     "--permission-mode",
     input.permissions ?? "dontAsk",
     ...(input.model === undefined ? [] : ["--model", input.model]),
+    ...(input.effort === undefined ? [] : ["--effort", input.effort]),
     "--allowedTools",
     input.allowed.join(","),
     "--disallowedTools",
@@ -519,6 +522,7 @@ const FIXED: Readonly<Record<string, Partial<Record<WorkerMechanism, FixedElemen
   },
   // A terminal worker's `--model` is the person's flag of `terminal.command`, read by its grammar below.
   "--model": { sdk: { values: 1, only: /^[^-]/ } },
+  "--effort": { sdk: { values: 1, only: /^(minimal|low|medium|high|xhigh|max)$/ } },
   "--allowedTools": EVERY({ values: 1 }),
   "--disallowedTools": EVERY({ values: 1 }),
 };
@@ -614,6 +618,7 @@ const KIND_WORDS: Record<WorkerDecision["kind"], string> = {
   gate: "gate",
   pause: "pause",
   pipeline_change: "pipeline change",
+  question: "question",
 };
 
 /** The reason of a decision as the question and the prompt show it: redacted, plain, cut. */

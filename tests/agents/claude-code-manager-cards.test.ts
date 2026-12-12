@@ -171,11 +171,7 @@ async function world() {
     environment,
     self,
     sessions,
-    // the model of the scenarios, as the person would set it in the manager: block
-    registry: async () => ({
-      ...(await readRegistry(base)),
-      manager: { engines: { claude: { model: MODEL } } },
-    }),
+    registry: () => readRegistry(base),
     exec: execIn(environment),
     uuid: randomUUID,
   });
@@ -226,8 +222,10 @@ describe("a manager of the node shows a card, with a real agent", () => {
     "cards_manager_shows_what_waits_in_a_card_not_a_command",
     async () => {
       const { runId, managers } = await world();
+      // the model of the scenarios, as the person would pick it under the message field
       const view = await managers.start({
         text: "What waits for me? Show me the gate.",
+        model: MODEL,
       });
       const events = await firstTurn(managers, view.id, TURN_TIMEOUT_MS);
 

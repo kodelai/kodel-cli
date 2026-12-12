@@ -101,6 +101,23 @@ export interface CheckReport {
   params_changes: number;
   /** How the result right after such a change ended. */
   after_change: { passed: number; failed: number };
+  /**
+   * For a check judged in rounds (`kind: agent`, TASK-F8Y4): the rounds its reviewer ran, how many failed, how
+   * often the author stopped them, the findings the author rejected (with the reason), and what the person
+   * answered when the rounds ran out.
+   */
+  rounds?: {
+    run: number;
+    failed: number;
+    stopped_by_author: number;
+    findings: number;
+    rejected: { finding: string; reason: string }[];
+    person: { accept: number; round: number; back: number };
+    /** Seconds the reviewer ran, over every round (broken ones too). */
+    seconds: number;
+    /** What the reviewer used, summed over the rounds whose engine said (absent: none said). */
+    usage?: { usd?: number; input?: number; output?: number };
+  };
 }
 
 /** The size of the task, or why it is not known (no patch was kept for the run). */
@@ -211,8 +228,13 @@ export interface RunReport {
    * that ran together count once here and twice in `work_s`; without one the two are equal.
    */
   busy_wall_s: number;
-  /** Seconds spent waiting for a person at gates (wall clock: two gates open at once count once). */
+  /**
+   * Seconds spent waiting for a person at gates and on questions (wall clock: two waits at once count once).
+   * The time a step waited for an answer to a question is not its work.
+   */
   waiting_s: number;
+  /** The questions asked of the person (by the agent or the engine), and the seconds they waited (wall clock). */
+  questions?: { asked: number; waiting_s: number };
   nodes: NodeReport[];
   /** Every time a fork fired, in order; empty for a run without forks. */
   forks: ForkReport[];
@@ -336,6 +358,19 @@ export function summarizeRun(state: RunState, journal: JournalRecord[]): RunRepo
 
   const checks = new Map<string, CheckReport>();
   const lastHash = new Map<string, string>();
+  const questionChecks = new Map<string, string>();
+  const roundsOf = (row: CheckReport): NonNullable<CheckReport["rounds"]> => {
+    row.rounds ??= {
+      run: 0,
+      failed: 0,
+      stopped_by_author: 0,
+      findings: 0,
+      rejected: [],
+      person: { accept: 0, round: 0, back: 0 },
+      seconds: 0,
+    };
+    return row.rounds;
+  };
   const checkOf = (id: string, kind: string, node?: string): CheckReport => {
     let found = checks.get(id);
     if (!found) {
@@ -377,6 +412,9 @@ export function summarizeRun(state: RunState, journal: JournalRecord[]): RunRepo
     );
   const forks = new Map<string, ForkReport>();
   let failedBranches = false;
+  /** Questions waiting for a person: the time from asking to the answer is waiting, not work. */
+  const questionWaits: Interval[] = [];
+  const openQuestions = new Map<string, { from: number; reopen?: Span }>();
 
   for (const record of journal) {
     const name = typeof record.node === "string" ? record.node : undefined;
@@ -553,6 +591,15 @@ export function summarizeRun(state: RunState, journal: JournalRecord[]): RunRepo
         if (name !== undefined && attempt !== undefined) lastAgentStep = `${name}:${attempt}`;
         const found = name && attempt !== undefined ? attemptOf(name, attempt) : undefined;
         if (found && typeof record.summary === "string") found.summary = record.summary;
+        if (Array.isArray(record.replies)) {
+          for (const reply of record.replies as Record<string, unknown>[]) {
+            if (reply.status !== "rejected" || typeof reply.check !== "string") continue;
+            roundsOf(checkOf(reply.check, "agent", name)).rejected.push({
+              finding: String(reply.finding ?? ""),
+              reason: String(reply.reason ?? ""),
+            });
+          }
+        }
         break;
       }
       case "command_finished": {
@@ -566,6 +613,59 @@ export function summarizeRun(state: RunState, journal: JournalRecord[]): RunRepo
         }
         break;
       }
+      case "check_round": {
+        if (typeof record.check_id === "string") {
+          const rounds = roundsOf(checkOf(record.check_id, "agent", name));
+          if (record.stopped_by_author === true) rounds.stopped_by_author += 1;
+          else if (record.accepted_by_person === true) {
+            // skipped: the person accepted the check earlier in the visit
+          } else {
+            rounds.run += 1;
+            if (record.passed !== true) rounds.failed += 1;
+            if (typeof record.findings === "number") rounds.findings += record.findings;
+          }
+        }
+        break;
+      }
+      case "question_answered": {
+        const open = openQuestions.get(String(record.question));
+        if (open !== undefined) {
+          openQuestions.delete(String(record.question));
+          questionWaits.push({ from: open.from, to: record.ts });
+          // The step goes on from the answer: its time runs again from here.
+          if (open.reopen !== undefined) {
+            const { to: _held, ...rest } = open.reopen;
+            spans.push({ ...rest, from: record.ts });
+          }
+        }
+        if (record.from === "engine" && Array.isArray(record.answers)) {
+          const opened = questionChecks.get(String(record.question));
+          const option = (record.answers[0] as { option?: unknown } | undefined)?.option;
+          if (
+            opened !== undefined &&
+            (option === "accept" || option === "round" || option === "back")
+          ) {
+            roundsOf(checkOf(opened, "agent", name)).person[option] += 1;
+          }
+        }
+        break;
+      }
+      case "question_opened": {
+        if (typeof record.question === "string") {
+          // A step that asks stops working until it is answered; an engine question may come when it ended.
+          const span = name && attempt !== undefined ? spanOf(name, attempt) : undefined;
+          const reopen = span !== undefined && span.to === undefined ? span : undefined;
+          if (reopen !== undefined) reopen.to = record.ts;
+          openQuestions.set(record.question, {
+            from: record.ts,
+            ...(reopen === undefined ? {} : { reopen }),
+          });
+        }
+        if (record.from === "engine" && typeof record.check_id === "string") {
+          questionChecks.set(String(record.question), record.check_id);
+        }
+        break;
+      }
       case "check_finished": {
         if (typeof record.check_id === "string") {
           const row = checkOf(
@@ -575,6 +675,23 @@ export function summarizeRun(state: RunState, journal: JournalRecord[]): RunRepo
           );
           if (row.kind === "unknown" && typeof record.kind === "string") row.kind = record.kind;
           row.runs += 1;
+          if (record.kind === "agent") {
+            const rounds = roundsOf(row);
+            if (typeof record.duration_ms === "number") {
+              rounds.seconds = Math.round((rounds.seconds + record.duration_ms / 1000) * 10) / 10;
+            }
+            const used = record.usage as Record<string, unknown> | undefined;
+            if (typeof used === "object" && used !== null) {
+              const sum = { ...rounds.usage };
+              for (const key of ["usd", "input", "output"] as const) {
+                const value = used[key];
+                if (typeof value === "number" && Number.isFinite(value)) {
+                  sum[key] = Math.round(((sum[key] ?? 0) + value) * 1e6) / 1e6;
+                }
+              }
+              if (Object.keys(sum).length > 0) rounds.usage = sum;
+            }
+          }
           if (record.passed !== true) row.fails += 1;
           if (typeof record.params_hash === "string") {
             const before = lastHash.get(record.check_id);
@@ -696,6 +813,12 @@ export function summarizeRun(state: RunState, journal: JournalRecord[]): RunRepo
     failedBranches = forkList.some((fork) => fork.joined > 0 && fork.failed.length > 0);
   }
   const roles = serverRoles(journal);
+  // A question still open waits until the last thing the journal knows of.
+  const allQuestionWaits = [
+    ...questionWaits,
+    ...[...openQuestions.values()].map((open) => ({ from: open.from, to: last })),
+  ];
+  const asked = allQuestionWaits.length;
   return {
     runId: state.runId,
     task: state.task,
@@ -707,7 +830,11 @@ export function summarizeRun(state: RunState, journal: JournalRecord[]): RunRepo
     total_s: seconds(first, state.finishedAt ?? last),
     work_s: sumSeconds(working),
     busy_wall_s: unionSeconds(working),
-    waiting_s: unionSeconds(spans.filter((s) => gates.has(s.node)).map(interval)),
+    waiting_s: unionSeconds([
+      ...spans.filter((s) => gates.has(s.node)).map(interval),
+      ...allQuestionWaits,
+    ]),
+    ...(asked === 0 ? {} : { questions: { asked, waiting_s: unionSeconds(allQuestionWaits) } }),
     nodes: all,
     forks: forkList,
     critical_path: forkList.map((fork) =>

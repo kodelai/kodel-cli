@@ -408,6 +408,49 @@ export async function setProjectsFolder(
   });
 }
 
+/** What the person sets for the manager conversations in the window: a key left out stays as it is. */
+export interface ManagerSettingsInput {
+  /** `""` takes them away. */
+  instructions?: string;
+  /** `null` goes back to the default. */
+  idle_stop_s?: number | null;
+  wake?: boolean;
+}
+
+/**
+ * The person's settings of the node's manager conversations, written into the `manager:` block of the registry beside
+ * the connectors granted. A block that cannot be read is not written over: the refusal says why.
+ */
+export async function setManagerSettings(
+  base: string,
+  input: ManagerSettingsInput,
+): Promise<Registry> {
+  return updateRegistry(base, (registry) => {
+    if (registry.managerProblem !== undefined) {
+      throw new KodelError(
+        "CONFIG_INVALID",
+        `the manager: block of projects.yaml is not used (${registry.managerProblem}); fix it first`,
+      );
+    }
+    const next: Record<string, unknown> = {
+      ...(typeof registry.managerRaw === "object" && registry.managerRaw !== null
+        ? (registry.managerRaw as Record<string, unknown>)
+        : {}),
+    };
+    if (input.instructions !== undefined) {
+      if (input.instructions.trim() === "") delete next.instructions;
+      else next.instructions = input.instructions;
+    }
+    if (input.idle_stop_s === null) delete next.idle_stop_s;
+    else if (input.idle_stop_s !== undefined) next.idle_stop_s = input.idle_stop_s;
+    // on is the default: only off is written
+    if (input.wake === true) delete next.wake;
+    else if (input.wake === false) next.wake = false;
+    const { managerRaw: _raw, manager: _manager, ...others } = registry;
+    return Object.keys(next).length === 0 ? others : { ...others, managerRaw: next };
+  });
+}
+
 /**
  * Grant a connector of the node's catalog to the node's manager sessions, or take the grant away (`undefined`):
  * `manager.connectors` of the registry, the person's (TASK-YX58). A `manager:` block that cannot be read is not

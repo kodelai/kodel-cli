@@ -88,6 +88,8 @@ describe("fhxb the recorded streams of claude", () => {
       status: "ok",
       cost: { usd: 0.1663421 },
       tokens: { input: 12, output: 1089, cache_read: 136613, cache_write: 18798 },
+      // the last call of the turn, and the window of the model that did most of it
+      context: { used: 32849, window: 1_000_000 },
     });
     expect(ends[1]?.type === "turn.completed" && ends[1].cost?.usd).toBeCloseTo(0.010396, 6);
     expect(
@@ -110,12 +112,13 @@ describe("fhxb the recorded streams of claude", () => {
     }
     expect(replay.heldBack).toBeGreaterThanOrEqual(8);
     expect(replay.whole).toBeGreaterThan(10);
-    // The capabilities: all ten keys, what the recorded streams show.
+    // The capabilities: all eleven keys, what the recorded streams show.
     expect(Object.keys(CLAUDE_CAPABILITIES).sort()).toEqual([...SDK_CAPABILITY_KEYS].sort());
     expect(CLAUDE_CAPABILITIES).toEqual({
       interrupt: true,
       steer: false,
       setModel: true,
+      setEffort: true,
       rewind: false,
       fork: false,
       compact: false,
@@ -167,6 +170,7 @@ describe("fhxb the recorded streams of claude", () => {
       type: "turn.completed",
       status: "ok",
       tokens: { input: 4, output: 6, cache_read: 30386, cache_write: 345 },
+      context: { used: 30741, window: 1_000_000 },
     });
   });
 

@@ -76,6 +76,14 @@ export interface HumanRun {
   }): Promise<Decision>;
   discardProposal(): Promise<boolean>;
   restoreFile(hash?: string): Promise<{ path: string; hash: string }>;
+  /** The answer to the open question of a step (TASK-F8Y4). */
+  answerQuestion(input: {
+    node: string;
+    question: string;
+    reply?: string;
+    answers: { question: string; option?: string; other?: string }[];
+    byAgent?: AgentDecision;
+  }): Promise<Decision>;
 }
 
 /**

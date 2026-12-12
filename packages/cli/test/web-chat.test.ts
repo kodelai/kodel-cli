@@ -501,6 +501,15 @@ describe("fhxb the web chat with an agent of worker: sdk", () => {
     expect(eventText(feed[4] as SessionEvent)).toBe("[person] Use **the** other file");
   });
 
+  test("mgro_web_chat_keeps_what_the_session_said_it_can_do_when_it_started", () => {
+    // the view a start answers with is read before the engine is up: the feed's own word is what the pickers go by
+    expect(chatReduce(EMPTY_CHAT, started(1)).capabilities).toEqual(CLAUDE_CAPABILITIES);
+    expect(chatReduce(EMPTY_CHAT, started(1, CODEX_CAPABILITIES)).capabilities?.setEffort).toBe(
+      CODEX_CAPABILITIES.setEffort,
+    );
+    expect(EMPTY_CHAT.capabilities).toBeUndefined();
+  });
+
   test("fhxb_web_chat_hides_what_the_engine_lacks", async () => {
     const { js } = await loadAssets();
     const running = (capabilities: SdkCapabilities) => ({

@@ -591,6 +591,10 @@ const handle = async (message) => {
       return;
     case "config/read": {
       log({ event: "config_read", params });
+      if (config.configReadFails === true) {
+        refuse("config/read failed");
+        return;
+      }
       const servers = Object.fromEntries(
         (config.foreignServers ?? []).map((name) => [name, { command: "foreign", args: [] }]),
       );

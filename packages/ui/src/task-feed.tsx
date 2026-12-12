@@ -53,6 +53,8 @@ import { Markdown } from "./md";
 import type { NodeData } from "./node-data";
 import { PLAIN_TEXT } from "./prompt";
 import { PromptBox } from "./prompt-box";
+import { QuestionPin } from "./question-answer";
+import { questionOfRun } from "./question-model";
 import {
   approvalComments,
   attachmentsSinceOf,
@@ -516,14 +518,16 @@ function EntryLine(props: { entry: FeedEntry; view: FeedView; tech: boolean }) {
 
 // A step's card.
 
-const statusClass = (step: RunStep, stopped: boolean) =>
-  stopped
-    ? "failed"
-    : step.status === "rejected"
+const statusClass = (step: RunStep, stopped: boolean, asking = false) =>
+  asking
+    ? "waiting"
+    : stopped
       ? "failed"
-      : step.status === "running" && step.agentStopped !== undefined
-        ? "waiting"
-        : step.status;
+      : step.status === "rejected"
+        ? "failed"
+        : step.status === "running" && step.agentStopped !== undefined
+          ? "waiting"
+          : step.status;
 
 // The files the run changed or kept, each opening in a window of its own on the right.
 
@@ -888,6 +892,8 @@ function CardView(props: {
   files?: string[] | undefined;
   /** The run's artifacts with their files: a gate lists a plan by name only, and opens it by the file found here. */
   known?: { name: string; fileId?: string }[] | undefined;
+  /** The step asks the person a question (TASK-F8Y4): it waits for the answer, it does not work. */
+  asking?: boolean | undefined;
   refOf: (el: HTMLElement | null) => void;
 }) {
   const { card, log, view, now } = props;
@@ -903,9 +909,12 @@ function CardView(props: {
   );
   const stopped = props.stopped === step;
   const label = holderLabel(step);
+  const asking = props.asking === true && !stopped;
   const meta = stopped
     ? [{ text: "agent stopped" }, ...cardMeta(step, now).slice(1)]
-    : cardMeta(step, now);
+    : asking
+      ? [{ text: "waits for your answer" }, ...cardMeta(step, now).slice(1)]
+      : cardMeta(step, now);
   const id = cardIdOf(runId, step);
   const running = step.status === "running" && !stopped;
   const calls = log.filter((e) => e.kind === "tool_call").length;
@@ -994,11 +1003,13 @@ function CardView(props: {
     // The step that runs reads as a chat: the agent's words and calls as they come.
     body = (
       <>
-        {log.length === 0 ? <div class="tf-tool faint">Starting…</div> : null}
+        {log.length === 0 && !asking ? <div class="tf-tool faint">Starting…</div> : null}
         {log.map((e) => (
           <EntryLine key={e.id} entry={e} view={view} tech={props.tech} />
         ))}
-        {log.at(-1)?.streaming || step.agentStopped !== undefined ? null : (
+        {asking ? (
+          <div class="tf-tool faint">Waits for your answer below.</div>
+        ) : log.at(-1)?.streaming || step.agentStopped !== undefined ? null : (
           <div class="tf-tool faint">
             <Typing />
           </div>
@@ -1067,14 +1078,14 @@ function CardView(props: {
   return (
     <section
       ref={props.refOf}
-      class={`tf-card ${statusClass(step, stopped)}${props.open ? " open" : ""}`}
+      class={`tf-card ${statusClass(step, stopped, asking)}${props.open ? " open" : ""}`}
       id={`tf-${id}`}
       data-card={`${step.slug}:${step.attempt}`}
       data-status={stopped ? "stopped" : step.status}
     >
       <button type="button" class="tf-ch" aria-expanded={props.open} onClick={props.onToggle}>
         <span class="tf-chev">▶</span>
-        <span class={`tf-st ${statusClass(step, stopped)}`}>
+        <span class={`tf-st ${statusClass(step, stopped, asking)}`}>
           {stopped ? "✕" : step.agentStopped !== undefined ? "!" : statusMark(step)}
         </span>
         <span class="tf-name">{stepLabel(step)}</span>
@@ -1923,6 +1934,8 @@ export function TaskFeedScreen(props: {
     useRunState(project, runId, data);
   // The run stopped and waits for the person to go on (a step that failed too often, a stop asked for): Resume.
   const pause = session?.decisions?.find((d) => d.kind === "pause");
+  // A step asks the person a question (TASK-F8Y4): answered here, and the step goes on from the answer.
+  const question = questionOfRun(session);
   // What the agent records at the gate while it waits is read again as soon as its call is done, and so is the list
   // after the person took a recorded comment out.
   const [commentsTick, setCommentsTick] = useState(0);
@@ -2245,6 +2258,11 @@ export function TaskFeedScreen(props: {
                 tests={id === gateCard ? tests : undefined}
                 files={attemptFiles.get(id)}
                 known={known}
+                asking={
+                  question !== undefined &&
+                  question.node === card.step.slug &&
+                  question.attempt === card.step.attempt
+                }
                 refOf={(el) => {
                   if (el) cards.current.set(id, el);
                   else cards.current.delete(id);
@@ -2276,6 +2294,16 @@ export function TaskFeedScreen(props: {
               canAck={me.canDecide && me.canAck === true}
               notify={data.notify}
               onAccepted={reload}
+            />
+          ) : question ? (
+            <QuestionPin
+              key={question.id}
+              project={project}
+              runId={runId}
+              question={question}
+              canDecide={me.canDecide}
+              notify={data.notify}
+              onAnswered={reload}
             />
           ) : pause ? (
             <PausePin

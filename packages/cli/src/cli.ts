@@ -82,6 +82,7 @@ import {
   needsApproval,
   openAgentSteps,
   type PipelineHost,
+  type Question,
   RECORD_VERSION,
   type RunState,
   type RunTaskLink,
@@ -192,6 +193,8 @@ export interface CliEnv {
   confirm(question: string, defaultYes?: boolean): Promise<boolean>;
   /** Ask the person to pick any number of the choices; the answer is the values picked. */
   select(question: string, choices: Choice[]): Promise<string[]>;
+  /** One line typed at a terminal (`kodel answer`); a test gives its own. */
+  readLine?(question: string): Promise<string>;
   /** The environment the command runs in (`process.env`), looked at for the engine's marker. */
   environment?: Record<string, string | undefined>;
   /** For `feedback`: the HTTP client (the global `fetch` if none) and the text piped to stdin. */
@@ -302,6 +305,7 @@ const NO_AGENT_DECISIONS = {
   startTask: false,
   stopAgent: false,
   exec: false,
+  answerQuestion: false,
 };
 
 /** How long `wait` looks for the journal record of a change it has seen in the state. */
@@ -415,7 +419,12 @@ function describeRun(
 }
 
 /** The journal events that are a decision of a person (or of whoever the project lets decide). */
-const DECISION_EVENTS: readonly string[] = ["gate_decided", "run_resumed", "pipeline_accepted"];
+const DECISION_EVENTS: readonly string[] = [
+  "gate_decided",
+  "run_resumed",
+  "pipeline_accepted",
+  "question_answered",
+];
 
 /** A decision record in the words `kodel wait` prints: `approved at "plan"`, `resumed`, `change accepted`. */
 function decisionWords(record: JournalRecord): string {
@@ -423,6 +432,7 @@ function decisionWords(record: JournalRecord): string {
   if (record.event === "gate_decided") {
     return `${record.decision === "approved" ? "approved" : "rejected"} at "${node}"`;
   }
+  if (record.event === "question_answered") return `question answered at "${node}"`;
   return record.event === "run_resumed" ? "resumed" : "change accepted";
 }
 
@@ -511,8 +521,8 @@ async function watchRun(
     const attemptOf = (node: string) => state.active.find((v) => v.node === node)?.attempt;
     const parts: string[] = [];
     if ("waiting" in step) {
-      const { reason, behind, node_slug } = step.waiting;
-      parts.push([reason, behind, node_slug, attemptOf(node_slug)].join("|"));
+      const { reason, behind, node_slug, question_id } = step.waiting;
+      parts.push([reason, behind, node_slug, attemptOf(node_slug), question_id].join("|"));
     }
     const also =
       "waiting" in step
@@ -1283,6 +1293,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         agentDecisions: {
           gate: config.decisions.agent.gate,
           pipelineChange: config.decisions.agent.pipeline_change,
+          answerQuestion: config.decisions.agent.answer_question,
           // NE3N: a cancel is a manager's only, never a server with no role.
           cancelRun: config.decisions.agent.cancel_run && role === "manager",
           startTask: config.decisions.agent.start_task,
@@ -1321,6 +1332,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
                 startTask: true,
                 stopAgent: true,
                 exec: true,
+                answerQuestion: true,
               },
             }
           : { waitHint, ...fromConfig };
@@ -1614,6 +1626,11 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
           platform: env.platform ?? process.platform,
         }),
       };
+    }
+    // The answer to a question a step asks (TASK-F8Y4): the same engine call as `kodel answer`.
+    {
+      const { createAnswerTools } = await import("./web/answer");
+      api = { ...api, ...createAnswerTools(h) };
     }
     // Stop after the step: the same engine call as `kodel run stop`.
     api = {
@@ -3995,6 +4012,154 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         // back, an approval goes on in it or into the join): a sibling branch is not waited for,
         // whatever it entered while the person read the question.
         await afterDecision(run, [node]);
+      },
+    );
+
+  program
+    .command("answer <run>")
+    .description(
+      "Answer the question a step of a run asks you (or the engine asks after a check's last round)",
+    )
+    .option("--node <slug>", "the step, if more than one waits for an answer")
+    .option(
+      "--choice <answer>",
+      "the option of a question, as Q-1=B (repeat it; a question left out takes its recommendation)",
+      (value: string, all: string[] = []) => [...all, value],
+    )
+    .option(
+      "--other <answer>",
+      "your own answer to a question, in place of its options, as Q-1=text (repeat it)",
+      (value: string, all: string[] = []) => [...all, value],
+    )
+    .option(
+      "--reply <text>",
+      "your answer to the message, in your words (for the engine's question: your words for the author)",
+    )
+    .action(
+      async (
+        runId: string,
+        opts: { node?: string; choice?: string[]; other?: string[]; reply?: string },
+      ) => {
+        requireHuman();
+        const run = await openRun(await host(), runId);
+        await warnIfForeign(run);
+        const state = await run.state();
+        const waiting = state.active.filter(
+          (v) => v.phase === "question" && v.question !== undefined,
+        );
+        if (waiting.length === 0) throw new UserError(`run ${runId} waits for no answer`);
+        const visit =
+          opts.node === undefined
+            ? waiting.length === 1
+              ? waiting[0]
+              : undefined
+            : waiting.find((v) => v.node === opts.node);
+        if (visit?.question === undefined) {
+          throw new UserError(
+            opts.node === undefined
+              ? `several steps wait for an answer (${waiting.map((v) => v.node).join(", ")}); say which with --node`
+              : `step "${opts.node}" waits for no answer (waiting: ${waiting.map((v) => v.node).join(", ")})`,
+          );
+        }
+        const journal = await run.journal();
+        const asked = journal.find(
+          (r) => r.event === "question_opened" && r.question === visit.question?.id,
+        );
+        const questions = (Array.isArray(asked?.questions) ? asked.questions : []) as Question[];
+        env.out(
+          `Run ${runId} waits for your answer at step ${visit.node} (attempt ${visit.attempt}).\n\n`,
+        );
+        if (typeof asked?.message === "string") env.out(`${plain(asked.message)}\n\n`);
+        const pairs = (list: string[] | undefined, what: string) =>
+          new Map(
+            (list ?? []).map((item) => {
+              const at = item.indexOf("=");
+              if (at <= 0) throw new UserError(`${what} is Q-1=..., not "${item}"`);
+              return [item.slice(0, at), item.slice(at + 1)] as const;
+            }),
+          );
+        const choices = pairs(opts.choice, "--choice");
+        const others = pairs(opts.other, "--other");
+        const engineAsks = asked?.from === "engine";
+        if (engineAsks && others.size > 0) {
+          throw new UserError(
+            "the engine's question takes one of its options; put your words for the author in --reply",
+          );
+        }
+        const ask = env.readLine;
+        const flagsOnly =
+          opts.choice !== undefined || opts.other !== undefined || opts.reply !== undefined;
+        for (const q of questions) {
+          env.out(`${q.id}. ${plain(q.question)}\n`);
+          if (q.context !== undefined) env.out(`   ${plain(q.context)}\n`);
+          for (const o of q.options) {
+            env.out(
+              `  ${o.id}) ${plain(o.label)}${o.leads_to === undefined ? "" : ` — ${plain(o.leads_to)}`}${
+                o.id === q.recommendation ? "   (recommended)" : ""
+              }\n`,
+            );
+          }
+          if (!flagsOnly && ask !== undefined) {
+            // An option's id picks it; anything else is the person's own answer (not for the engine's question).
+            const prompt = engineAsks
+              ? `Your choice [${q.recommendation}]: `
+              : `Your choice [${q.recommendation}], or your own answer: `;
+            for (;;) {
+              const typed = (await ask(prompt)).trim();
+              if (typed === "") break;
+              if (q.options.some((o) => o.id === typed)) {
+                choices.set(q.id, typed);
+                break;
+              }
+              if (!engineAsks) {
+                others.set(q.id, typed);
+                break;
+              }
+              env.out(
+                `  there is no option ${plain(typed)}; type one of ${q.options.map((o) => o.id).join(", ")}\n`,
+              );
+            }
+          }
+          env.out("\n");
+        }
+        let reply = opts.reply;
+        // The free answer: to the agent's message, or, at the engine's question, the words for the author of a
+        // step that goes back (accepting the check sends nothing to the author).
+        const engineChoice = choices.get(questions[0]?.id ?? "") ?? questions[0]?.recommendation;
+        const wantsReply = engineAsks ? engineChoice !== "accept" : true;
+        if (reply === undefined && !flagsOnly && ask !== undefined && wantsReply) {
+          const typed = (
+            await ask(
+              engineAsks
+                ? "Your words for the author (Enter to skip): "
+                : questions.length === 0
+                  ? "Your answer: "
+                  : "Anything else for the agent, in your words (Enter to skip): ",
+            )
+          ).trim();
+          if (typed !== "") reply = typed;
+        }
+        for (const key of [...choices.keys()].filter((k) => others.has(k))) {
+          throw new UserError(`${key} is answered with --choice or with --other, not both`);
+        }
+        const answers = questions.map((q) => ({
+          question: q.id,
+          ...(choices.has(q.id) ? { option: choices.get(q.id) } : {}),
+          ...(others.has(q.id) ? { other: others.get(q.id) } : {}),
+        }));
+        for (const key of [...choices.keys(), ...others.keys()]) {
+          if (!questions.some((q) => q.id === key))
+            throw new UserError(`there is no question ${key}`);
+        }
+        const decision = await run.answerQuestion({
+          node: visit.node,
+          question: visit.question.id,
+          ...(reply === undefined ? {} : { reply }),
+          answers,
+        });
+        failIfRefused(decision);
+        env.out("Answer sent. The agent goes on from it.\n");
+        await afterDecision(run, [visit.node]);
       },
     );
 

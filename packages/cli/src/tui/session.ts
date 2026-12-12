@@ -22,6 +22,7 @@ export type {
   LogEntry,
   Metrics,
   Need,
+  OpenQuestion,
   Session,
   Status,
   StepLine,
@@ -36,6 +37,7 @@ export const NEED_TAG: Record<Need, string> = {
   pipeline_edit: "pipeline edit",
   paused: "paused",
   approve: "approve",
+  answer: "answer",
 };
 
 /** What `a` and `r` mean for each need; a need without a key has no such decision. */
@@ -44,6 +46,8 @@ export const NEED_KEYS: Record<Need, { a?: string; r?: string }> = {
   pipeline_edit: { a: "accept", r: "discard" },
   paused: { a: "resume" },
   approve: { a: "approve", r: "reject" },
+  // A question is answered on the page or with `kodel answer`: no key here chooses its options.
+  answer: {},
 };
 
 export const QUIET_MS = 5 * 60_000;

@@ -10,7 +10,7 @@ import type { ManagerRef } from "@kodel-ai/node-client";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { useClient } from "./context";
 import { writeDraft } from "./draft-store";
-import { COMPOSER_DRAFT, Home } from "./home";
+import { COMPOSER_DRAFT, Home, type ManagerStart } from "./home";
 import { ManagerScreen } from "./manager";
 import type { NodeData } from "./node-data";
 import { useVoiceTalk } from "./voice";
@@ -48,12 +48,12 @@ export function SessionPlace(props: {
   // Which start is the last, and the address it was made at: a start answered after the person went elsewhere (another
   // screen, where this one is not even drawn) does not move them.
   const starts = useRef(0);
-  const startManager = (text: string, refs: readonly ManagerRef[], engine: string | undefined) => {
+  const startManager = (text: string, refs: readonly ManagerRef[], choice: ManagerStart) => {
     const start = ++starts.current;
     const from = location.hash;
     setStarted({ kind: "manager", text });
     api
-      .startManager(text, [...refs], engine)
+      .startManager(text, [...refs], choice.engine, choice.model, choice.effort)
       .then((manager) => {
         writeDraft(COMPOSER_DRAFT, undefined);
         // A talk opened here before the conversation goes on in it.

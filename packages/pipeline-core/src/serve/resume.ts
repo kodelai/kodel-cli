@@ -17,9 +17,9 @@ export interface RunDecision {
   /** The journal line of the decision; the resume record is named after it. */
   seq: number;
   ts: number;
-  kind: "gate" | "pause" | "pipeline_change";
+  kind: "gate" | "pause" | "pipeline_change" | "question";
   node: string;
-  outcome: "approved" | "rejected" | "resumed" | "accepted" | "dropped";
+  outcome: "approved" | "rejected" | "resumed" | "accepted" | "dropped" | "answered";
   reason?: string;
 }
 
@@ -68,6 +68,7 @@ const WAIT_EVENTS: Record<string, RunDecision["kind"]> = {
   gate_waiting: "gate",
   run_paused: "pause",
   pipeline_change_proposed: "pipeline_change",
+  question_opened: "question",
 };
 
 const MOVED_EVENTS = ["step_served", "step_claimed", "agent_completed"];
@@ -110,6 +111,16 @@ function decisionRecord(record: JournalRecord): DecisionMark | undefined {
     }
     case "run_resumed":
       return { ...base, kind: "pause", node: text(record.node) ?? "?", outcome: "resumed" };
+    case "question_answered": {
+      const reason = text(record.reply);
+      return {
+        ...base,
+        kind: "question",
+        node: text(record.node) ?? "?",
+        outcome: "answered",
+        ...(reason === undefined ? {} : { reason }),
+      };
+    }
     case "pipeline_accepted":
       return { ...base, kind: "pipeline_change", node: changedNodes(record), outcome: "accepted" };
     case "pipeline_change_proposed": {

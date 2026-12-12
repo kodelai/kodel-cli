@@ -47,6 +47,8 @@ export interface FakeCodexServerOptions {
   threadId?: string;
   /** MCP servers of the person's own config that `config/read` names. */
   foreignServers?: string[];
+  /** `config/read` answers an error. */
+  configReadFails?: boolean;
   /** Other commands beside it: a name and the argv it stands for. */
   shims?: Record<string, readonly string[]>;
 }
@@ -77,6 +79,7 @@ export function writeFakeCodexServer(options: FakeCodexServerOptions): FakeCodex
       loggedIn: options.loggedIn !== false,
       turns: options.turns ?? [],
       foreignServers: options.foreignServers ?? [],
+      configReadFails: options.configReadFails === true,
       ...(options.threadId === undefined ? {} : { threadId: options.threadId }),
       ...(options.rest === undefined ? {} : { rest: options.rest }),
     }),

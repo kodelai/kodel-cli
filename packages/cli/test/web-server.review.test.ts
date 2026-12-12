@@ -121,6 +121,8 @@ function fakeManagers(events: () => ReturnType<typeof openStream>["stream"]): Ma
     start: unused("start"),
     send: unused("send"),
     setModel: unused("setModel"),
+    setEffort: unused("setEffort"),
+    setOptions: unused("setOptions"),
     interrupt: unused("interrupt"),
     stop: unused("stop"),
     note: unused("note"),
@@ -769,7 +771,10 @@ describe("review cli-web: every route's refusals, whatever its parameters say", 
         const answer = await handler.handle(
           request(route.method, path, { body, cookie: credential }),
         );
-        expect([key, value, answer.status]).toEqual([key, value, 404]);
+        // A `..` is resolved by the URL itself and may land on another route (`/v1/node/connectors/../manager` is
+        // `/v1/node/manager`): any refusal will do there; the ports' calls are checked below.
+        if (value === "..") expect([key, answer.status >= 400]).toEqual([key, true]);
+        else expect([key, value, answer.status]).toEqual([key, value, 404]);
       }
     }
     expect(calls).toEqual([]);

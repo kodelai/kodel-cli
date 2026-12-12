@@ -187,6 +187,11 @@ export interface StartInput {
    * never runs a version the person has not committed. Refused with `PipelineNotCommitted` before anything is made.
    */
   committed_only?: boolean;
+  /**
+   * The coding agent that will drive the run, when the one who starts it also starts that agent (the daemon, a
+   * person's start from the TUI or the web): the engine of a check of kind agent that names none (TASK-F8Y4).
+   */
+  driver_engine?: string;
 }
 
 /** `committed_only` found a pipeline file that is not what the last commit has. */
@@ -1069,6 +1074,7 @@ export class LocalPipelineHost implements PipelineHost {
       ...(input.cwd === undefined ? {} : { cwd: input.cwd }),
       ...(pipelineCopy === undefined ? {} : { pipelineCopy }),
       ...(input.caller === undefined ? {} : { caller: input.caller }),
+      ...(input.driver_engine === undefined ? {} : { driverEngine: input.driver_engine }),
       ...(input.surface === undefined ? {} : { surface: input.surface }),
       ...(input.origin === undefined ? {} : { origin: input.origin }),
     });

@@ -369,7 +369,7 @@ export function dotOf(s: Session): Dot {
 }
 
 /** The words the engine puts in a waiting run's `step` instead of a step's slug. */
-const NEED_WORDS = new Set(["approve", "paused", "pipeline edit", "hand edit"]);
+const NEED_WORDS = new Set(["approve", "answer", "paused", "pipeline edit", "hand edit"]);
 
 /**
  * The step a run is at, by its slug. A waiting run's `step` is the engine's word for what waits (`approve`, `paused`),
@@ -399,6 +399,8 @@ export function runStateText(s: Session): string {
           return "pipeline change";
         case "hand_edit":
           return "edited by hand";
+        case "answer":
+          return at("question for you");
         default:
           return at("waiting for you");
       }

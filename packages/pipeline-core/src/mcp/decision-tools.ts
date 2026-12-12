@@ -29,6 +29,21 @@ export interface AgentDecider {
     service: PipelineService,
     input: { run_id: string; change_hash: string; instruction: string; reason?: string },
   ): Promise<ToolResult>;
+  /**
+   * Answers the open question of a step for the person (TASK-F8Y4); a host without questions serves no such tool.
+   * Accepting a check that failed its last round stays a person's (the engine refuses it).
+   */
+  answerQuestion?(
+    service: PipelineService,
+    input: {
+      run_id: string;
+      node_slug: string;
+      question_id: string;
+      reply?: string;
+      answers?: { question: string; option?: string; other?: string }[];
+      instruction: string;
+    },
+  ): Promise<ToolResult>;
   /** Ends a run as canceled (NE3N); a host that cannot stop a run's agents serves no such tool. */
   cancelRun?(
     service: PipelineService,
@@ -160,6 +175,54 @@ export function decisionTools(
       idempotent: false,
       run: (service, input) =>
         decider.acceptChange(service, input as Parameters<AgentDecider["acceptChange"]>[1]),
+    });
+  }
+  const answerQuestion = decider.answerQuestion;
+  if (flags.answerQuestion && answerQuestion !== undefined) {
+    tools.push({
+      name: "pipeline_answer_question",
+      title: "Answer a step's question for the person",
+      description:
+        `Answer the question a step of a run asks the person (${inbox ? "a `question` entry of manager_inbox" : "a waiting answer with reason `question`"}), ` +
+        `because they told you to. ${ONLY_WHEN_TOLD} ${otherwise} Give for each question the option the person chose, ` +
+        "or `other` with their own words when they chose none of the options; a question left out takes its " +
+        "recommendation. `reply` is the person's own words to the message. When the engine asks because a check " +
+        "failed its last round, `accept` is the person's alone and is refused here: choose round or back as they " +
+        `said, with their words for the author in \`reply\`. The answer is recorded in the run's history as made by the agent. ${answer}`,
+      shape: {
+        run_id: runId,
+        node_slug: z.string().min(1).max(LIMITS.name).describe("The step that asks."),
+        question_id: z
+          .string()
+          .min(1)
+          .max(LIMITS.name)
+          .describe("The id of the open question (`question_id`)."),
+        answers: z
+          .array(
+            z
+              .object({
+                question: z.string().min(1).max(16),
+                option: z.string().min(1).max(32).optional(),
+                other: z
+                  .string()
+                  .max(2_000)
+                  .optional()
+                  .describe("The person's own answer, in place of the options."),
+              })
+              .strict(),
+          )
+          .max(10)
+          .optional(),
+        reply: z.string().max(4_000).optional().describe("The person's words to the message."),
+        instruction,
+      },
+      readOnly: false,
+      idempotent: false,
+      run: (service, input) =>
+        answerQuestion(
+          service,
+          input as Parameters<NonNullable<AgentDecider["answerQuestion"]>>[1],
+        ),
     });
   }
   // A cancel ends a run for good: only a manager, which works no run, is given it (never a server

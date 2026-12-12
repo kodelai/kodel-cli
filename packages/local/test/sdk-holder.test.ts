@@ -24,6 +24,7 @@ import {
   encodeInterrupt,
   encodeSdkHello,
   encodeSend,
+  encodeSetEffort,
   encodeSetModel,
   eventLine,
   FRAME,
@@ -743,6 +744,39 @@ describe("the sdk holder in this process (TASK-FHXB)", () => {
     expect(world.adapter.calls.filter((c) => c.kind === "model")).toEqual([
       { kind: "model", model: "opus" },
     ]);
+    world.signal();
+    await world.done;
+  });
+
+  test("mgro_effort_a_person_sets_reaches_the_engine_and_the_feed_and_the_models_keep_theirs", async () => {
+    const world = start({
+      capabilities: { setEffort: true },
+      models: [{ id: "opus", label: "Opus", efforts: ["low", "high"], default: true }],
+    });
+    await eventually(() => ofType(world.feed(), "turn.completed").length === 1);
+    expect(ofType(world.feed(), "session.started")[0]?.models).toEqual([
+      { id: "opus", label: "Opus", efforts: ["low", "high"], default: true },
+    ]);
+    const client = world.connect();
+    client.write(encodeSetEffort("high"));
+    await eventually(() => ofType(world.feed(), "session.effort").length === 1);
+    expect(ofType(world.feed(), "session.effort")[0]?.effort).toBe("high");
+    expect(world.adapter.calls.filter((c) => c.kind === "effort")).toEqual([
+      { kind: "effort", effort: "high" },
+    ]);
+    world.signal();
+    await world.done;
+  });
+
+  test("mgro_effort_is_not_set_on_an_engine_that_does_not_declare_it", async () => {
+    const world = start({});
+    await eventually(() => ofType(world.feed(), "turn.completed").length === 1);
+    const client = world.connect();
+    client.write(encodeSetEffort("high"));
+    client.write(encodeSend({ text: "after" }));
+    await eventually(() => ofType(world.feed(), "turn.completed").length === 2);
+    expect(ofType(world.feed(), "session.effort")).toEqual([]);
+    expect(world.adapter.calls.some((c) => c.kind === "effort")).toBe(false);
     world.signal();
     await world.done;
   });

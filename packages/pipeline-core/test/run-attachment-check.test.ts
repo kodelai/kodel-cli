@@ -110,7 +110,7 @@ describe("t45 the check kind", () => {
     if (!plain.ok) {
       expect(plain.code).toBe("PIPELINE_INVALID");
       expect(String(plain.issues[0]?.message)).toContain(
-        'unknown check kind "attachment" (registered: command, diff, result)',
+        'unknown check kind "attachment" (registered: agent, command, diff, result)',
       );
     }
     // a kept copy: read with the kinds of the host that keeps it, an unknown kind without them

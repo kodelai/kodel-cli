@@ -28,7 +28,12 @@ import {
   type PermissionRequest,
   spawnEngine,
 } from "@kodel-ai/local";
-import { type SdkCapabilities, sdkCapabilities } from "@kodel-ai/pipeline-core";
+import {
+  type Effort,
+  type ModelChoice,
+  type SdkCapabilities,
+  sdkCapabilities,
+} from "@kodel-ai/pipeline-core";
 import { type ClaudeItem, parseClaudeLine, toolArgument } from "./claude-stream";
 
 export const CLAUDE_ENGINE = "claude";
@@ -42,6 +47,8 @@ export const CLAUDE_CAPABILITIES: SdkCapabilities = sdkCapabilities({
   usageLimits: true,
   // `set_model`, a control request of the protocol: the model of the turns from the next one on.
   setModel: true,
+  // `apply_flag_settings` with `effortLevel` (claude 2.1.335 answers it with success): the effort from the next turn.
+  setEffort: true,
   nativeAttach: "sequential",
 });
 
@@ -115,6 +122,16 @@ export const claudeSetModelRequest = (
   type: "control_request",
   request_id: requestId,
   request: { subtype: "set_model", model },
+});
+
+/** The control request that sets the effort of the next turns, as a flag setting of the session. */
+export const claudeSetEffortRequest = (
+  requestId: string,
+  effort: Effort,
+): Record<string, unknown> => ({
+  type: "control_request",
+  request_id: requestId,
+  request: { subtype: "apply_flag_settings", settings: { effortLevel: effort } },
 });
 
 /** The answer to a question of claude's: a refusal. */
@@ -250,6 +267,7 @@ export class ClaudeStreamReader {
           status,
           ...(cost === undefined ? {} : { cost: { usd: cost } }),
           ...(item.tokens === undefined ? {} : { tokens: item.tokens }),
+          ...(item.context === undefined ? {} : { context: item.context }),
         });
         return;
       }
@@ -386,9 +404,7 @@ export class ClaudeSdkAdapter implements EngineAdapter {
     // A pipe that closes under a write is claude going: its exit says so.
     stdin.on("error", () => {});
 
-    let settle:
-      | ((version?: string, models?: { id: string; label: string; description?: string }[]) => void)
-      | undefined;
+    let settle: ((version?: string, models?: ModelChoice[]) => void) | undefined;
     let fail: ((error: Error) => void) | undefined;
     const initializeId = `kodel-${++requests}`;
     const reader = new ClaudeStreamReader(
@@ -461,6 +477,7 @@ export class ClaudeSdkAdapter implements EngineAdapter {
         write(claudeControlRequest(`kodel-${++requests}`, "interrupt"));
       },
       setModel: (model) => write(claudeSetModelRequest(`kodel-${++requests}`, model)),
+      setEffort: (effort) => write(claudeSetEffortRequest(`kodel-${++requests}`, effort)),
       end: () => {
         if (!stdin.destroyed && !stdin.writableEnded) stdin.end();
       },

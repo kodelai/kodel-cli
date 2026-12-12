@@ -393,7 +393,7 @@ without asking again. **Only what I choose** gives groups, in the words of the w
 | Read the code | the files and the git of the working copies (`manager_files`, `manager_git_*`, …) |
 | Create and change tasks | `task_create`, `task_update`, `task_publish` |
 | Propose pipelines and plugins | `pipeline_propose_change`, `manager_propose_plugin`: they wait for you to accept them |
-| Decide gates | `pipeline_decide_gate`, `pipeline_accept_change` |
+| Decide gates | `pipeline_decide_gate`, `pipeline_accept_change`, `pipeline_answer_question` |
 | Start work | `manager_start_task`, `manager_session_start`, `manager_session_send` |
 | Stop work | `manager_stop_agent`, `manager_session_stop` |
 | Run the project's commands | `manager_run_command` |
@@ -480,7 +480,7 @@ any other host of this API (Kodel Server, once it serves it) is held to the same
 | `/v1/node`, `/v1/node/readiness`, `/v1/projects`, `/v1/inbox`, `/v1/events` (event stream) | GET | a device |
 | `/v1/node/autostart`, `/v1/projects/<project>/autostart` (pause or resume a queue) | POST | a device |
 | `/v1/projects/<project>/me`, `/runs`, `/runs/<id>`, `/runs/<id>/diff?path=[&since=<node>:<attempt>][&full=1]`, `/runs/<id>/feed`, `/runs/<id>/feed/events`, `/runs/<id>/ask`, `/runs/<id>/agent`, `/runs/<id>/agent/events`, `/runs/<id>/task/draft`, `/tasks`, `/tasks/<key>` | GET | a device |
-| `/v1/projects/<project>/runs/<id>/decisions/check`, `/decisions`, `/cancel/check`, `/cancel/decide`, `/stop`, `/task`, `/ask`, `/agent/stop`, `/agent/restart`, `/agent/interrupt`, `/agent/send`; `/tasks`, `/tasks/<key>/comments`, `/tasks/<key>/start` | POST | a device |
+| `/v1/projects/<project>/runs/<id>/decisions/check`, `/decisions`, `/answers/check`, `/answers`, `/cancel/check`, `/cancel/decide`, `/stop`, `/task`, `/ask`, `/agent/stop`, `/agent/restart`, `/agent/interrupt`, `/agent/send`; `/tasks`, `/tasks/<key>/comments`, `/tasks/<key>/start` | POST | a device |
 | `/v1/projects/<project>/runs/<id>/comments` | POST, DELETE | a device |
 | `/v1/projects/<project>/workers`, `/workers/<wid>`, `/workers/<wid>/events`, `/workers/<wid>/task/draft`, `/engines` | GET | a device |
 | `/v1/projects/<project>/workspaces/<ws>` (where a run or a session works), `/tree`, `/view`, `/changes`, `/log`, `/commits/<sha>` | GET | a device |
@@ -498,6 +498,17 @@ mergeable?}, ci? {head_sha, outcome, checks [{name, status, conclusion?, require
 from the run's journal (no call to the code host). An approval sends `head` back on `decisions/check` and
 `decisions`; the node refuses it when the run moved since, and a `merge` step merges only that commit
 (`docs/code-host.md`).
+
+A question a step asks the person (`pipeline_ask`, or the engine's own when a check's rounds ran out; TASK-F8Y4) is
+answered as a decision is, in two calls. `answers/check` takes `{node?, question, reply?, answers: [{question,
+option?, other?}]}` (`question` is the id of the open question, `OpenQuestion.id`; `other` is the person's own answer
+in place of the options) and answers `{flow, result}`: `result` is `{ok: true, node, answers}`, what every question
+will get (the recommendation, `by: "default"`, for one sent without an answer), or `{ok: false, message}` for a question closed meanwhile or an option it does not have.
+`answers` takes `{flow}` from the same device and writes the answer (`question_answered`) as `kodel answer` does;
+one through the node's socket is marked `decided_via: "local"`. A waiting run whose step asks has `need: "answer"`,
+a `DecisionRef` of kind `question` in `decisions`, and the texts in `questions` (`[{id, node, attempt, from, check?,
+message?, questions: [{id, question, context?, options: [{id, label, leadsTo?, personOnly?}], recommendation}]}]`);
+the page answers it in the pin of the run's feed. `/ask` is the other way round: a person's question to the agent.
 
 A decision made from a manager's card (`docs/plans/agent_cards.md`) carries `via: "card:<id>"` on
 `decisions/check` (and may repeat it on `decisions`), where `<id>` is the id of the card's `ui.show` event: a lowercase

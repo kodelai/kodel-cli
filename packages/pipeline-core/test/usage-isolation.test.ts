@@ -97,8 +97,9 @@ describe("t9jrs usage never feeds a check, a route or a gate", () => {
       ts.forEachChild(node, (child) => visit(child, here));
     };
     visit(source, "<top>");
-    // `start` switches the section on from the run's frozen config; the other two keep the account.
-    const allowed = new Set(["start", "usageRecorded", "usageFailed"]);
+    // `start` switches the section on from the run's frozen config; the other two keep the account, and
+    // `reviewerUsage` journals what a reviewer of a check judged in rounds used (TASK-F8Y4), as given.
+    const allowed = new Set(["start", "usageRecorded", "usageFailed", "reviewerUsage"]);
     const outside = [...readers].filter((name) => !allowed.has(name));
     expect(outside, `.usage read in ${outside.join(", ")}`).toEqual([]);
     expect(readers.size).toBeGreaterThan(0);

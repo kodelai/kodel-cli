@@ -127,6 +127,7 @@ export interface ServeHostPort {
     restart: boolean;
     task_key: string;
     caller: Caller;
+    driver_engine?: string;
   }): Promise<{
     status: "started" | "reused" | "terminal";
     run: { runId: string };
@@ -1187,6 +1188,7 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
             restart: true,
             task_key: key,
             caller,
+            driver_engine: engine,
           });
         } catch (error) {
           const problem = environmentError(error);

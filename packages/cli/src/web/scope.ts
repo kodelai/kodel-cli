@@ -55,7 +55,9 @@ export const SCOPE = [
   { method: "GET", path: "/v1/managers/{manager}/events", auth: "device" },
   { method: "POST", path: "/v1/managers/{manager}/send", auth: "device" },
   { method: "POST", path: "/v1/managers/{manager}/interrupt", auth: "device" },
-  { method: "POST", path: "/v1/managers/{manager}/model", auth: "device" },
+  { method: "POST", path: "/v1/managers/{manager}/options", auth: "device" },
+  { method: "GET", path: "/v1/node/manager", auth: "device" },
+  { method: "POST", path: "/v1/node/manager", auth: "device" },
   { method: "POST", path: "/v1/managers/{manager}/stop", auth: "device" },
   // The voice of a conversation (`docs/voice.md`): a WebSocket, the node's only one; its Origin is checked as a write's.
   { method: "GET", path: "/v1/managers/{manager}/voice", auth: "device" },
@@ -150,6 +152,9 @@ export const SCOPE = [
   { method: "DELETE", path: `${R}/comments`, auth: "device" },
   { method: "POST", path: `${R}/decisions/check`, auth: "device" },
   { method: "POST", path: `${R}/decisions`, auth: "device" },
+  // The person's answer to a question a step asks (TASK-F8Y4), checked then written; not `ask`, the other way round.
+  { method: "POST", path: `${R}/answers/check`, auth: "device" },
+  { method: "POST", path: `${R}/answers`, auth: "device" },
   // A state changed outside kodel, shown and accepted by the person as `kodel ack` does.
   { method: "POST", path: `${R}/ack/check`, auth: "device" },
   { method: "POST", path: `${R}/ack`, auth: "device" },

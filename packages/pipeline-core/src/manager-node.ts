@@ -23,6 +23,8 @@ export interface ManagerRights {
   stopAgent: boolean;
   /** `decisions.agent.exec`: any command line in a working copy (`manager_exec`). */
   exec: boolean;
+  /** `decisions.agent.answer_question`: answer a step's question for the person (`pipeline_answer_question`). */
+  answerQuestion: boolean;
 }
 
 /** The rights of a project whose committed configuration cannot be read: none (closed). */
@@ -33,6 +35,7 @@ export const NO_MANAGER_RIGHTS: ManagerRights = {
   startTask: false,
   stopAgent: false,
   exec: false,
+  answerQuestion: false,
 };
 
 /** Reads the rights in `project`, at every call. A failure is "none", with the reason. */

@@ -5,7 +5,9 @@
  */
 import type {
   DependencyRef,
+  Effort,
   ExecutorSource,
+  ModelChoice,
   SdkCapabilities,
   SessionState,
   TaskState,
@@ -59,8 +61,11 @@ export interface WorkspaceItemView {
 /** `unreadable`: nothing can be decided about it, so it does not wait for anyone. */
 export type Status = "waiting" | "running" | "failed" | "done" | "canceled" | "unreadable";
 
-/** What a run needs from a person, in the order the engine itself puts them (the first blocks the rest). */
-export type Need = "hand_edit" | "pipeline_edit" | "paused" | "approve";
+/**
+ * What a run needs from a person, in the order the engine itself puts them (the first blocks the rest). `answer`: a
+ * step asks the person a question (TASK-F8Y4).
+ */
+export type Need = "hand_edit" | "pipeline_edit" | "paused" | "approve" | "answer";
 
 /** `working`: the engine runs a command or a check. `agent`: the agent's turn. `quiet`: nothing heard for long. */
 export type Activity = "working" | "agent" | "quiet";
@@ -89,14 +94,77 @@ export interface AgentSession {
  * the person pick one, and `a` / `r` / `c` act on the picked one by its node and attempt.
  */
 export interface DecisionRef {
-  kind: "gate" | "pause";
+  kind: "gate" | "pause" | "question";
   node: string;
-  /** The attempt of a gate (the one the person looked at); a pause has none. */
+  /** The attempt of a gate or a question (the one the person looked at); a pause has none. */
   attempt?: number;
   prompt: string;
   /** The command that decides it, as the engine words it. */
   command: string;
+  /** Of a question: its id (`OpenQuestion.id`), which the answer names. */
+  question?: string;
 }
+
+/** One option of a question to the person. */
+export interface QuestionOptionView {
+  id: string;
+  label: string;
+  /** What follows from choosing it. */
+  leadsTo?: string;
+  /** Only a person may choose it (`accept` of the engine's question): a manager's answer cannot. */
+  personOnly?: true;
+}
+
+/** One question of an ask, as the journal keeps its text. */
+export interface QuestionItemView {
+  /** `Q-1` … `Q-10`. */
+  id: string;
+  question: string;
+  context?: string;
+  options: QuestionOptionView[];
+  /** The option the asker would choose; taken when the person leaves the question unanswered. */
+  recommendation: string;
+}
+
+/**
+ * A question a step of a run asks the person (TASK-F8Y4): the agent's (`pipeline_ask`), or the engine's when a check
+ * judged in rounds failed its last round. Answered with `answers/check`, then `answers`.
+ */
+export interface OpenQuestion {
+  /** The question's id, as the run's state keeps it: the answer names it. */
+  id: string;
+  node: string;
+  attempt: number;
+  from: "agent" | "engine";
+  /** The check whose rounds ran out, for the engine's question. */
+  check?: string;
+  /** What the asker says to the person; the engine's question has none. */
+  message?: string;
+  questions: QuestionItemView[];
+}
+
+/**
+ * The person's answer to a question: per question an option or their own words (`other`; the recommendation where
+ * both are left out), and a reply.
+ */
+export interface QuestionAnswerInput {
+  /** The step that asks; needed only when more than one does. */
+  node?: string;
+  /** The id of the question answered (`OpenQuestion.id`). */
+  question: string;
+  reply?: string;
+  answers: { question: string; option?: string; other?: string }[];
+}
+
+/** What the node says of an answer before it is written: what it will send, or why not. */
+export type AnswerCheck =
+  | {
+      ok: true;
+      node: string;
+      /** What each question gets: an option (the recommendation for one left out, `by: "default"`) or `other`. */
+      answers: { question: string; option?: string; other?: string; by: "person" | "default" }[];
+    }
+  | { ok: false; message: string };
 
 /** What an approval does with the comments recorded at a gate: on to the next step, or dropped. */
 export type CommentsChoice = "carry" | "drop";
@@ -172,8 +240,10 @@ export interface Session {
    * set at all on sample data: the older keys then stand.
    */
   decisions?: DecisionRef[];
+  /** The questions a waiting run asks the person, with their texts: one per step that asks (TASK-F8Y4). */
+  questions?: OpenQuestion[];
   /** What waits for a person in a run shown as running, which a key here cannot decide. */
-  besides?: { kind: "gate" | "pause"; node: string; command: string }[];
+  besides?: { kind: "gate" | "pause" | "question"; node: string; command: string }[];
   /** Why a failed run failed. */
   reason?: string;
   /**
@@ -619,6 +689,10 @@ export interface ManagerRef {
  * conversation, the state of the last), and what the history shows of it.
  */
 export interface ManagerView extends AgentView {
+  /** The model it runs with, or will continue with; none: the engine's own default. */
+  model?: string;
+  /** How hard it reasons, as the model. */
+  effort?: Effort;
   /** From the first message the person sent. */
   title: string;
   started_at: number;
@@ -626,10 +700,54 @@ export interface ManagerView extends AgentView {
   last_at: number;
 }
 
-/** An engine a manager conversation can be started with on this node (`GET /v1/managers/engines`). */
+/**
+ * An engine kodel can run a manager on, as this node has it (`GET /v1/managers/engines`): every one kodel knows, ready
+ * or not, with what the node knows of its program and the models it lists.
+ */
 export interface ManagerEngine {
   name: string;
+  /** The first one ready: where a conversation starts when the window names no engine. */
   default?: true;
+  /** A conversation can start on it now. */
+  ready: boolean;
+  /** Why it cannot, in kodel's words. */
+  why?: string;
+  /** Its program is on the node's PATH. */
+  installed: boolean;
+  /** Only for showing. */
+  version?: string;
+  signed_in: "yes" | "no" | "unknown";
+  /** It has no model of its own (opencode): a conversation on it names one. */
+  needs_model?: true;
+  /** The models it lists, with the efforts each takes and the one it starts with; absent until it said them. */
+  models?: ModelChoice[];
+  /** When it said them (ms). */
+  models_at?: number;
+  /** Its subscription's windows (0 to 1 used), as a session of it said them last: shared by the whole account. */
+  limits?: { name: string; used: number; resets_at?: number }[];
+  /** When they were said (ms). */
+  limits_at?: number;
+}
+
+/** What the person set for the manager conversations of the node (`GET /v1/node/manager`). */
+export interface ManagerSettingsView {
+  /** What every conversation is told after kodel's rules; `""`: none. */
+  instructions: string;
+  /** Seconds without a turn after which a conversation frees its process, as it is now. */
+  idle_stop_s: number;
+  /** The node's environment sets it (`KODEL_SESSION_IDLE_STOP_S`), whatever is saved here. */
+  idle_stop_from_env?: true;
+  /** Whether a conversation is woken when an agent it started needs the person. */
+  wake: boolean;
+  /** Why the `manager:` block of the registry is not used: nothing is saved until it is fixed. */
+  problem?: string;
+}
+
+/** A change of the manager's settings: a key left out stays; `idle_stop_s: null` goes back to the default. */
+export interface ManagerSettingsChange {
+  instructions?: string;
+  idle_stop_s?: number | null;
+  wake?: boolean;
 }
 
 // Questions about a run (the fork of the agent's session).

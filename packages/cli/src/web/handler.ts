@@ -24,6 +24,7 @@
  */
 import { createHash } from "node:crypto";
 import {
+  type AnswerCheck,
   type HandEditLook,
   NODE_API_HEADER,
   NODE_API_VERSION,
@@ -42,14 +43,20 @@ import {
   cardOfVia,
   checkCardNote,
   type DecidedVia,
+  effortSchema,
   type ForcedWarning,
   isRightName,
   KodelError,
   LOG_PAGE,
   MODEL_NAME,
+  QUESTION_LIMITS,
   redactText,
 } from "@kodel-ai/pipeline-core";
-import { PROJECT_ID_PATTERN } from "@kodel-ai/pipeline-core/node";
+import {
+  MANAGER_IDLE_STOP_S,
+  MANAGER_INSTRUCTIONS_BYTES,
+  PROJECT_ID_PATTERN,
+} from "@kodel-ai/pipeline-core/node";
 import type { RunFeedAnswer } from "@kodel-ai/run-feed";
 import { z } from "zod";
 import { type CancelAnswer, checkReason } from "../cancel-run";
@@ -79,6 +86,7 @@ import { TALK_LINES_SHOWN, type VoiceTalks } from "../voice/talks";
 import { LOOPBACK } from "./address";
 import type { AdminFailure, AdminResult, FilesPlan, NodeAdmin } from "./admin";
 import { AGENT_TEXT_LIMIT, type WebAgent } from "./agent";
+import type { AnswerRequest } from "./answer";
 import {
   AskError,
   type AskRef,
@@ -174,6 +182,12 @@ export interface WebApi {
   deleteComment?(runId: string, node: string, attempt: number, index: number): Promise<void>;
   check?(runId: string, request: DecisionRequest): Promise<CheckResult>;
   decide?(runId: string, request: DecisionRequest): Promise<DecisionOutcome>;
+  /**
+   * The person's answer to a question a step asks (TASK-F8Y4), as `kodel answer`: what it will send, then the write.
+   * Absent where nothing is written.
+   */
+  checkAnswer?(runId: string, request: AnswerRequest): Promise<AnswerCheck>;
+  answer?(runId: string, request: AnswerRequest): Promise<DecisionOutcome>;
   /** Questions about a run to a read-only fork of its agent session; absent unless the config turns them on. */
   ask?(runId: string, question: string, refs: AskRef[]): Promise<AskThread>;
   askThread?(runId: string): Promise<AskThread>;
@@ -482,6 +496,24 @@ const checkBody = z.object({
 
 const decideBody = z.object({ flow: z.number().int().min(1), via: viaSchema, head: headSchema });
 
+/** A person's answer to a question a step asks: the limits are the engine's (`QUESTION_LIMITS`), which refuses more. */
+const answerCheckBody = z.object({
+  node: z.string().min(1).max(200).optional(),
+  question: z.string().min(1).max(200),
+  reply: z.string().max(QUESTION_LIMITS.reply).optional(),
+  answers: z
+    .array(
+      z.object({
+        question: z.string().min(1).max(20),
+        option: z.string().min(1).max(40).optional(),
+        other: z.string().max(QUESTION_LIMITS.other).optional(),
+      }),
+    )
+    .max(QUESTION_LIMITS.questions),
+});
+
+const answerBody = z.object({ flow: z.number().int().min(1) });
+
 /** The acceptance of a state changed outside kodel: the `flow` of its look, and what the person changed. */
 const ackBody = z.object({
   flow: z.number().int().min(1),
@@ -513,6 +545,8 @@ const managerStartBody = z.object({
   text: z.string().max(AGENT_TEXT_LIMIT * 4),
   refs: managerRefs,
   engine: z.string().min(1).max(100).optional(),
+  model: z.string().min(1).max(128).optional(),
+  effort: effortSchema.optional(),
 });
 const managerSendBody = z.object({
   text: z.string().max(AGENT_TEXT_LIMIT * 4),
@@ -532,6 +566,28 @@ const startWorkerBody = z.object({
 /** The text goes to the engine as the person wrote it; the stream shows it only through the holder's release. */
 const agentSendBody = z.object({ text: z.string().max(AGENT_TEXT_LIMIT) });
 const modelBody = z.object({ model: z.string().regex(MODEL_NAME) }).strict();
+/** The person's settings of the node's manager conversations: a key left out stays as it is. */
+const managerSettingsBody = z
+  .object({
+    instructions: z
+      .string()
+      .refine((text) => Buffer.byteLength(text) <= MANAGER_INSTRUCTIONS_BYTES)
+      .optional(),
+    idle_stop_s: z
+      .number()
+      .int()
+      .min(MANAGER_IDLE_STOP_S.min)
+      .max(MANAGER_IDLE_STOP_S.max)
+      .nullable()
+      .optional(),
+    wake: z.boolean().optional(),
+  })
+  .strict();
+/** The options of a manager's conversation from its next turn on: one of them or both. */
+const managerOptionsBody = z
+  .object({ model: z.string().regex(MODEL_NAME).optional(), effort: effortSchema.optional() })
+  .strict()
+  .refine((body) => body.model !== undefined || body.effort !== undefined);
 
 const folderBody = z.object({ path: z.string() }).strict();
 const cloneBody = z
@@ -946,6 +1002,11 @@ function projectRoutes(
   const flows = new Map<
     number,
     { device: string; runId: string; request: DecisionRequest; at: number; via?: string }
+  >();
+  /** The answers a device checked, by flow: only what was checked is sent, and only by that device. */
+  const answerFlows = new Map<
+    number,
+    { device: string; runId: string; request: AnswerRequest; at: number }
   >();
   /** The looks at a state changed outside kodel, by flow: only the device that looked accepts it. */
   const ackFlows = new Map<number, { device: string; runId: string; at: number; seen: string }>();
@@ -1570,6 +1631,49 @@ function projectRoutes(
             if (note.ok) await noteCard(note.value);
           })().catch(() => undefined);
         }
+        const { sent: _sent, ...shown } = outcome;
+        return json(200, { ok: true, outcome: redactAll(shown, redact) });
+      }
+      case "POST /v1/projects/{id}/runs/{run}/answers/check": {
+        if (!api.checkAnswer) return fail(403, "read_only", "Answers cannot be sent here.");
+        const body = parse(answerCheckBody, request.body);
+        if (!body) return fail(400, "bad_request", "The answer is not understood.");
+        const flow = nextFlow++;
+        const reply = body.reply === undefined ? "" : cleanText(body.reply);
+        const answer: AnswerRequest = {
+          question: body.question,
+          ...(body.node === undefined ? {} : { node: body.node }),
+          ...(reply.trim() === "" ? {} : { reply }),
+          answers: body.answers.map((a) => ({
+            question: a.question,
+            ...(a.option === undefined ? {} : { option: a.option }),
+            ...(a.other === undefined || cleanText(a.other).trim() === ""
+              ? {}
+              : { other: cleanText(a.other) }),
+          })),
+          ...(isLocal(device) ? { source: "local" as const } : {}),
+        };
+        const result = await api.checkAnswer(runId, answer);
+        if (result.ok) {
+          answerFlows.set(flow, { device: device.id, runId, request: answer, at: clock() });
+          for (const [k, f] of answerFlows) if (clock() - f.at > 30 * 60_000) answerFlows.delete(k);
+        }
+        return json(200, { ok: true, flow, result: redactAll(result, redact) });
+      }
+      case "POST /v1/projects/{id}/runs/{run}/answers": {
+        if (!api.answer) return fail(403, "read_only", "Answers cannot be sent here.");
+        const body = parse(answerBody, request.body);
+        if (!body) return fail(400, "bad_request", "The answer is not understood.");
+        const checked = answerFlows.get(body.flow);
+        answerFlows.delete(body.flow);
+        if (!checked || checked.device !== device.id || checked.runId !== runId) {
+          return fail(409, "not_checked", "Nothing was checked for this answer; look again.");
+        }
+        const outcome = await api.answer(runId, checked.request);
+        const { question, node } = checked.request;
+        audit(
+          `${whoOf(device, true)}: answered ${question} of ${runId}${node === undefined ? "" : ` ${node}`}: ${outcome.ok ? "written" : `refused (${cleanLine(redact(outcome.message))})`}`,
+        );
         const { sent: _sent, ...shown } = outcome;
         return json(200, { ok: true, outcome: redactAll(shown, redact) });
       }
@@ -2425,11 +2529,14 @@ export function createHandler(options: HandlerOptions): Handler {
     device: Device,
     params: Record<string, string>,
   ): Promise<WebResponse | undefined> => {
-    if (!key.includes(" /v1/managers")) return undefined;
+    if (!key.includes(" /v1/managers") && !key.endsWith(" /v1/node/manager")) return undefined;
     const service: ManagerService | undefined = source.managers?.();
     const id = params.manager ?? "";
     const clean = <T>(value: T): T => redactAll(value, redactText);
     if (service === undefined) {
+      if (key.endsWith(" /v1/node/manager")) {
+        return fail(503, "no_manager_engine", "This node has no manager conversations.");
+      }
       return key === "GET /v1/managers/engines" || key === "GET /v1/managers"
         ? json(
             200,
@@ -2441,6 +2548,28 @@ export function createHandler(options: HandlerOptions): Handler {
       switch (key) {
         case "GET /v1/managers/engines":
           return json(200, { ok: true, engines: await service.engines() });
+        case "GET /v1/node/manager": {
+          if (service.settings === undefined) return fail(404, "not_found", "No settings here.");
+          return json(200, { ok: true, settings: await service.settings() });
+        }
+        case "POST /v1/node/manager": {
+          if (service.setSettings === undefined) return fail(404, "not_found", "No settings here.");
+          const body = parse(managerSettingsBody, request.body);
+          if (!body) return fail(400, "bad_request", "Those are not the manager's settings.");
+          const settings = await service.setSettings(body);
+          // who changed what, never the words of the instructions
+          const said =
+            body.instructions === undefined
+              ? []
+              : [`instructions (${Buffer.byteLength(body.instructions)} bytes)`];
+          const what = [
+            ...said,
+            ...(body.idle_stop_s === undefined ? [] : ["the sleep after idle"]),
+            ...(body.wake === undefined ? [] : [`the wake-up (${body.wake ? "on" : "off"})`]),
+          ].join(", ");
+          options.audit(`device ${device.id} set the manager's ${what || "settings"}`);
+          return json(200, { ok: true, settings });
+        }
         case "GET /v1/managers":
           return json(200, { ok: true, managers: clean(await service.list()) });
         case "POST /v1/managers": {
@@ -2450,6 +2579,8 @@ export function createHandler(options: HandlerOptions): Handler {
             text: body.text,
             ...(body.refs === undefined ? {} : { refs: body.refs }),
             ...(body.engine === undefined ? {} : { engine: body.engine }),
+            ...(body.model === undefined ? {} : { model: body.model }),
+            ...(body.effort === undefined ? {} : { effort: body.effort }),
           });
           options.audit(
             `device ${device.id} started a conversation with a manager (${body.text.length} characters)`,
@@ -2470,11 +2601,20 @@ export function createHandler(options: HandlerOptions): Handler {
           );
           return json(200, { ok: true });
         }
-        case "POST /v1/managers/{manager}/model": {
-          const body = parse(modelBody, request.body);
-          if (!body) return fail(400, "bad_request", "That is not the name of a model.");
-          await service.setModel(id, body.model);
-          options.audit(`device ${device.id} set the model of the manager ${id}`);
+        case "POST /v1/managers/{manager}/options": {
+          const body = parse(managerOptionsBody, request.body);
+          if (!body) return fail(400, "bad_request", "That is not a model or an effort.");
+          await service.setOptions(id, {
+            ...(body.model === undefined ? {} : { model: body.model }),
+            ...(body.effort === undefined ? {} : { effort: body.effort }),
+          });
+          const what = [
+            body.model === undefined ? "" : "model",
+            body.effort === undefined ? "" : "effort",
+          ]
+            .filter((w) => w !== "")
+            .join(" and ");
+          options.audit(`device ${device.id} set the ${what} of the manager ${id}`);
           return json(200, { ok: true });
         }
         case "POST /v1/managers/{manager}/interrupt":

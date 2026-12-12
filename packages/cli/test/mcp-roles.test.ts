@@ -46,7 +46,8 @@ const DEMO = [
   "",
 ].join("\n");
 
-const DECISIONS = "decisions:\n  agent:\n    gate: true\n    pipeline_change: true\n";
+const DECISIONS =
+  "decisions:\n  agent:\n    gate: true\n    pipeline_change: true\n    answer_question: true\n";
 const TASKS = "tasks:\n  on_run:\n    mode: ask\n";
 const OFF = "worktree:\n  mode: off\n";
 

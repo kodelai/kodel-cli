@@ -21,6 +21,7 @@ import {
   labelsOf,
   RESTART_FAILED,
   type Registry,
+  roundsOf,
   routeLabel,
 } from "./registry";
 import { MAX_SUPPORTED_MAJOR, parseVersion, resolveVersion } from "./version";
@@ -467,6 +468,12 @@ export function validatePipeline(text: string, options: ParseOptions = {}): Pars
       const cdata = cparsed.data as Record<string, unknown>;
       for (const problem of ch.validate?.(cdata) ?? []) c.add(cpath, problem);
       const { kind: _kind, on_fail, ...params } = cdata;
+      if (ch.rounds === true && on_fail !== undefined) {
+        c.add(
+          [...cpath, "on_fail"],
+          `a check of kind "${ckind}" goes back to the same step in rounds; it takes no on_fail`,
+        );
+      }
       checks.push({
         kind: ckind,
         on_fail: (on_fail as string | undefined) ?? DEFAULT_ON_FAIL,
@@ -493,6 +500,15 @@ export function validatePipeline(text: string, options: ParseOptions = {}): Pars
         ],
       );
     }
+    checks.forEach((check, j) => {
+      const rounds = roundsOf(registry, check);
+      if (rounds !== undefined && rounds.max >= maxAttempts) {
+        c.add(
+          [...base, "checks", j, "max_rounds"],
+          `max_rounds (${rounds.max}) must be less than the node's max_attempts (${maxAttempts}): every round is an attempt`,
+        );
+      }
+    });
     const node: NodeSpec = {
       slug: data.slug as string,
       kind,
