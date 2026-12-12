@@ -91,6 +91,7 @@ pub fn base() -> PathBuf {
 /// this very forward).
 pub fn tunnel_args(server: &Server, local: &Path, remote: &str) -> Vec<String> {
     let mut args = vec!["-N".to_owned()];
+    args.extend(crate::node::ssh::config_args());
     for option in [
         "ExitOnForwardFailure=yes",
         "StreamLocalBindUnlink=yes",

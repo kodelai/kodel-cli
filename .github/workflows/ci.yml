@@ -166,6 +166,12 @@ jobs:
           dbus-run-session -- sh -c 'printf ci | gnome-keyring-daemon --unlock --components=secrets >/dev/null &&
             KODEL_DESKTOP_KEYCHAIN_TEST=1 cargo test --locked --lib the_real_keychain -- --nocapture'
       - run: bun run test
+      # The SSH installer and transport against Ubuntu, Debian and Fedora servers in containers with systemd and sshd
+      # (scripts/ssh-e2e.sh, src-tauri/tests/ssh_e2e.rs): a node installed as the app does, reached and paired.
+      - name: Installing a node over SSH (servers in containers)
+        if: runner.os == 'Linux'
+        working-directory: .
+        run: apps/desktop/scripts/ssh-e2e.sh
       # What the bundle's kodel is made of (Node, node-pty): checked against kodel-bundle.json and bun.lock on
       # every use, so the cache only saves the download.
       - uses: actions/cache@v4

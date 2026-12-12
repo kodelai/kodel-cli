@@ -342,6 +342,16 @@ local command, asks no terminal, shares no connection of the person's (`ControlM
 clears their forwardings; options come before `--` and the host. A server is letters, digits, `.`, `_` and `-`
 (user and host), and a port; anything else is refused before `ssh` runs.
 
+**Tested against real servers.** `apps/desktop/scripts/ssh-e2e.sh` starts Ubuntu 24.04, Debian 12 and Fedora 41 in
+containers (`apps/desktop/e2e-ssh/`) with systemd as PID 1, sshd and a user with no password (sshd takes it as the
+`none` method, so no key is made), kodel installed beforehand from the checkout's packed CLI, and Node too old or
+missing; `src-tauri/tests/ssh_e2e.rs` then probes each, runs the installer as the app does through SSH (Node
+downloaded and checked, the unit, the service), reaches the node through the app's forward, runs the installer again
+at an address and pairs with the node's code. `ssh` runs there with a config of the test's own
+(`KODEL_DESKTOP_SSH_CONFIG`, `-F`: `ssh` reads the person's files from their account's home, not from `$HOME`), so
+nothing of the person's `~/.ssh` is read or written. Linger is not covered: polkit does not run in the containers, so
+its step is expected to warn there. The desktop job of CI runs it on Linux; `KODEL_REQUIRE_SSH=1` makes a skip fail.
+
 ### A node reached through SSH
 
 A node installed with "Through SSH" (the wizard above) listens only on its server, on its own socket and 127.0.0.1.

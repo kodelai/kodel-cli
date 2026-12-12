@@ -38,6 +38,19 @@ pub const BASE_OPTIONS: &[&str] = &[
     "ClearAllForwardings=yes",
 ];
 
+/// Names a config file of `ssh` in place of the person's `~/.ssh/config` (`-F`): for the tests, which run against
+/// servers in containers with a `known_hosts` of their own. `ssh` reads the person's files from their account's home,
+/// not from `$HOME`, so nothing else keeps a test off them. An absolute path; anything else is ignored.
+pub const CONFIG_ENV: &str = "KODEL_DESKTOP_SSH_CONFIG";
+
+/// `-F <file>` when [`CONFIG_ENV`] names one.
+pub fn config_args() -> Vec<String> {
+    match std::env::var(CONFIG_ENV) {
+        Ok(path) if path.starts_with('/') && !path.contains('\n') => vec!["-F".to_owned(), path],
+        _ => Vec::new(),
+    }
+}
+
 /// A server as the person names it: an alias of `~/.ssh/config`, or `user@host[:port]`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Server {
@@ -112,7 +125,7 @@ impl Server {
     /// remote command follows. `ssh` takes the first value of an option, so the app's own `options` (constants, such
     /// as `StrictHostKeyChecking=accept-new` into a file of its own) come first.
     pub fn args(&self, options: &[&str]) -> Vec<String> {
-        let mut args = Vec::new();
+        let mut args = config_args();
         for option in options.iter().chain(BASE_OPTIONS) {
             args.push("-o".to_owned());
             args.push((*option).to_owned());
