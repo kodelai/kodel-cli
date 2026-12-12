@@ -65,7 +65,9 @@ const selectAcross = (from: string, to: string) => select(from, to, null);
 /** The run's window opens with the feed where the centre keeps room; on a narrow window the Run button opens it. */
 async function openRunWindow(run: string) {
   const win = runWindow(run);
-  if (!(await win.isExisting())) {
+  // It opens a moment after the feed: the Run button is a toggle, so pressed before then it would close it.
+  const opened = await win.waitForExist({ timeout: 2_000 }).catch(() => false);
+  if (!opened) {
     await $("#tf-run-toggle").click();
   }
   await expect(win.$("#tf-panel")).toBeDisplayed();
@@ -84,11 +86,9 @@ describe("the task screen", () => {
       feeds: "reset",
       sessions: { etude: fakeSessions().get("etude") ?? [] },
     });
-    // Every panel, the file windows too: the open panels are kept across a restart, so the next spec would get them.
-    for (let i = 0; i < 10 && (await $("[data-window] .ws-wx").isExisting()); i++) {
-      await $("[data-window] .ws-wx").click();
+    for (const run of ["r-feed", "r-gate"]) {
+      if (await runWindow(run).isExisting()) await runWindow(run).$(".ws-wx").click();
     }
-    await expect($("#ws-windows")).not.toBeExisting();
     await go("#/");
   });
 

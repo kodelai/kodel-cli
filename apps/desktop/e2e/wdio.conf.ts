@@ -9,6 +9,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { browser } from "@wdio/globals";
+import { reloadPage } from "./page.ts";
 import { FAKE_PROJECTS, type FakeNode, startFakeNode } from "../test/fake-node.ts";
 
 const tauriDir = join(import.meta.dirname, "..", "src-tauri");
@@ -64,12 +65,9 @@ export const config: WebdriverIO.Config = {
   // would wait 5 s for it. The app has one window: an explicit switch to it turns that probe off.
   before: async () => {
     await browser.switchToWindow(await browser.getWindowHandle());
-    // The build shares its web storage with an installed Kodel (one bundle id), so a failed run leaves its drafts to
-    // the next. Only the drafts of the fake node's runs (`r-…`; a real run is `r_…`) are dropped.
-    await browser.execute(() => {
-      for (const key of Object.keys(localStorage)) {
-        if (/^kodel\.draft\.[^:]*:[^:]*:r-/.test(key)) localStorage.removeItem(key);
-      }
-    });
+    // The build keeps its web storage in memory (incognito), but one app serves every spec: each starts from none,
+    // so what one spec leaves (drafts, open panels, the board's view) never reaches the next.
+    await browser.execute(() => localStorage.clear());
+    await reloadPage();
   },
 };
