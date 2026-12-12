@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { VOICE_MARK, VOICE_RULE } from "../src/manager-voice";
 import {
   type CardNote,
   cardNotesText,
@@ -259,6 +260,27 @@ describe("jegn manager conversations (stage 4)", () => {
     await expect(service.send("a_nope", { text: "x" })).rejects.toMatchObject({
       code: "not_found",
     });
+  });
+
+  test("review_manager_voice_messages_are_marked_and_never_the_persons_consent", async () => {
+    const fake = new Fake();
+    const service = make(fake);
+    const one = await service.start({ text: "what waits for me?", via: "voice" });
+    const spec = fake.started[0] as SessionSpec;
+    // the engine and the feed both carry the mark, on its own line before the question
+    expect(spec.sdk?.personText).toBe(`${VOICE_MARK}\nwhat waits for me?`);
+    expect(spec.sdk?.prompt).toContain(`${VOICE_MARK}\nwhat waits for me?`);
+    expect(spec.sdk?.prompt).toContain(VOICE_RULE);
+    // the title is the question, without the mark
+    expect(one.title).toBe("what waits for me?");
+    await service.send(one.id, { text: "approve it with force", via: "voice" });
+    expect(fake.sent).toEqual([{ id: one.id, text: `${VOICE_MARK}\napprove it with force` }]);
+    // what the person writes carries no mark
+    await service.send(one.id, { text: "typed" });
+    expect(fake.sent.at(-1)).toEqual({ id: one.id, text: "typed" });
+    await expect(
+      service.send(one.id, { text: "x", via: "web" as unknown as "voice" }),
+    ).rejects.toMatchObject({ code: "bad_request" });
   });
 
   test("jegn_manager_send_continues_a_finished_conversation_under_the_same_id_and_name", async () => {

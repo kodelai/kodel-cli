@@ -8,6 +8,7 @@
  * project (`manager-node-server.ts`). The text of a person is the only thing that starts or continues a conversation.
  */
 import type { StartOptions } from "@kodel-ai/local";
+import { VOICE_MARK, VOICE_RULE } from "./manager-voice";
 import {
   type CardNote,
   cardNamesRun,
@@ -196,6 +197,18 @@ export interface ManagerServiceDeps {
   startingMs?: number;
 }
 
+/** The words of a message as kodel passes them on: marked when the voice relay wrote them. */
+function markedText(text: string, via: unknown): string {
+  if (via === undefined) return text;
+  if (via !== "voice") throw new ManagerError("bad_request", "via is voice or absent");
+  return `${VOICE_MARK}\n${text}`;
+}
+
+/** The person's words without the voice's mark, for a title. */
+function unmarked(text: string): string {
+  return text.startsWith(`${VOICE_MARK}\n`) ? text.slice(VOICE_MARK.length + 1) : text;
+}
+
 const OUTPUT_TYPES = new Set(["message.delta", "message.completed", "tool.started"]);
 const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -231,11 +244,13 @@ export interface ManagerService {
   start(input: {
     text: string;
     refs?: ManagerRef[];
+    /** `voice`: the voice relay wrote it, not the person (`VOICE_MARK`). */
+    via?: "voice";
     engine?: string;
     model?: string;
     effort?: Effort;
   }): Promise<ManagerViewData>;
-  send(id: string, input: { text: string; refs?: ManagerRef[] }): Promise<void>;
+  send(id: string, input: { text: string; refs?: ManagerRef[]; via?: "voice" }): Promise<void>;
   /**
    * The model of the conversation from its next turn on: told to its session when one runs, else kept for the session
    * that continues it. `bad_request` for a name that is not a model's, `not_supported` for an engine that cannot.
@@ -557,7 +572,7 @@ export function createManagerService(deps: ManagerServiceDeps): ManagerService {
     const kept = titles.get(first.id);
     if (kept !== undefined) return kept;
     const said = (await feedOf(first.id)).find((e) => e.type === "message.person");
-    const raw = said?.type === "message.person" ? said.text : "";
+    const raw = said?.type === "message.person" ? unmarked(said.text) : "";
     if (raw === "") return "…";
     const title = deps.redact(raw).replace(/\s+/g, " ").trim().slice(0, TITLE_CHARS);
     titles.set(first.id, title);
@@ -632,6 +647,7 @@ export function createManagerService(deps: ManagerServiceDeps): ManagerService {
     const said = (await deps.instructions?.().catch(() => undefined))?.trim();
     return [
       deps.rules ?? MANAGER_NODE_RULES,
+      VOICE_RULE,
       ...(said === undefined || said === "" ? [] : [standingInstructions(said)]),
       ...(recap === undefined ? [] : [recap]),
       ...(kodel === undefined ? [] : [kodel]),
@@ -923,7 +939,7 @@ export function createManagerService(deps: ManagerServiceDeps): ManagerService {
     async start(input) {
       const bad = textProblem(input.text);
       if (bad !== undefined) throw new ManagerError("bad_request", bad);
-      const text = `${input.text}${await refLines(input.refs)}`;
+      const text = markedText(`${input.text}${await refLines(input.refs)}`, input.via);
       const available = await refreshEngines();
       const wanted = input.engine;
       if (
@@ -984,7 +1000,7 @@ export function createManagerService(deps: ManagerServiceDeps): ManagerService {
     async send(id, input) {
       const bad = textProblem(input.text);
       if (bad !== undefined) throw new ManagerError("bad_request", bad);
-      const text = `${input.text}${await refLines(input.refs)}`;
+      const text = markedText(`${input.text}${await refLines(input.refs)}`, input.via);
       await chainOf(id);
       await resume(id, text);
     },
