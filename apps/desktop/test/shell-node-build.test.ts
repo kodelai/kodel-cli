@@ -1,12 +1,12 @@
 /**
- * The shell tells when the open node runs another release of kodel than the app (`node/build.ts`): a hint at the foot
- * of the left column, and the node's screens open all the same.
+ * The shell tells when the open node runs another release of kodel than the app (`node/build.ts`): a word under the node
+ * switch at the top of the left column, the hint in its menu, and the node's screens open all the same.
  */
 import "./setup-window.ts";
 import { installMiniDom } from "./mini-dom.ts";
 
 const { body } = installMiniDom("#/");
-// The theme button at the foot of the left column, where the hint is, draws on the root element.
+// The theme button at the foot of the left column draws on the root element.
 const doc = globalThis.document as unknown as { documentElement?: unknown };
 doc.documentElement ??= { dataset: {} };
 
@@ -40,6 +40,7 @@ function fakeShellIpc(app: string, build: string) {
         return {
           current: "local",
           nodes: [{ id: "local", kind: "local", name: "This node", address: "" }],
+          setup: { local: "on", onboarding: false, canStart: false },
         };
       case "node_fetch": {
         const request = a.request as { path: string };
@@ -91,11 +92,14 @@ afterEach(() => {
   clearMocks();
 });
 
-test("a node of an older release is told at the foot, and its screens open", async () => {
+test("a node of an older release is told under the node switch, and its screens open", async () => {
   fakeShellIpc("0.1.0-beta.3", "0.1.0-beta.2+3f4e38d");
   render(h(Shell, null), root);
-  await until("the hint", () => body.find("#node-build-hint") !== undefined);
+  await until("the flag", () => body.find("#node-build-flag") !== undefined);
   expect(state()).toBe("ready");
+  expect(body.find("#node-build-flag")?.textContent).toBe("Update the node");
+  body.find("#ws-node-switch")?.fire("click");
+  await until("the hint", () => body.find("#node-build-hint") !== undefined);
   const hint = body.find("#node-build-hint");
   expect(hint?.getAttribute("data-update")).toBe("node");
   expect(hint?.textContent).toContain(
@@ -112,5 +116,8 @@ test("a node of the app's own release is not told about", async () => {
     () => body.find("#kodel-status")?.getAttribute("data-state") === "ok",
   );
   await new Promise((r) => setTimeout(r, 50));
+  expect(body.find("#node-build-flag")).toBeUndefined();
+  body.find("#ws-node-switch")?.fire("click");
+  await until("the menu", () => body.find("#ws-node-menu") !== undefined);
   expect(body.find("#node-build-hint")).toBeUndefined();
 });

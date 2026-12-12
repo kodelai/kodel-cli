@@ -6,6 +6,7 @@ use serde::Serialize;
 use tauri::State;
 
 use crate::error::{CommandError, NODE_REQUEST_INVALID};
+use crate::node::remotes::LOCAL_ID;
 use crate::node::tunnel::Tunnels;
 use crate::node::{Node, Target};
 
@@ -30,6 +31,10 @@ pub async fn forward_tunnel(
             port: tunnels
                 .open(address, credential, &project, &forward)
                 .await?,
+        }),
+        // A node on a server reached through SSH: the same upgrade, over the socket the app forwards to it.
+        Target::Local(socket) if id != LOCAL_ID => Ok(TunnelAnswer {
+            port: tunnels.open_socket(socket, &project, &forward).await?,
         }),
         Target::Local(_) => Err(CommandError::new(
             NODE_REQUEST_INVALID,

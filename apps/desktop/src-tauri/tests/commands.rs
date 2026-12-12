@@ -234,7 +234,7 @@ fn a_click_on_a_notification_hands_its_run_to_the_window() {
     invoke_with(&app, "main", "notify", plain).expect("sent");
     let taken = app.state::<Notifications>().taken();
     let (channel, seen) = opened_channel();
-    app.state::<Notifications>().listen(channel);
+    app.state::<Notifications>().listen("main", channel);
     kodel_desktop::commands::notify::clicked(app.handle(), Some(taken[0].id));
     // A notification that named no run, or one the system did not say, only brings the window back.
     kodel_desktop::commands::notify::clicked(app.handle(), Some(taken[1].id));
@@ -250,11 +250,11 @@ fn a_click_before_the_window_listens_is_handed_on_once_it_does() {
     let id = app.state::<Notifications>().taken()[0].id;
     kodel_desktop::commands::notify::clicked(app.handle(), Some(id));
     let (channel, seen) = opened_channel();
-    app.state::<Notifications>().listen(channel);
+    app.state::<Notifications>().listen("main", channel);
     assert_eq!(*seen.lock().unwrap(), vec![target("local", "r-2")]);
     // Handed once: a page that listens again later is not sent it a second time.
     let (again, seen_again) = opened_channel();
-    app.state::<Notifications>().listen(again);
+    app.state::<Notifications>().listen("main", again);
     assert!(seen_again.lock().unwrap().is_empty());
 }
 
@@ -283,39 +283,45 @@ fn notify_without_its_arguments_is_refused() {
 }
 
 #[test]
-fn tray_set_waiting_keeps_the_count() {
+fn tasknshz_a_node_opens_in_one_window_and_a_new_window_asks_which() {
     let app = app(kodel("kodel-ok"));
+    // The main window shows this machine's node.
+    let main = invoke_with(&app, "main", "nodes_list", json!({})).unwrap();
+    assert_eq!(main["current"], "local");
+    // A new window with no node asks which.
+    let opened = invoke_with(&app, "main", "window_open", json!({})).unwrap();
+    assert_eq!(opened["window"], "node-1");
+    let fresh = invoke_with(&app, "node-1", "nodes_list", json!({})).unwrap();
+    assert_eq!(fresh["current"], "", "{fresh}");
+    assert_eq!(fresh["nodes"][0]["openElsewhere"], true);
+    // A node another window shows brings that window forward rather than opening twice.
+    let again = invoke_with(&app, "main", "window_open", json!({ "id": "local" })).unwrap();
+    assert_eq!(again["window"], "main");
     assert_eq!(
-        invoke_with(&app, "main", "tray_set_waiting", json!({ "count": 4 })),
-        Ok(Value::Null)
+        code(invoke_with(
+            &app,
+            "main",
+            "window_open",
+            json!({ "id": "nobody" })
+        )),
+        "NODE_UNKNOWN"
     );
-    assert_eq!(app.state::<Waiting>().get(), 4);
+    let chose = invoke_with(&app, "node-1", "node_select", json!({ "id": "local" })).unwrap();
     assert_eq!(
-        invoke_with(&app, "main", "tray_set_waiting", json!({ "count": 0 })),
-        Ok(Value::Null)
+        chose["current"], "",
+        "this window still shows nothing: main shows it"
     );
-    assert_eq!(app.state::<Waiting>().get(), 0);
 }
 
 #[test]
-fn tray_set_waiting_refuses_a_count_that_is_not_a_natural_number() {
-    let app = app(kodel("kodel-ok"));
-    for count in [json!(-1), json!(1.5), json!("3"), json!(null)] {
-        assert!(
-            invoke_with(&app, "main", "tray_set_waiting", json!({ "count": count })).is_err(),
-            "{count}"
-        );
-    }
-    assert_eq!(app.state::<Waiting>().get(), 0);
-}
-
-#[test]
-fn a_window_without_a_capability_cannot_notify_or_set_the_tray() {
+fn a_window_without_a_capability_cannot_notify_or_open_a_window() {
     let app = quiet_app();
     for (cmd, args) in [
         ("notify", json!({ "title": "t", "body": "b" })),
-        ("tray_set_waiting", json!({ "count": 1 })),
         ("notify_listen", json!({ "channel": "__CHANNEL__:9" })),
+        ("window_open", json!({})),
+        ("nodes_watch_listen", json!({ "channel": "__CHANNEL__:9" })),
+        ("node_setup", json!({ "local": "on" })),
     ] {
         let err = invoke_with(&app, "other", cmd, args).expect_err("refused");
         assert!(
@@ -432,4 +438,81 @@ fn a_window_without_the_grant_cannot_install_an_update() {
     let app = app(kodel("kodel-ok"));
     assert!(invoke(&app, "other", "update_check").is_err());
     assert!(invoke(&app, "other", "update_install").is_err());
+}
+
+#[test]
+fn tasknshz_the_ssh_commands_check_the_server_and_refuse_other_windows() {
+    let app = app(kodel("kodel-ok"));
+    for host in ["-oProxyCommand=touch /tmp/x", "a;b", "$(id)", "x y"] {
+        assert_eq!(
+            code(invoke_with(
+                &app,
+                "main",
+                "ssh_probe",
+                json!({ "host": host })
+            )),
+            "NODE_REQUEST_INVALID",
+            "{host}"
+        );
+        assert_eq!(
+            code(invoke_with(
+                &app,
+                "main",
+                "ssh_open_terminal",
+                json!({ "host": host, "fix": "keygen" })
+            )),
+            "NODE_REQUEST_INVALID",
+            "{host}"
+        );
+    }
+    assert!(
+        invoke_with(
+            &app,
+            "main",
+            "ssh_open_terminal",
+            json!({ "host": "box", "fix": "rm -rf" })
+        )
+        .is_err(),
+        "a fix is one of three"
+    );
+    assert!(
+        invoke_with(&app, "main", "ssh_hosts", json!({}))
+            .unwrap()
+            .is_array()
+    );
+    for (cmd, args) in [
+        ("ssh_hosts", json!({})),
+        ("ssh_probe", json!({ "host": "box" })),
+        ("ssh_trust_host", json!({ "host": "box" })),
+        (
+            "ssh_open_terminal",
+            json!({ "host": "box", "fix": "keygen" }),
+        ),
+        ("node_install_cancel", json!({})),
+    ] {
+        let err = invoke_with(&app, "other", cmd, args).expect_err("refused");
+        assert!(
+            err.as_str().unwrap_or_default().contains("not allowed"),
+            "{cmd}: {err}"
+        );
+    }
+}
+
+#[test]
+fn tasknshz_a_server_that_does_not_answer_is_said_so() {
+    let app = app(kodel("kodel-ok"));
+    let probe = invoke_with(
+        &app,
+        "main",
+        "ssh_probe",
+        json!({ "host": "nosuchhost.invalid" }),
+    )
+    .unwrap();
+    assert_eq!(probe["auth"], "unreachable", "{probe}");
+    assert!(
+        probe["fixes"]["copyId"]
+            .as_str()
+            .unwrap()
+            .contains("'nosuchhost.invalid'")
+    );
 }

@@ -67,6 +67,8 @@ export interface AcquireNodeInput extends NodeProcessCheck {
   url?: string;
   mcp: boolean;
   ask: boolean;
+  /** The channel of `--self-update`, when the node updates itself. */
+  selfUpdate?: string;
   projects?: NodeRecord["projects"];
   /** The newest version of the registry this node reads (`REGISTRY_READ_VERSION`). */
   registry?: number;
@@ -139,6 +141,7 @@ export async function acquireNodeRecord(
     ...(input.url === undefined ? {} : { url: input.url }),
     mcp: input.mcp,
     ask: input.ask,
+    ...(input.selfUpdate === undefined ? {} : { self_update: { channel: input.selfUpdate } }),
     projects: input.projects ?? [],
     ...(input.registry === undefined ? {} : { registry: input.registry }),
   };

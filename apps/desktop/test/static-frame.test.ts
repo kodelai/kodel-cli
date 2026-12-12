@@ -58,7 +58,15 @@ function fakeClient(node: string): NodeClient {
 }
 
 const PLATFORM: Platform = {
-  nodes: () => h("div", { id: "test-picker" }, "nodes"),
+  nodes: () => ({
+    open: "a",
+    rows: [
+      { id: "a", name: "a", kind: "local", where: "this computer", state: "live", waiting: null },
+    ],
+    select: () => undefined,
+    settings: () => undefined,
+    add: () => undefined,
+  }),
   sideFooter: h("span", { id: "test-foot" }, "foot"),
 };
 
@@ -83,7 +91,7 @@ const frame = () => ({
   left: body.find("ws-left"),
   center: body.find("ws-center"),
   resize: body.find("#ws-resize-left"),
-  picker: body.find("#test-picker"),
+  picker: body.find("#ws-node-switch"),
   foot: body.find("#test-foot"),
 });
 

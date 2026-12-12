@@ -89,7 +89,17 @@ function fakeClient() {
   };
 }
 
-const PLATFORM: Platform = { nodes: () => h("div", null, "nodes") };
+const PLATFORM: Platform = {
+  nodes: () => ({
+    open: "a",
+    rows: [
+      { id: "a", name: "a", kind: "local", where: "this computer", state: "live", waiting: null },
+    ],
+    select: () => undefined,
+    settings: () => undefined,
+    add: () => undefined,
+  }),
+};
 
 function shell(client: NodeClient) {
   render(

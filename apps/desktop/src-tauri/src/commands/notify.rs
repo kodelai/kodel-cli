@@ -2,8 +2,8 @@
 //! no permission of the notification plugin, whose `notify` takes every option (an icon path, a sound, actions)
 //! unchecked; this command takes two strings and a run, and checks them.
 //!
-//! A click on a notification brings the main window back; when the notification named a run, the window is told
-//! which (`notify_listen`) and opens it. The run never leaves the app: the system is handed only a number, which
+//! A click on a notification brings back the window of the run's node (the main window when no window shows it); when
+//! the notification named a run, that window is told which (`notify_listen`) and opens it. The run never leaves the app: the system is handed only a number, which
 //! Rust maps back to the run it kept.
 
 use std::collections::VecDeque;
@@ -49,12 +49,12 @@ struct Shown {
     targets: VecDeque<(i32, Target)>,
 }
 
-/// Who opens a clicked notification's run: the window's channel, and the run clicked while it had none (a page
-/// that is loading) to hand it once it listens.
+/// Who opens a clicked notification's run: each window's channel, and the run clicked while that window had none (a
+/// page that is loading) to hand it once it listens.
 #[derive(Default)]
 struct Opener {
-    channel: Option<Channel<Target>>,
-    pending: Option<Target>,
+    channels: std::collections::HashMap<String, Channel<Target>>,
+    pending: std::collections::HashMap<String, Target>,
 }
 
 /// Where notifications go: to the system, unless a test called [`Notifications::record`] on the app's state; then
@@ -105,40 +105,54 @@ impl Notifications {
             .map(|(_, t)| t.clone())
     }
 
-    /// From now on, the runs of clicked notifications go to `channel` (the page that called `notify_listen` last);
-    /// a run clicked before goes there at once.
-    pub fn listen(&self, channel: Channel<Target>) {
+    /// From now on, the runs of clicked notifications for window `window` go to `channel` (its page that called
+    /// `notify_listen` last); a run clicked before goes there at once.
+    pub fn listen(&self, window: &str, channel: Channel<Target>) {
         let mut opener = lock(&self.opener);
-        if let Some(target) = opener.pending.take()
+        if let Some(target) = opener.pending.remove(window)
             && channel.send(target.clone()).is_err()
         {
-            opener.pending = Some(target);
+            opener.pending.insert(window.to_owned(), target);
         }
-        opener.channel = Some(channel);
+        opener.channels.insert(window.to_owned(), channel);
     }
 
-    /// Hands `target` to the window, or keeps it until the window listens.
-    fn open(&self, target: Target) {
+    /// Window `window` closed.
+    pub fn unlisten(&self, window: &str) {
+        let mut opener = lock(&self.opener);
+        opener.channels.remove(window);
+        opener.pending.remove(window);
+    }
+
+    /// Hands `target` to window `window`, or keeps it until that window listens.
+    fn open(&self, window: &str, target: Target) {
         let mut opener = lock(&self.opener);
         let sent = opener
-            .channel
-            .as_ref()
+            .channels
+            .get(window)
             .is_some_and(|c| c.send(target.clone()).is_ok());
         if !sent {
-            opener.pending = Some(target);
+            opener.pending.insert(window.to_owned(), target);
         }
     }
 }
 
-/// A click on notification `id` (none: one the system did not say): the main window comes back and, when the
-/// notification named a run, the window is told to open it.
+/// A click on notification `id` (none: one the system did not say): the window of its run's node comes back (the
+/// main one when no window shows that node, which then opens it) and is told to open the run.
 pub fn clicked<R: Runtime>(app: &AppHandle<R>, id: Option<i32>) {
     use tauri::Manager;
-    crate::tray::show_main_window(app);
     let notifications = app.state::<Notifications>();
-    if let Some(target) = id.and_then(|id| notifications.target(id)) {
-        notifications.open(target);
-    }
+    let Some(target) = id.and_then(|id| notifications.target(id)) else {
+        crate::tray::show_main_window(app);
+        return;
+    };
+    let node = app.state::<crate::node::Node>();
+    let window = node
+        .windows()
+        .holder(&target.node, node.remotes())
+        .unwrap_or_else(|| crate::node::windows::MAIN.to_owned());
+    crate::commands::window_open::focus(app, &window);
+    notifications.open(&window, target);
 }
 
 /// Reports clicks on the app's notifications to [`clicked`]. Called once, from the app's setup: a notification shown
@@ -155,8 +169,12 @@ pub fn listen_clicks<R: Runtime>(app: &AppHandle<R>) {
 /// `notify_listen`: the window's channel for the runs of clicked notifications ([`Target`]). A page that loads
 /// calls it once; the last one called is told.
 #[tauri::command]
-pub fn notify_listen(sink: State<'_, Notifications>, channel: Channel<Target>) {
-    sink.listen(channel);
+pub fn notify_listen<R: Runtime>(
+    webview: tauri::Webview<R>,
+    sink: State<'_, Notifications>,
+    channel: Channel<Target>,
+) {
+    sink.listen(webview.label(), channel);
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -167,6 +185,17 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 pub fn notify<R: Runtime>(
     app: AppHandle<R>,
     sink: State<'_, Notifications>,
+    title: String,
+    body: String,
+    target: Option<Target>,
+) -> Result<(), CommandError> {
+    show(&app, &sink, title, body, target)
+}
+
+/// Shows a notification (the window's `notify`, and the app's own watch of its nodes, `node/watch.rs`).
+pub fn show<R: Runtime>(
+    app: &AppHandle<R>,
+    sink: &Notifications,
     title: String,
     body: String,
     target: Option<Target>,

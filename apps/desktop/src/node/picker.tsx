@@ -1,68 +1,12 @@
 /** @jsxImportSource preact */
 /**
- * The nodes of the window: the list in the left column (this machine's node and the remote ones the app paired), and
- * the screen that pairs a new remote node with its address and a code of `kodel web pair` shown on that machine.
+ * Pairing a remote node: the screen that pairs it with its address and a code of `kodel web pair` shown on that
+ * machine, and the section of its settings that forgets it. The switch of nodes is `node/menu.ts`.
  * Rust redeems the code and keeps the device's credential (`src-tauri/src/node/remote.rs`); nothing here holds it.
  */
 import { Icon } from "@kodel-ai/ui";
 import { useState } from "preact/hooks";
 import { type CommandError, isCommandError, type NodeEntry, type NodesAnswer } from "../bridge.ts";
-
-export function NodePicker(props: {
-  list: NodesAnswer;
-  /** Whether the open node's stream is up. */
-  live: boolean;
-  onChoose(id: string): void;
-  onAdd(): void;
-  /** Opens the settings of a node (its readiness, forgetting it), opening the node first. */
-  onSettings(id: string): void;
-}) {
-  const { list, live } = props;
-  return (
-    <div class="node-picker" id="node-picker">
-      {list.nodes.map((node) => {
-        const open = node.id === list.current;
-        return (
-          <div
-            key={node.id}
-            class="ws-node node-pick"
-            data-node={node.id}
-            data-kind={node.kind}
-            aria-current={open}
-            data-live={open ? live : undefined}
-          >
-            <button
-              type="button"
-              class="node-pick-open"
-              title={node.address}
-              onClick={() => props.onChoose(node.id)}
-            >
-              <span class={`ws-dot ${open ? (live ? "d-done" : "d-fail") : "d-off"}`} />
-              <b>{node.name}</b>
-              <span class="ws-sp" />
-              <span class={`node-pick-state ${open ? (live ? "is-live" : "is-off") : ""}`.trim()}>
-                {open ? (live ? "live" : "offline") : node.kind === "remote" ? "remote" : ""}
-              </span>
-            </button>
-            <button
-              type="button"
-              class="node-pick-gear"
-              title={`Settings of ${node.name}`}
-              aria-label={`Settings of ${node.name}`}
-              onClick={() => props.onSettings(node.id)}
-            >
-              <Icon name="gear" size={14} />
-            </button>
-          </div>
-        );
-      })}
-      <button type="button" class="node-add" id="node-add" onClick={props.onAdd}>
-        <Icon name="plus" size={14} />
-        <span>Add a remote node</span>
-      </button>
-    </div>
-  );
-}
 
 /** The last section of a remote node's settings: the app forgets it (its credential), after a question. */
 export function NodeForget(props: { node: NodeEntry; onForget(id: string): Promise<void> }) {
@@ -74,11 +18,18 @@ export function NodeForget(props: { node: NodeEntry; onForget(id: string): Promi
       <h2 class="ws-set-h ws-rd-title">This app</h2>
       {asking ? (
         <div class="node-forget" id="node-forget">
-          <p>
-            Forget <b>{node.name}</b> ({node.address})? This app removes its credential. The device
-            stays paired there until a person runs{" "}
-            <code>kodel web revoke {node.device ?? "<device>"}</code> on that machine.
-          </p>
+          {node.kind === "ssh" ? (
+            <p>
+              Forget <b>{node.name}</b> ({node.address.replace(/^ssh:\/\//, "")})? This app stops
+              its SSH connection to it. The node goes on running on the server.
+            </p>
+          ) : (
+            <p>
+              Forget <b>{node.name}</b> ({node.address})? This app removes its credential. The
+              device stays paired there until a person runs{" "}
+              <code>kodel web revoke {node.device ?? "<device>"}</code> on that machine.
+            </p>
+          )}
           {error ? <p class="ws-bad">{error}</p> : null}
           <div class="node-forget-btns">
             <button type="button" class="ws-btn" onClick={() => setAsking(false)}>

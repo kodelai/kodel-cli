@@ -1,0 +1,106 @@
+/** The words of the wizard that installs a node over SSH (TASK-NSHZ, `node/ssh-words.ts`), and its commands. */
+import "./setup-window.ts";
+import { afterEach, expect, test } from "bun:test";
+import { Channel } from "@tauri-apps/api/core";
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import {
+  type InstallLine,
+  nodeInstall,
+  type SshFacts,
+  type SshProbe,
+  sshOpenTerminal,
+  sshProbe,
+  sshTrustHost,
+} from "../src/bridge.ts";
+import { authHelp, blocker, factLines, listenOk, STEPS } from "../src/node/ssh-words.ts";
+
+afterEach(() => clearMocks());
+
+const probe = (auth: SshProbe["auth"]): SshProbe => ({
+  server: "deploy@box",
+  auth,
+  detail: "",
+  fixes: {
+    keygen: "ssh-keygen -t ed25519",
+    copyId: "ssh-copy-id 'deploy@box'",
+    add: "ssh-add '/u/.ssh/id_ed25519'",
+  },
+  agent: "/tmp/agent.sock",
+  terminal: true,
+});
+
+const facts: SshFacts = {
+  os: "Linux",
+  arch: "x86_64",
+  user: "deploy",
+  home: "/home/deploy",
+  systemd: true,
+  linger: false,
+  node: "",
+  git: "git version 2.43.0",
+  kodel: "",
+  nodeRunning: false,
+};
+
+test("tasknshz_each_way_the_person_is_kept_out_says_what_to_do", () => {
+  expect(authHelp(probe("ok"))).toBeUndefined();
+  expect(authHelp(probe("no_key"))?.fix?.name).toBe("keygen");
+  expect(authHelp(probe("no_key"))?.next?.command).toBe("ssh-copy-id 'deploy@box'");
+  expect(authHelp(probe("key_not_in_agent"))?.fix?.name).toBe("add");
+  expect(authHelp(probe("key_not_on_server"))?.fix?.name).toBe("copy_id");
+  for (const auth of ["denied", "host_unknown", "host_changed", "unreachable"] as const) {
+    expect(authHelp(probe(auth))?.fix).toBeUndefined();
+  }
+  expect(authHelp(probe("key_not_on_server"))?.text).toContain("The app never sees it");
+});
+
+test("tasknshz_only_linux_with_systemd_is_installed_on", () => {
+  expect(blocker(facts)).toBeUndefined();
+  expect(blocker({ ...facts, os: "Darwin" })).toContain("macOS");
+  expect(blocker({ ...facts, systemd: false })).toContain("systemd");
+  expect(factLines(facts)).toContain("Node.js: not there, the app installs it");
+  expect(factLines({ ...facts, kodel: "0.1.0", nodeRunning: true })).toContain(
+    "kodel 0.1.0, a node runs",
+  );
+  expect(STEPS.map((s) => s.step)).toEqual([
+    "node",
+    "kodel",
+    "service",
+    "linger",
+    "answer",
+    "pair",
+  ]);
+});
+
+test("tasknshz_the_address_the_node_listens_at_is_a_host_or_an_ip", () => {
+  expect(listenOk("100.101.102.103")).toBe(true);
+  expect(listenOk("kodel-box.tail1.ts.net")).toBe(true);
+  for (const bad of ["", "http://x", "a b", "$(id)", "-x", "x:4317"])
+    expect(listenOk(bad)).toBe(false);
+});
+
+test("tasknshz_the_ssh_wrappers_reach_their_commands", async () => {
+  const calls: [string, unknown][] = [];
+  mockIPC((cmd, args) => {
+    calls.push([cmd, args]);
+    if (cmd === "ssh_probe") return probe("ok");
+    if (cmd === "ssh_trust_host") return { fingerprint: "SHA256:x", trusted: true };
+    if (cmd === "node_install") return { list: { current: "box", nodes: [] } };
+    return null;
+  });
+  expect((await sshProbe("box")).auth).toBe("ok");
+  expect((await sshTrustHost("box")).trusted).toBe(true);
+  await sshOpenTerminal("box", "copy_id");
+  await nodeInstall(
+    "box",
+    { transport: "address", listenHost: "100.1.2.3", port: 4317, selfUpdate: true, linger: true },
+    new Channel<InstallLine>(),
+  );
+  expect(calls.map(([c]) => c)).toEqual([
+    "ssh_probe",
+    "ssh_trust_host",
+    "ssh_open_terminal",
+    "node_install",
+  ]);
+  expect(calls[2]?.[1]).toEqual({ host: "box", fix: "copy_id" });
+});

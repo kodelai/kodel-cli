@@ -421,15 +421,25 @@ pub async fn carry(
 #[derive(Default)]
 pub struct Voices {
     next: AtomicU32,
-    open: Mutex<HashMap<u32, (mpsc::UnboundedSender<Outgoing>, tokio::task::AbortHandle)>>,
+    #[allow(clippy::type_complexity)]
+    open: Mutex<
+        HashMap<
+            u32,
+            (
+                String,
+                mpsc::UnboundedSender<Outgoing>,
+                tokio::task::AbortHandle,
+            ),
+        >,
+    >,
 }
 
 impl Voices {
     /// An id for a new voice, unless the window holds as many as it may.
-    pub fn reserve(&self) -> Result<u32, CommandError> {
+    pub fn reserve(&self, window: &str) -> Result<u32, CommandError> {
         let mut open = self.open.lock().map_err(poisoned)?;
-        open.retain(|_, (_, task)| !task.is_finished());
-        if open.len() >= MAX_VOICES {
+        open.retain(|_, (_, _, task)| !task.is_finished());
+        if open.values().filter(|(w, _, _)| w == window).count() >= MAX_VOICES {
             return Err(CommandError::new(
                 NODE_REQUEST_INVALID,
                 format!("the window holds {MAX_VOICES} voices already"),
@@ -440,17 +450,21 @@ impl Voices {
 
     pub fn insert(
         &self,
+        window: &str,
         id: u32,
         send: mpsc::UnboundedSender<Outgoing>,
         task: tokio::task::AbortHandle,
     ) -> Result<(), CommandError> {
-        self.open.lock().map_err(poisoned)?.insert(id, (send, task));
+        self.open
+            .lock()
+            .map_err(poisoned)?
+            .insert(id, (window.to_owned(), send, task));
         Ok(())
     }
 
     pub fn send(&self, id: u32, message: Outgoing) -> Result<(), CommandError> {
         let open = self.open.lock().map_err(poisoned)?;
-        let Some((send, _)) = open.get(&id) else {
+        let Some((_, send, _)) = open.get(&id) else {
             return Err(CommandError::new(NODE_REQUEST_INVALID, "no such voice"));
         };
         send.send(message)
@@ -459,7 +473,7 @@ impl Voices {
 
     /// Closes a voice: a close frame first, and the task stops once it is written or after a moment.
     pub fn close(&self, id: u32) -> Result<(), CommandError> {
-        let Some((send, task)) = self.open.lock().map_err(poisoned)?.remove(&id) else {
+        let Some((_, send, task)) = self.open.lock().map_err(poisoned)?.remove(&id) else {
             return Ok(());
         };
         if send.send(Outgoing::Close(1000)).is_err() {
@@ -473,12 +487,15 @@ impl Voices {
         Ok(())
     }
 
-    /// Ends every voice (the app quits, or the node is forgotten or changed).
-    pub fn close_all(&self) {
+    /// Ends every voice of the window `window` (a new page in it, or it closed).
+    pub fn close_all(&self, window: &str) {
         if let Ok(mut open) = self.open.lock() {
-            for (_, (_, task)) in open.drain() {
-                task.abort();
-            }
+            open.retain(|_, (w, _, task)| {
+                if w == window {
+                    task.abort();
+                }
+                w != window
+            });
         }
     }
 }
@@ -678,15 +695,16 @@ mod tests {
             .unwrap();
         rt.block_on(async {
             for _ in 0..MAX_VOICES {
-                let id = voices.reserve().unwrap();
+                let id = voices.reserve("main").unwrap();
                 let (send, _keep) = mpsc::unbounded_channel();
                 let task = tokio::spawn(std::future::pending::<()>()).abort_handle();
-                voices.insert(id, send, task).unwrap();
+                voices.insert("main", id, send, task).unwrap();
                 std::mem::forget(_keep);
             }
-            assert!(voices.reserve().is_err());
+            assert!(voices.reserve("main").is_err());
+            assert!(voices.reserve("node-2").is_ok());
             assert!(voices.send(999, Outgoing::Text("x".into())).is_err());
-            voices.close_all();
+            voices.close_all("main");
         });
     }
 }

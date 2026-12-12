@@ -19,8 +19,10 @@ use crate::error::{CommandError, TRAY_FAILED};
 pub const TRAY_ID: &str = "main";
 const MENU_OPEN: &str = "open";
 const MENU_QUIT: &str = "quit";
+/// "New window" in the tray's menu and File → New Window on macOS.
+pub const MENU_NEW_WINDOW: &str = "new-window";
 
-/// How many things wait for the person, as the frontend last said (`tray_set_waiting`).
+/// How many things wait for the person, as the app's watch of its nodes last counted (`node/watch.rs`).
 #[derive(Default)]
 pub struct Waiting(AtomicU32);
 
@@ -97,14 +99,16 @@ fn session_has_tray_host() -> bool {
 /// carry the library.)
 pub fn create<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, MENU_OPEN, "Open Kodel", true, None::<&str>)?;
+    let another = MenuItem::with_id(app, MENU_NEW_WINDOW, "New window", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, MENU_QUIT, "Quit Kodel", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open, &quit])?;
+    let menu = Menu::with_items(app, &[&open, &another, &quit])?;
     let count = app.state::<Waiting>().get();
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .menu(&menu)
         .tooltip(tooltip(count))
         .on_menu_event(|app, event| match event.id().as_ref() {
             MENU_OPEN => show_main_window(app),
+            MENU_NEW_WINDOW => new_window(app),
             MENU_QUIT => app.exit(0),
             _ => {}
         });
@@ -127,6 +131,14 @@ pub fn show_waiting<R: Runtime>(app: &AppHandle<R>, count: u32) -> Result<(), Co
         |e: tauri::Error| CommandError::new(TRAY_FAILED, format!("could not update the tray: {e}"));
     tray.set_tooltip(Some(tooltip(count))).map_err(failed)?;
     tray.set_title(title(count)).map_err(failed)
+}
+
+/// Opens a window that asks which node to show (File → New Window, the tray's "New window").
+pub fn new_window<R: Runtime>(app: &AppHandle<R>) {
+    let node = app.state::<crate::node::Node>();
+    if let Err(e) = crate::commands::window_open::open_window(app, &node, None, None) {
+        eprintln!("kodel-desktop: {}", e.message);
+    }
 }
 
 /// Brings the main window back: shown, not minimized, focused.

@@ -20,7 +20,7 @@ apps/desktop/
   src/shell.tsx             the node's states, then the shared screens (`App`) with one client for the node
   src/node/                 the node layer: ipc-fetch.ts (the `fetch` of the client, over IPC), api.ts (the check
                             of the node: /healthz, /v1/projects), watch.ts (the shell's view of App's stream),
-                            notes.ts (what new wait is told as a notification)
+                            menu.ts (the node switch), onboarding.tsx (the first run), choose.tsx (a new window)
   src/bridge.ts             typed wrappers of the Rust commands: the one place that names them
   src/platform.ts           the desktop's `Platform` for the shared screens (system notifications)
   build.ts                  Bun.build of the frontend into dist/
@@ -133,7 +133,7 @@ in `fetchEvents` of `node-client`, as for any client: Rust only carries bytes. A
 stream's body, closes the stream in Rust, also when it is given up on while it opens.
 
 Before it shows the node's screens, the window checks the node (`src/node/api.ts`). The frame of the workspace (the
-left column with its sections, the nodes and the foot, the middle) stands from the first moment and through every
+left column with the node switch at its top, its sections and the foot, the middle) stands from the first moment and through every
 state: while the node is not `ready`, the projects and sessions of the left column are muted rows of their shape, and
 the middle shows the notice of the state:
 
@@ -151,21 +151,35 @@ The version of the API (`Kodel-Api`, one constant in `@kodel-ai/node-client`: `N
 first release, while the API itself changes without keeping the old one working: an app and a node of two releases
 may both speak `1` and still not understand each other. So once a node is `ready` the window also reads its build
 (`GET /v1/node`, `<version>+<commit>`) and compares its release with the kodel the app runs (`src/node/build.ts`). When
-they differ, the foot of the left column says so (`#node-build-hint`): "This node runs kodel 0.1.0-beta.2, and this
-app 0.1.0-beta.3", and which side to update (the older one; a release that is no semantic version is the node's to
+they differ, the node switch at the top of the left column says which side to update under the node's name
+(`#node-build-flag`), and its menu says the whole of it (`#node-build-hint`): "This node runs kodel 0.1.0-beta.2, and
+this app 0.1.0-beta.3", and which side to update (the older one; a release that is no semantic version is the node's to
 update). The node opens all the same. Commits do not count: two builds of one release from source are the same.
 
 From `ready` on the shared screens do the rest, as in the web UI: the projects, their runs, the inbox, the node's
 stream. One client serves every project (`setProject`), and the `Platform` of `src/platform.ts` gives them system
 notifications. The window holds one stream of the node: the one `App` opens. The shell watches it through the
-client it hands `App` (`src/node/watch.ts`): the `runs` events give the count of what waits in every project,
-which goes to the tray (`tray_set_waiting`), and a `node` event or the stream's failure makes the shell check the
-node again, so a node that goes away shows "Kodel is not running" again. Every other paired node is watched in the
-background by a stream of its own ("Notifications and the tray" below).
+client it hands `App` (`src/node/watch.ts`): a `node` event or the stream's failure makes the shell check the node
+again, so a node that goes away shows "Kodel is not running" again. What waits on every node, for the tray, the
+notifications and the node switch, the app counts itself ("Notifications and the tray" below).
+
+### The first run
+
+Where Kodel runs the tasks is the person's to say, once. `nodes.json` keeps it as `local`: `on` (this machine's node
+is set up), `off` (only remote nodes), or no value until the person says. `nodes_list` settles what the machine says
+by itself first (`src-tauri/src/commands/nodes_list.rs`): a node that answers on this machine's socket is `on` (the
+person started it); with remote nodes paired and no answer, it is `on` when the app started this machine's node before
+(its mark, `<state base>/desktop/node.pid`), else `off`. With nothing at all the window asks
+(`src/node/onboarding.tsx`, "Where will Kodel run tasks?"): "On this computer" keeps `on` (`node_setup`) and starts the
+node; "On a server" pairs a node that runs there and keeps `off`. A grey "On this computer" says why the app cannot
+start a node here (no kodel in it, or `KODEL_DESKTOP_NODE_SOCKET` pointed it at another socket). While `local` is not
+`on` the app does not start this machine's node, does not watch it in the background, and its row in the node switch
+says "not set up · Set up". Forgetting the last remote node while `local` is `off` asks again.
 
 ### Starting the node
 
-When the window opens and nothing answers on the socket, the app starts the node itself: `node_start` runs `kodel
+When the window opens, this machine's node is set up (`local: on`, "The first run" above) and nothing answers on the
+socket, the app starts the node itself: `node_start` runs `kodel
 daemon run` (`src-tauri/src/node/start.rs`) with the kodel of "Which kodel" above, and the window shows "Starting
 the Kodel node…" until the node answers, then its projects. The app starts it on its own only once, when the window
 opens; a node that goes away later (the person stopped it, say) is not started again behind their back: the window
@@ -212,7 +226,7 @@ no way to the node but the allow-list above, and there is no token it could leak
 ### A remote node
 
 A node on another machine (`kodel daemon run` on a server) is reached over HTTPS, at the address the person gives,
-as a **paired device**: the left column's "Add a remote node…" asks for the address and a pairing code that `kodel
+as a **paired device**: "Add a node…" in the menu of the node switch (the top of the left column) asks for the address and a pairing code that `kodel
 web pair` shows on that machine (it works once, for five minutes). A pairing code rather than a token of `kodel web
 token add`: those tokens are the MCP endpoint's, with a manager's (an agent's) rights, and the node refuses them on
 the paths for a person by design; a pairing makes a device, a person, which `kodel web devices` lists there and
@@ -228,8 +242,9 @@ Application Support/ai.kodel.desktop`, `~/.local/share/ai.kodel.desktop`; `KODEL
 each node's id, name, address, the id of the app's device there, and which node is open; no secret. `node_fetch`
 and `node_stream_open` take the node's id (`node`; none or `local` is this machine's), and Rust adds `Authorization:
 Bearer <credential>` to the call: the window's own `Authorization` and cookie are dropped there as on the socket.
-`nodes_list` lists the nodes (this machine's first) and the open one, `node_select { id }` opens another (kept for
-the next start), `node_forget { id }` removes a remote one and its credential; the device stays paired on that node
+`nodes_list` lists the nodes (this machine's first), the open one and the first run's `setup`, `node_select { id }`
+opens another (kept for the next start), `node_setup { local }` keeps whether this machine's node is set up ("The
+first run" above), `node_forget { id }` removes a remote one and its credential; the device stays paired on that node
 until a person there runs `kodel web revoke <device>`, which the window names.
 
 - **The address**: `https://host[:port]`, with nothing after the host. Plain `http://` only for a host of a local
@@ -251,9 +266,13 @@ until a person there runs `kodel web revoke <device>`, which the window names.
   that id), `NODE_NOT_PAIRED` (the keychain has no credential for it any more: pair it again), `NODES_STORE_FAILED`
   (`nodes.json` unreadable), and the keychain's `SECRET_STORE_LOCKED`, `SECRET_STORE_DENIED`,
   `SECRET_STORE_UNAVAILABLE` and `SECRET_STORE_FAILED`.
-- **The window** lists the nodes in the left column (`src/node/picker.tsx`, given to the shared workspace as
-  `Platform.nodes`), with the open one's live state, and under every notice of a node that is not there, so the
-  person can always go back to this machine's. A remote node is never started by the app: when it does not answer
+- **The window** shows the open node at the top of the left column, above its projects: its name, its state in a word
+  and what waits on every node; its menu lists the nodes with where each is, its state and what waits on it, their
+  settings, and "Add a node…" (`src/node/menu.ts` gives the shared workspace the nodes as data, `Platform.nodes`;
+  `packages/ui/src/node-switch-top.tsx` draws them, and the web page of a node draws its one node with the same
+  switch). The switch stays through every notice of a node that is not there, so the person can always go back to
+  this machine's. A node that is not open is not asked: its state is known only once its stream in the background
+  has said what waits. A remote node is never started by the app: when it does not answer
   the window says so with its address and asks again every 3 s. Switching nodes keeps the frame of the workspace
   (the left column, its width and folded groups, the middle): only what the node fills in is drawn afresh on a client
   of the other node, its windows are closed, and while it is checked the middle shows its notice. The nodes that are not open are still watched (a stream of each): what waits on them is counted in
@@ -271,19 +290,85 @@ kodel daemon run --host 100.101.102.103 --port 4317
 kodel web pair
 ```
 
-then, in the app, "Add a remote node…" with `http://100.101.102.103:4317` (or the `https://` address of the proxy)
+then, in the app, "Add a node…" with `http://100.101.102.103:4317` (or the `https://` address of the proxy)
 and the code. `kodel web devices` on the server lists the app as a device; `kodel web revoke <id>` unpairs it.
 `docs/daemon.md`, "On a server", walks through the whole setup of such a server: the engines and git, the systemd unit
 `kodel daemon unit` prints, and `kodel daemon check`.
 
-**Node readiness.** "Node readiness" in the left column (`#/readiness`, `packages/ui/src/readiness.tsx`) shows
-whether the open node can run tasks on its own: its machine (git), its engines (installed, signed in), and for each
-project whether git reaches `origin`, whether the folder the agents work in is trusted, and whether the node can
-start an agent there. One compact row a thing, a dot for its state (green holds, red is a problem, amber is not
+**Node readiness.** The settings of a node (its gear in the node switch, `#/readiness`,
+`packages/ui/src/readiness.tsx`) show whether the open node can run tasks on its own: its machine (git), its engines
+(installed, signed in), and for each project whether git reaches `origin`, whether the folder the agents work in is
+trusted, and whether the node can start an agent there. One compact row a thing, a dot for its state (green holds, red is a problem, amber is not
 known, grey is not set up and not needed) and under it what to do on the node's machine. It reads
 `GET /v1/node/readiness`, which is not a local-only call: a remote node answers it to the paired app (`routes.rs`
 allows it on both), and it is the same check as `kodel daemon check` there. "Check again" asks anew; the node keeps
 an answer ten seconds. A node of an older build answers 404, and the screen says to update kodel there.
+
+### Installing a node over SSH
+
+"Add a node…" (the node switch, the first run, a new window) offers to install a node on a Linux server with systemd,
+over SSH (`src/node/ssh-wizard.tsx`, `src-tauri/src/node/ssh.rs`, `src-tauri/src/commands/ssh.rs`). Three steps:
+
+1. **The server**: an alias of `~/.ssh/config` (the app reads only its `Host` names, for suggestions) or
+   `user@host[:port]`. `ssh_probe` signs in with the person's own `/usr/bin/ssh`, keys and agent, and reads what the
+   server has (system, user, systemd `--user`, linger, Node, git, kodel, a running node). When it does not get in it
+   says why and what to do, without a password ever passing through the app: no key here (`ssh-keygen`), a key not
+   in the agent (`ssh-add`, which the batch mode cannot ask a passphrase for), a key the server does not know
+   (`ssh-copy-id`: the person types the server's password once, in Terminal), a server that takes no key, an unknown
+   or changed host key, nothing answering. A fix is copied, or opened in Terminal on macOS (`ssh_open_terminal`: a
+   `.command` file of the app's own, in a 0700 folder, written from one of three constants and the checked server).
+   An unknown host key is read the way `ssh` reads it (its config, its jumps) into a file of the app's own;
+   `ssh_trust_host` shows its fingerprint in a dialog of the app (not of the page) and, on the person's yes, adds that
+   line to their `known_hosts` (hashed where their config hashes it). A changed key is not touched.
+2. **How the app reaches the node**: through SSH (the default: "A node reached through SSH" below), or at an address
+   of a private network the node listens at (a Tailscale or WireGuard address, a LAN), which the app pairs with; with
+   a warning to protect that channel. Whether the node updates itself
+   from the app's channel, and whether it runs while the person is logged out (linger).
+3. **The installation** (`node_install`), after the person said yes in a dialog of the app: one program of the app
+   (`INSTALL_SCRIPT`), run with `sh -s` over SSH, whose only inputs are variables of checked values. It installs Node
+   in `~/.kodel-node` when the server has none from 22.19 on (the tarball of nodejs.org, checked against the hash in
+   the app's `kodel-bundle.json`; never in the state base `~/.kodel`, which the agents' sandbox closes), kodel with npm
+   into `~/.kodel-npm` (the app's own version; a development build of the app installs the newest `alpha`), a
+   `systemd --user` unit from `kodel daemon unit` run in the person's login environment (so the unit's `PATH` finds
+   their engines and git), linger (`loginctl enable-linger`; where it needs `sudo` the step says the command, and
+   without linger the node stops when the person's last session ends), then waits for `kodel daemon status --json`.
+   At an address, the node issues a pairing code over its own socket on the server (`POST /v1/pair/code`, as the
+   person's device); the app reads it from the program's output, never shows it, and pairs as with "Connect a running
+   node". Through SSH there is nothing to pair: the app keeps the node's socket path. Each step
+   checks first whether it is done, so "Try again" goes through what is; Stop ends the `ssh` and leaves what was done.
+
+Every call of `ssh` is in batch mode (nothing asked), checks the host key strictly, forwards no agent, no X11 and no
+local command, asks no terminal, shares no connection of the person's (`ControlMaster=no`, `ControlPath=none`) and
+clears their forwardings; options come before `--` and the host. A server is letters, digits, `.`, `_` and `-`
+(user and host), and a port; anything else is refused before `ssh` runs.
+
+**Tested against real servers.** `apps/desktop/scripts/ssh-e2e.sh` starts Ubuntu 24.04, Debian 12 and Fedora 41 in
+containers (`apps/desktop/e2e-ssh/`) with systemd as PID 1, sshd and a user with no password (sshd takes it as the
+`none` method, so no key is made), kodel installed beforehand from the checkout's packed CLI, and Node too old or
+missing; `src-tauri/tests/ssh_e2e.rs` then probes each, runs the installer as the app does through SSH (Node
+downloaded and checked, the unit, the service), reaches the node through the app's forward, runs the installer again
+at an address and pairs with the node's code. `ssh` runs there with a config of the test's own
+(`KODEL_DESKTOP_SSH_CONFIG`, `-F`: `ssh` reads the person's files from their account's home, not from `$HOME`), so
+nothing of the person's `~/.ssh` is read or written. Linger is not covered: polkit does not run in the containers, so
+its step is expected to warn there. The desktop job of CI runs it on Linux; `KODEL_REQUIRE_SSH=1` makes a skip fail.
+
+### A node reached through SSH
+
+A node installed with "Through SSH" (the wizard above) listens only on its server, on its own socket and 127.0.0.1.
+The app keeps it in `nodes.json` with its server and the node's socket there (`ssh`, no credential, nothing in the
+keychain), shows it as `ssh` in the node switch, and reaches it through a forward of its own
+(`src-tauri/src/node/ssh_tunnel.rs`): `ssh -N -L <local>:<remote> -- <server>`, with the options of every call (batch
+mode, strict host key, nothing shared: no `ControlMaster`, so the forward never outlives the app on a connection of
+the person's) but `ClearAllForwardings`, and with `ExitOnForwardFailure`, `StreamLocalBindUnlink` and a keep-alive
+every 15 s. The local socket is `<temp>/kodel-desktop-<uid>/s/<8 hex of the node's id>/node.sock` (short: macOS holds
+104 bytes; folders 0700). The remote one is the path `kodel daemon status --json` named, checked to be a plain absolute
+path (`ssh` expands nothing in it then). The app talks to the local socket as to this machine's node: the same client,
+the same allow-list of routes, the same streams and voice; a forwarded port of a workspace goes through the same
+upgrade over it. The forward starts at the first call (the app's watch makes one at its start), is started again
+after it ended, and stops when the node is forgotten or the app quits. When it cannot start, the window says why in
+words ("SSH: the server refused your key", "the server's host key has changed", "the server does not allow forwarding
+a socket", nothing answering), as for a node that does not answer. What it means for the server is an accepted risk
+(`docs/daemon.md`, "Accepted risks").
 
 ## The kodel the app carries
 
@@ -345,21 +430,39 @@ A folder named `kodel` is never replaced. The answer says whether the folder is 
 Ubuntu `~/.local/bin` joins the PATH at the next login when it did not exist before. A development build has no
 bundled kodel and answers `CLI_UNAVAILABLE`. Removing the command is a later step.
 
+## Windows
+
+Each window shows one node (`src-tauri/src/node/windows.rs`). The main window (`main`) opens first; File → New Window
+(⌘N, macOS) and "New window" in the tray's menu open another (`node-<n>`), which asks which node to show
+(`src/node/choose.tsx`); ⇧-click on a node in the node switch opens that node in a window of its own
+(`window_open { id }`). One window per node: a node another window shows is marked "open in a window", and choosing it
+(in the switch, in the new window's list, or with `window_open`) brings that window forward rather than opening it
+twice; a new window that was opened for it closes then. A window is titled after its node ("Kodel — kodel-box"), from
+Rust. `nodes_list`, `node_select`, `node_pair`, `node_setup` and `node_forget` act for the window that calls them: a
+window's node, the nodes others show (`openElsewhere`), a node paired there opens there. A forgotten node leaves the
+windows that showed it asking which node to open (the main one opens this machine's).
+
+The windows other than the main one, with their nodes, and where every window lies, are kept in `nodes.json`
+(`windows`, `main_bounds`) and opened again at the next start; a window whose place is on no screen any more opens
+where the system puts it. Each window has its own streams of a node (at most 32), its own voice and its own
+channels: a new page in it, or the window closing, ends them; a window other than the main one closes for good (the
+main one hides to the tray, below). The capability grants `main` and `node-*` the same commands, and nothing to any
+other window. There is no Dock menu: Tauri 2.12 has no API for it.
+
 ## Notifications and the tray
 
 The desktop tells the person when something waits for them (a gate, a pause) or a run failed, on any node it is
 paired with, this machine's or a remote one, even while its window is hidden: the factory on a server works with
-the window closed, and the person learns of it from the system's notifications and the tray. What triggers it comes
-from the nodes' streams, watched in the frontend; the shell only gives it three commands:
+the window closed, and the person learns of it from the system's notifications and the tray. The app watches its nodes
+itself, in Rust (`src-tauri/src/node/watch.rs`), whatever windows are open:
 
-- **Which nodes**: every node of `nodes_list`. The open one through the stream its screens open (`src/node/watch.ts`),
-  each other one through a stream of its own that the shell keeps open in the background (`src/node/background.ts`):
-  one stream per node, never two, opened when the node is paired or stops being the open one and closed when it is
-  forgotten or opened. `fetchEvents` reconnects a stream that broke off (a remote node that went offline, a laptop that
-  slept) by itself; one the node refuses (a device revoked there: 401) stays closed until the app starts again.
-- **What is told**: the shell reads the `runs` events of those streams and tells, once, each new thing that waits for
-  the person at a gate (`need: approve`) or a pause (`paused`), and each run that failed, while the app runs
-  (`src/node/notes.ts`): "Waits for your decision: <run>", "Paused: <run>" or "Failed: <run>", with the project and
+- **Which nodes**: every remote node of `nodes_list`, and this machine's when it is set up ("The first run"): one
+  stream of `/v1/events` per node, opened when the app starts or the node is paired or set up, and stopped when it is
+  forgotten. A stream that ends or breaks off (a remote node that went offline, a laptop that slept) is opened again
+  after a pause (3 s, doubling up to 30 s), from the last event it read (`Last-Event-ID`). A window's own screens keep
+  their own stream of the node they show.
+- **What is told**: the watch reads the `runs` events of those streams and tells, once, each new thing that waits for
+  the person at a gate (`need: approve`) or a pause (`paused`), and each run that failed, while the app runs: "Waits for your decision: <run>", "Paused: <run>" or "Failed: <run>", with the project and
   the step (and, for a failure, the engine's reason when it says more than the step). A running run whose background
   agent ended outside a wait (`agentExited`) is told the same way, once for each end: "Agent exited (1): <run>", with
   the last error line of the agent's log. A wait is the run, what it waits
@@ -371,9 +474,13 @@ from the nodes' streams, watched in the frontend; the shell only gives it three 
   pipeline) are not notified yet.
 - **What the tray counts**: what waits in every project of every node (a gate, a pause, a run whose agent ended
   outside a wait: `waitsForPerson` of `@kodel-ai/node-client`). A node's count is dropped while its stream is
-  down and counted again from its first event; the open node counts only while its screens are shown.
-- **A click on a notification** brings the main window back (shown, not minimized, focused) and opens the run it is
-  about, on its node: the window's address becomes `#/run/<run>` and, for a run of another node, that node is opened.
+  down and counted again from its first event.
+- **`nodes_watch_listen(channel)`**: each window hears, at once and on every change, what waits on each node and
+  whether its stream is up (the node switch shows it), and a word when the list of nodes changed in another window (it
+  reads `nodes_list` again).
+- **A click on a notification** brings back the window that shows the run's node (shown, not minimized, focused), or
+  the main window when none does, and opens the run: the window's address becomes `#/run/<run>` and, in the main
+  window, the run's node is opened.
   The system is handed only a number (the plugin's notification id); Rust keeps which node and run each of the last
   256 notifications was about and maps the click back. A click while no page listens (a page that is loading) is
   handed to the page as soon as it does.
@@ -385,10 +492,10 @@ from the nodes' streams, watched in the frontend; the shell only gives it three 
   or a run that is empty, over 256 characters or has a control character. `src/platform.ts` cleans and cuts what it
   sends to those limits, so text from a node never makes it refuse; a failure is logged, never shown. The screens'
   own `Platform.notify` sends no target: they do not know which node they show.
-- **`notify_listen(channel)`**: the channel on which the window is handed the `{ node, run }` of a clicked
-  notification; the page that called it last is told.
-- **`tray_set_waiting(count)`**: how many things wait. The tray icon's tooltip says it, and its title (the text
-  beside the icon, `99+` above 99) shows it when it is not 0.
+- **`notify_listen(channel)`**: the channel on which a window is handed the `{ node, run }` of a clicked
+  notification; in each window, the page that called it last is told.
+- **The tray** says how many things wait: its tooltip, and its title (the text beside the icon, `99+` above 99) when
+  it is not 0.
 
 How a click is reported depends on the system: on macOS every notification is watched by a thread of its own until it
 is clicked or dismissed (`mac-notification-sys`); on Linux the notification offers the server's `default` action,
@@ -396,11 +503,11 @@ which is how a click on it is reported there (a server that does not report it o
 Windows a click is reported only while the toast is on screen, not from the Action Center. A notification shown
 before the app's setup registered the click handler reports nothing.
 
-The window stays alive while it is hidden, so its streams and the notifications go on; they stop when the app quits
+The app's watch goes on while the windows are hidden; it stops when the app quits
 (Quit in the tray menu, or closing the window where there is no tray: below). The node itself keeps working, and
 what waited meanwhile is in the window and the tray when the app starts again, without a notification.
 
-The tray icon has a menu: open the window, quit. Where the icon is shown, closing the main window does not quit the app:
+The tray icon has a menu: open the window, a new window ("Windows" below), quit. Where the icon is shown, closing the main window does not quit the app:
 
 | | Closing the window | Bringing it back |
 |---|---|---|
@@ -514,9 +621,9 @@ follows.
 | Level | What | Run (from `apps/desktop`) |
 |---|---|---|
 | Rust unit | parsing, finding `kodel` (the bundled one too), the runner, the node's socket by the state base, the allow-list of its paths (pinned to `scope.ts`), the headers sent on, text cut between chunks, the checks of `notify`, the tray's text and close action, the `kodel` command: missing, ours, another copy of the app, a dangling link, someone else's, a folder, the AppImage script, an unwritable folder; the node's record (its file, a live or a gone process, a broken one), the mark of the node the app started and its graceful stop, how an update installs (`src/update.rs`: by the kind of bundle, the release page from a version only), the logs of a node the app starts and the first line of its errors, how it is started (through the AppImage) (`#[cfg(test)]` in `src/`) | `bun run test:rust` |
-| Rust integration | each command through the real IPC path and the real capabilities, on the mock runtime, with fake `kodel` programs (`src-tauri/tests/fixtures`): success, bad output, failure, timeout, missing, a window without the grant; the `kodel` command installed into a temporary folder, a conflict and `replace`, a build without a bundled kodel (`tests/cli_command.rs`); `notify` and `tray_set_waiting` with good and bad arguments, and the plugin's own API refused (notifications are recorded, not shown: `Notifications::record`); the node's commands against a fake node on a real unix socket in a temporary folder (`tests/node.rs`): a call and its answer, a write with its body, 401 and 404 passed through, `Set-Cookie`, a cookie and `Authorization` never passed on, refused paths that never reach the node, no socket, a node that hangs, a stream through the channel (a character cut between chunks), closing it hangs up on the node, an event forwarded whole with no write after it (WebKitGTK's own `fetch` held it back), a new page ends the old page's streams with an error, a window without the grant; `update_check` and `update_install` in a build with no updater (no update, `UPDATE_UNAVAILABLE`, a window without the grant; `tests/commands.rs`); `node_start` with the fake `kodel` of `test/fake-kodel.ts` (`tests/fixtures/kodel-daemon`, run with Bun) in a state base of its own (`tests/node_start.rs`): no node, so it starts one that answers and outlives the app, and is not started again; a node that comes up slowly; two starts at once start one; a daemon that exits (its code and first error line), one that never answers (given up on, left running, then not started again); a live node in the record is not started again, a dead one's record does not stop a start; no kodel; a socket the app was pointed at; a window without the grant | `bun run test:rust` (opens unix sockets: outside a sandbox that forbids it; `node_start.rs` needs `bun`) |
+| Rust integration | each command through the real IPC path and the real capabilities, on the mock runtime, with fake `kodel` programs (`src-tauri/tests/fixtures`): success, bad output, failure, timeout, missing, a window without the grant; the `kodel` command installed into a temporary folder, a conflict and `replace`, a build without a bundled kodel (`tests/cli_command.rs`); `notify` with good and bad arguments, `window_open` (one window per node, a new window that asks which), and the plugin's own API refused (notifications are recorded, not shown: `Notifications::record`); the node's commands against a fake node on a real unix socket in a temporary folder (`tests/node.rs`): a call and its answer, a write with its body, 401 and 404 passed through, `Set-Cookie`, a cookie and `Authorization` never passed on, refused paths that never reach the node, no socket, a node that hangs, a stream through the channel (a character cut between chunks), closing it hangs up on the node, an event forwarded whole with no write after it (WebKitGTK's own `fetch` held it back), a new page ends the old page's streams with an error, a window without the grant; `update_check` and `update_install` in a build with no updater (no update, `UPDATE_UNAVAILABLE`, a window without the grant; `tests/commands.rs`); `node_start` with the fake `kodel` of `test/fake-kodel.ts` (`tests/fixtures/kodel-daemon`, run with Bun) in a state base of its own (`tests/node_start.rs`): no node, so it starts one that answers and outlives the app, and is not started again; a node that comes up slowly; two starts at once start one; a daemon that exits (its code and first error line), one that never answers (given up on, left running, then not started again); a live node in the record is not started again, a dead one's record does not stop a start; no kodel; a socket the app was pointed at; a window without the grant | `bun run test:rust` (opens unix sockets: outside a sandbox that forbids it; `node_start.rs` needs `bun`) |
 | Rust, remote nodes | the address rules, the credential read from the pairing's cookie, the keychain's errors and the file store (0600, the fallback where no Secret Service runs), `nodes.json` (no secret in it, the same node paired again, choosing and forgetting, a lost secret) (`#[cfg(test)]` in `src/node/remote.rs`, `remotes.rs`, `secrets.rs`); through the real IPC path against a fake remote node on a loopback TCP port (`tests/remote.rs`): the pairing (a wrong code, a bad address, nothing listening), a call and a stream with the credential that no answer to the window carries, a refused path that never reaches it, a revoked device's 401 passed through, choosing, forgetting, an unknown node | `bun run test:rust` (binds a loopback port) |
-| TypeScript unit | `bridge.ts` and `platform.ts` against `mockIPC` from `@tauri-apps/api/mocks`; the IPC `fetch` against `mockIPC` (a call, a refusal of the node, the shell's errors, aborts, a stream fed from the channel, its close, and `node-client` reading the node's stream over it with `Last-Event-ID`; a remote node's id on its calls and streams); the check of a remote node and its pairing against the fake node on a loopback port (`node-remote.test.ts`); the words of a failed pairing (`node-picker.test.ts`); the check of the node against the fake node on a unix socket (`test/fake-node.ts`); the shell's watch of the stream (`node-watch.test.ts`); what new wait is notified (`node-notes.test.ts`); the `kodel` command line; the pure parts of `prepare-kodel.ts` (targets, the pinned hashes, the `bun.lock` integrity, the Mach-O files it signs and how); the update line (`update.test.ts`: what a check shows, the progress, the schedule); `scripts/release.ts` (`release.test.ts`: version and channel, the release configuration, `latest.json`) | `bun run test` (also part of `bun test` at the root) |
+| TypeScript unit | `bridge.ts` and `platform.ts` against `mockIPC` from `@tauri-apps/api/mocks`; the IPC `fetch` against `mockIPC` (a call, a refusal of the node, the shell's errors, aborts, a stream fed from the channel, its close, and `node-client` reading the node's stream over it with `Last-Event-ID`; a remote node's id on its calls and streams); the check of a remote node and its pairing against the fake node on a loopback port (`node-remote.test.ts`); the words of a failed pairing (`node-picker.test.ts`); the node switch's rows (`node-menu.test.ts`); the check of the node against the fake node on a unix socket (`test/fake-node.ts`); the shell's watch of the stream (`node-watch.test.ts`); what new wait is notified (`node-notes.test.ts`); the `kodel` command line; the pure parts of `prepare-kodel.ts` (targets, the pinned hashes, the `bun.lock` integrity, the Mach-O files it signs and how); the update line (`update.test.ts`: what a check shows, the progress, the schedule); `scripts/release.ts` (`release.test.ts`: version and channel, the release configuration, `latest.json`) | `bun run test` (also part of `bun test` at the root) |
 | End-to-end | the real window driven by WebdriverIO: it loads, shows the version from the Rust command, asks about the `kodel` command, refuses a call it was not granted, sets the tray's count, refuses a bad notification and the plugin's API; against the fake node on a unix socket: its projects and runs in the shared screens, the screens kept current by its stream, offline and live again, and every state of the node; a remote node (the second fake node, on a loopback port) paired with a wrong code and then the right one, its projects and board, a task's pipeline, a session on a task and a manager session there, switching to this machine's node and back, the choice kept across a reload, a device revoked there and a node not answering, and forgetting it (`remote.e2e.ts`); a new gate on the fake node told once as a notification, and not what waited when the window opened; with no node, the app starting it ("Starting the Kodel node…", then the projects; `kodel daemon run` started once) | see below |
 | Smoke | each built bundle starts with `--smoke`, loads its window and exits 0; the release binary carries no test-only code; its bundled kodel answers `--version` with the version of packages/cli and starts a terminal (`pty-check --spawn`), and `LICENSE.node` is there. An AppImage's kodel is run as `<image> --kodel` | `bun run smoke` after `bun run build` |
 

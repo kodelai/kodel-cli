@@ -166,20 +166,35 @@ export const LOCAL_NODE = "local";
 /** A node the window can open (`src-tauri/src/commands/nodes_list.rs`). */
 export interface NodeEntry {
   id: string;
-  /** `local`: this machine's, over its socket; `remote`: a node on another machine the app paired with. */
-  kind: "local" | "remote";
+  /**
+   * `local`: this machine's, over its socket; `remote`: a node on another machine the app paired with; `ssh`: a node on
+   * a server the app reaches through SSH.
+   */
+  kind: "local" | "remote" | "ssh";
   name: string;
   /** The socket of this machine's node, or the address of a remote one. */
   address: string;
   /** On a remote node, the id of the app's device there: `kodel web revoke <device>` unpairs it. */
   device?: string;
+  /** Another window of the app shows it: choosing it brings that window forward. */
+  openElsewhere: boolean;
 }
 
 export interface NodesAnswer {
-  /** The id of the open node. */
+  /** The node of this window; empty when the window asks which node to open. */
   current: string;
   /** This machine's node first. */
   nodes: NodeEntry[];
+  setup: NodeSetup;
+}
+
+/** Whether this machine's node is set up in the app, and whether the window asks where tasks run (the first run). */
+export interface NodeSetup {
+  local: "on" | "off" | "unknown";
+  /** Nothing is set up and no node answers on this machine: the window shows the first run's choice. */
+  onboarding: boolean;
+  /** Whether the app may start this machine's node. */
+  canStart: boolean;
 }
 
 /** The nodes the window can open, and the open one. */
@@ -190,6 +205,11 @@ export function nodesList(): Promise<NodesAnswer> {
 /** Opens another node, kept for the next start of the app. Rejects with `NODE_UNKNOWN`. */
 export function nodeSelect(id: string): Promise<NodesAnswer> {
   return call<NodesAnswer>("node_select", { id });
+}
+
+/** Keeps whether this machine's node is set up; turned on, it is the open node (`node_setup`). */
+export function nodeSetup(local: "on" | "off"): Promise<NodesAnswer> {
+  return call<NodesAnswer>("node_setup", { local });
 }
 
 /**
@@ -296,9 +316,26 @@ export function forwardTunnel(
   return call<{ port: number }>("forward_tunnel", { id, project, forward });
 }
 
-/** How many things wait for the person, shown by the tray icon. `count` is a whole number from 0. */
-export function traySetWaiting(count: number): Promise<void> {
-  return call<void>("tray_set_waiting", { count });
+/** What the app's watch of its nodes says (`src-tauri/src/node/watch.rs`). */
+export type WatchMessage =
+  | { kind: "counts"; nodes: { node: string; waiting: number; live: boolean }[] }
+  /** The list of nodes changed (paired, forgotten, set up): read `nodes_list` again. */
+  | { kind: "nodes" };
+
+/**
+ * The window's channel for the app's watch of its nodes: what waits on each node and whether it answers, at once and
+ * on every change, and a word when the list of nodes changed. The app counts the tray and tells notifications itself.
+ */
+export function nodesWatchListen(channel: Channel<WatchMessage>): Promise<void> {
+  return call<void>("nodes_watch_listen", { channel });
+}
+
+/**
+ * A window of its own for node `id`, or one that asks which node to open; a node another window shows brings that
+ * window forward instead. The label of the window that shows it.
+ */
+export function windowOpen(id?: string): Promise<{ window: string }> {
+  return call<{ window: string }>("window_open", id === undefined ? {} : { id });
 }
 
 /** How the app takes an update: it replaces itself (`.app`, AppImage), the person downloads it (deb), or none. */
@@ -343,4 +380,90 @@ export function updateCheck(): Promise<UpdateCheck> {
  */
 export function updateInstall(onProgress: Channel<UpdateProgress>): Promise<void> {
   return call<void>("update_install", { onProgress });
+}
+
+/** Why the app does not get in to a server over SSH (`src-tauri/src/node/ssh.rs`). */
+export type SshAuth =
+  | "ok"
+  | "no_key"
+  | "key_not_on_server"
+  | "key_not_in_agent"
+  | "denied"
+  | "host_unknown"
+  | "host_changed"
+  | "unreachable";
+
+export interface SshFacts {
+  os: string;
+  arch: string;
+  user: string;
+  home: string;
+  systemd: boolean;
+  linger: boolean;
+  node: string;
+  git: string;
+  kodel: string;
+  nodeRunning: boolean;
+}
+
+export interface SshProbe {
+  server: string;
+  auth: SshAuth;
+  detail: string;
+  facts?: SshFacts;
+  /** The commands of the fixes, to copy: `keygen`, `copyId`, `add`. */
+  fixes: Record<"keygen" | "copyId" | "add", string>;
+  /** The agent the app sees (`SSH_AUTH_SOCK`). */
+  agent: string;
+  /** Terminal can be opened with a fix (macOS). */
+  terminal: boolean;
+}
+
+/** The aliases of `~/.ssh/config`, for suggestions. */
+export function sshHosts(): Promise<string[]> {
+  return call<string[]>("ssh_hosts", {});
+}
+
+/** Gets in to `host` (an alias or `user@host[:port]`) with the person's keys, and says why not. */
+export function sshProbe(host: string): Promise<SshProbe> {
+  return call<SshProbe>("ssh_probe", { host });
+}
+
+/** Shows the server's host key in a dialog of the app and, on the person's yes, adds it to their `known_hosts`. */
+export function sshTrustHost(host: string): Promise<{ fingerprint: string; trusted: boolean }> {
+  return call<{ fingerprint: string; trusted: boolean }>("ssh_trust_host", { host });
+}
+
+/** Opens Terminal (macOS) with one of the fixes for `host`. */
+export function sshOpenTerminal(host: string, fix: "keygen" | "copy_id" | "add"): Promise<void> {
+  return call<void>("ssh_open_terminal", { host, fix });
+}
+
+export interface InstallPlan {
+  transport: "address" | "ssh";
+  listenHost?: string;
+  port?: number;
+  selfUpdate: boolean;
+  linger: boolean;
+}
+
+export type InstallLine =
+  | { kind: "step"; step: string; state: "run" | "ok" | "warn" | "fail"; text: string }
+  | { kind: "log"; line: string };
+
+/**
+ * Installs a node on `host` by `plan`, after the person said yes in a dialog of the app; the steps come on `channel`.
+ * The node is then opened in this window: the new list.
+ */
+export function nodeInstall(
+  host: string,
+  plan: InstallPlan,
+  channel: Channel<InstallLine>,
+): Promise<{ list: NodesAnswer }> {
+  return call<{ list: NodesAnswer }>("node_install", { host, plan, channel });
+}
+
+/** Stops this window's installation; what was done on the server stays. */
+export function nodeInstallCancel(): Promise<void> {
+  return call<void>("node_install_cancel", {});
 }

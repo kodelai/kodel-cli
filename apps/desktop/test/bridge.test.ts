@@ -8,11 +8,15 @@ import {
   installCliCommand,
   isCommandError,
   kodelVersion,
+  type NodesAnswer,
   nodeConfig,
+  nodeSetup,
   nodeStart,
+  nodesWatchListen,
   notify,
   notifyListen,
-  traySetWaiting,
+  type WatchMessage,
+  windowOpen,
 } from "../src/bridge.ts";
 
 afterEach(() => clearMocks());
@@ -152,12 +156,36 @@ test("a refused notification comes back as NOTIFY_INVALID", async () => {
   expect(error).toEqual({ code: "NOTIFY_INVALID", message: "a notification needs a title" });
 });
 
-test("traySetWaiting sends the count to tray_set_waiting", async () => {
+test("tasknshz windowOpen and nodesWatchListen reach their commands", async () => {
   const calls: [string, unknown][] = [];
   mockIPC((cmd, args) => {
     calls.push([cmd, args]);
-    return null;
+    return cmd === "window_open" ? { window: "node-1" } : null;
   });
-  await traySetWaiting(3);
-  expect(calls).toEqual([["tray_set_waiting", { count: 3 }]]);
+  expect(await windowOpen()).toEqual({ window: "node-1" });
+  await windowOpen("box");
+  const channel = new Channel<WatchMessage>();
+  await nodesWatchListen(channel);
+  expect(calls.slice(0, 2)).toEqual([
+    ["window_open", {}],
+    ["window_open", { id: "box" }],
+  ]);
+  expect(calls[2]?.[0]).toBe("nodes_watch_listen");
+});
+
+test("tasknshz nodeSetup hands on or off to node_setup and returns the list", async () => {
+  const seen: unknown[] = [];
+  const list: NodesAnswer = {
+    current: "local",
+    nodes: [],
+    setup: { local: "on", onboarding: false, canStart: true },
+  };
+  mockIPC((cmd, args) => {
+    if (cmd === "node_setup") {
+      seen.push(args);
+      return list;
+    }
+  });
+  expect(await nodeSetup("on")).toEqual(list);
+  expect(seen).toEqual([{ local: "on" }]);
 });

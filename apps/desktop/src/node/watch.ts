@@ -15,7 +15,7 @@ import {
 export interface NodeWatch {
   /** How many runs of `project` wait for a person (`waitsForPerson`), on each `runs` event. */
   waiting(project: string, count: number): void;
-  /** The runs of `project` as each `runs` event gives them (what is new is told to the person: `notes.ts`). */
+  /** The runs of `project` as each `runs` event gives them. */
   runs?(project: string, sessions: Session[]): void;
   /** The node's projects changed (`node`), or its stream failed: the shell checks the node again. */
   changed(): void;

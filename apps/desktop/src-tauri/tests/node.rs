@@ -599,7 +599,7 @@ fn a_new_page_ends_the_streams_of_the_old_one_with_an_error() {
     send.send(b"data: one\n\n".to_vec()).ok();
     wait_until("the first event", || !messages.lock().unwrap().is_empty());
     // What `page_loaded` does when a page starts loading.
-    app.state::<Node>().streams().close_all();
+    app.state::<Node>().streams().close_all("main");
     wait_until("the error", || {
         messages
             .lock()
@@ -660,4 +660,45 @@ fn an_event_is_forwarded_whole_without_a_following_write() {
     );
     assert_eq!(app.state::<Node>().streams().len(), 1);
     drop(send);
+}
+
+#[test]
+fn tasknshz_the_first_run_asks_where_tasks_run_until_the_person_says() {
+    // Nothing answers here and no remote node is paired: the window asks.
+    let (app, _) = app(Node::at(
+        std::env::temp_dir().join("kodel-desktop-first-run-none.sock"),
+    ));
+    let first = invoke(&app, "main", "nodes_list", json!({})).unwrap();
+    assert_eq!(first["setup"]["local"], "unknown", "{first}");
+    assert_eq!(first["setup"]["onboarding"], true);
+    assert_eq!(first["setup"]["canStart"], false);
+
+    let on = invoke(&app, "main", "node_setup", json!({ "local": "on" })).unwrap();
+    assert_eq!(on["setup"]["local"], "on");
+    assert_eq!(on["setup"]["onboarding"], false);
+    assert_eq!(on["current"], "local");
+    let again = invoke(&app, "main", "nodes_list", json!({})).unwrap();
+    assert_eq!(again["setup"]["local"], "on");
+
+    let off = invoke(&app, "main", "node_setup", json!({ "local": "off" })).unwrap();
+    assert_eq!(off["setup"]["local"], "off");
+    assert!(
+        invoke(&app, "main", "node_setup", json!({ "local": "maybe" })).is_err(),
+        "only on and off"
+    );
+    let refused =
+        invoke(&app, "other", "node_setup", json!({ "local": "on" })).expect_err("refused");
+    assert!(
+        refused.as_str().unwrap_or_default().contains("not allowed"),
+        "{refused}"
+    );
+}
+
+#[test]
+fn tasknshz_a_node_that_already_answers_here_is_set_up_without_asking() {
+    let node = FakeNode::start(|_| Reply::Json(200, json!({ "ok": true })));
+    let (app, _) = app(Node::at(&node.socket));
+    let list = invoke(&app, "main", "nodes_list", json!({})).unwrap();
+    assert_eq!(list["setup"]["local"], "on", "{list}");
+    assert_eq!(list["setup"]["onboarding"], false);
 }

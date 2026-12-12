@@ -2827,6 +2827,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
           ...(opts.url === undefined ? {} : { url: opts.url }),
           mcp: opts.mcp === true,
           ask: opts.ask === true,
+          ...(selfUpdateChannel === undefined ? {} : { selfUpdate: selfUpdateChannel }),
           out: env.out,
           err: env.err,
           audit,
@@ -3089,9 +3090,23 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       "Say whether the node runs and how each registered project stands; reads its record, needs no login and no network",
     )
     .option("--project <id>", "also the serve limits, start rules and queues of this project")
-    .action(async (opts: { project?: string }) => {
+    .option(
+      "--json",
+      "one JSON object: the version, whether the node runs, its socket, address, port and self-update channel, the projects",
+    )
+    .action(async (opts: { project?: string; json?: boolean }) => {
       const base = resolveBase(env.environment ?? process.env);
       const platform = (env.platform ?? process.platform) as NodeJS.Platform;
+      if (opts.json === true) {
+        if (opts.project !== undefined) {
+          throw new UserError(
+            "--json does not go with --project: kodel daemon status --json lists every project",
+          );
+        }
+        const { printNodeStatusJson } = await import("./daemon-command");
+        await printNodeStatusJson({ base, platform, version: pkg.version, out: env.out });
+        return;
+      }
       const { printNodeStatus } = await import("./daemon-command");
       await printNodeStatus({
         base,
@@ -3163,6 +3178,10 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     )
     .option("--ask", "pass --ask to kodel daemon run")
     .option("--mcp", "pass --mcp to kodel daemon run")
+    .option(
+      "--self-update <channel>",
+      "pass --self-update <channel> to kodel daemon run: alpha, beta or stable",
+    )
     .action(
       async (opts: {
         system?: boolean;
@@ -3172,6 +3191,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         url?: string;
         ask?: boolean;
         mcp?: boolean;
+        selfUpdate?: string;
       }) => {
         const environment = env.environment ?? process.env;
         const platform = (env.platform ?? process.platform) as NodeJS.Platform;
@@ -3186,6 +3206,14 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         }
         if (opts.user !== undefined && opts.system !== true) {
           throw new UserError("--user goes with --system: a unit of your own runs as you");
+        }
+        if (opts.selfUpdate !== undefined) {
+          const { isNodeChannel } = await import("./node/self-update");
+          if (!isNodeChannel(opts.selfUpdate)) {
+            throw new UserError(
+              `--self-update takes alpha, beta or stable (got ${opts.selfUpdate})`,
+            );
+          }
         }
         const { systemdUnit } = await import("./node/server-unit");
         const { probeEngines } = await import("./engine-probe");
@@ -3211,6 +3239,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
             ...(opts.url === undefined ? {} : { url: opts.url }),
             ...(opts.mcp === true ? { mcp: true } : {}),
             ...(opts.ask === true ? { ask: true } : {}),
+            ...(opts.selfUpdate === undefined ? {} : { selfUpdate: opts.selfUpdate }),
             ...(stateDir === undefined || stateDir === "" ? {} : { stateDir: resolve(stateDir) }),
             // The engines first: git's folder (often /usr/bin) may hold an older engine that would hide the one found.
             programs: [...engines, ...(git === undefined ? [] : [git])],

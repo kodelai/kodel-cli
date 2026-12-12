@@ -18,7 +18,20 @@ const go = (hash: string) =>
     location.hash = h;
   }, hash);
 
-const pick = (id: string) => $(`#node-picker [data-node="${id}"]`);
+/** Opens the menu of the node switch at the top of the left column, if it is not open. */
+async function nodeMenu() {
+  if (!(await $("#ws-node-menu").isExisting())) await $("#ws-node-switch").click();
+  await expect($("#ws-node-menu")).toBeDisplayed();
+}
+
+/** A node's row in the open menu of the node switch. */
+const pick = (id: string) => $(`#ws-node-menu [data-node="${id}"]`);
+
+/** Opens node `id` from the switch. */
+async function choose(id: string) {
+  await nodeMenu();
+  await pick(id).$(".ws-nswpick").click();
+}
 
 describe("a remote node", () => {
   before(async () => {
@@ -31,12 +44,15 @@ describe("a remote node", () => {
     await setFakeNode(REMOTE_SOCKET, { revoked: false, mode: "ok" });
   });
 
-  it("lists this machine's node, open, in the left column", async () => {
+  it("lists this machine's node, open, at the top of the left column", async () => {
+    await expect($("#ws-node")).toHaveAttribute("data-node", "local");
+    await nodeMenu();
     await expect(pick("local")).toHaveAttribute("aria-current", "true");
     await expect(pick("local")).toHaveText(expect.stringContaining("This node"));
   });
 
   it("refuses a wrong code and pairs with the right one", async () => {
+    await nodeMenu();
     await $("#node-add").click();
     await expect($("#node-pair")).toBeDisplayed();
     await $("#node-pair-address").setValue(REMOTE);
@@ -50,9 +66,12 @@ describe("a remote node", () => {
     await $("#node-pair-submit").click();
     await expect($("#node-state")).toHaveAttribute("data-state", "ready");
     await expect($("#node-state")).toHaveAttribute("data-node", REMOTE_ID);
+    await expect($("#ws-node")).toHaveAttribute("data-node", REMOTE_ID);
+    await expect($("#ws-node")).toHaveAttribute("data-state", "live");
+    await expect($("#ws-node-switch")).toHaveText(expect.stringContaining("Build box"));
+    await nodeMenu();
     await expect(pick(REMOTE_ID)).toHaveAttribute("aria-current", "true");
-    await expect(pick(REMOTE_ID)).toHaveText(expect.stringContaining("Build box"));
-    await expect(pick(REMOTE_ID)).toHaveAttribute("data-live", "true");
+    await $("#ws-node-switch").click();
   });
 
   it("shows the remote node's projects and board", async () => {
@@ -114,11 +133,11 @@ describe("a remote node", () => {
   });
 
   it("switches to this machine's node and back", async () => {
-    await pick("local").$(".node-pick-open").click();
+    await choose("local");
     await expect($("#node-state")).toHaveAttribute("data-node", "local");
     await expect($("#node-state")).toHaveAttribute("data-state", "ready");
     await expect($("#ws-project")).toHaveText(expect.stringContaining("3 projects"));
-    await pick(REMOTE_ID).$(".node-pick-open").click();
+    await choose(REMOTE_ID);
     await expect($("#node-state")).toHaveAttribute("data-node", REMOTE_ID);
     await expect($("#node-state")).toHaveAttribute("data-state", "ready");
     await expect($("#ws-project")).toHaveText(expect.stringContaining("4 projects"));
@@ -139,20 +158,26 @@ describe("a remote node", () => {
     await $("#node-retry").click();
     await expect($("#node-state")).toHaveAttribute("data-state", "unreachable");
     await expect($("#node-state")).toHaveText(expect.stringContaining(REMOTE));
-    // The node list stays at hand on the notice.
+    // The node switch stays at hand on the notice, and says the node is not answering.
+    await expect($("#ws-node")).toHaveAttribute("data-state", "down");
+    await nodeMenu();
     await expect(pick("local")).toBeDisplayed();
+    await $("#ws-node-switch").click();
     await setFakeNode(REMOTE_SOCKET, { mode: "ok" });
     await expect($("#node-state")).toHaveAttribute("data-state", "ready");
   });
 
   it("forgets the remote node and opens this machine's", async () => {
-    await pick(REMOTE_ID).$(".node-pick-gear").click();
+    await nodeMenu();
+    await pick(REMOTE_ID).$(".ws-nswgear").click();
     await expect($("#ws-readiness")).toBeDisplayed();
     await $("#node-forget-ask").click();
     await expect($("#node-forget")).toHaveText(expect.stringContaining("kodel web revoke fakedev"));
     await $("#node-forget-yes").click();
     await expect($("#node-state")).toHaveAttribute("data-node", "local");
     await expect($("#node-state")).toHaveAttribute("data-state", "ready");
+    await nodeMenu();
     await expect(pick(REMOTE_ID)).not.toBeExisting();
+    await $("#ws-node-switch").click();
   });
 });

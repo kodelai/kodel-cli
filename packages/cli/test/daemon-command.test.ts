@@ -422,3 +422,103 @@ describe("the node's commands", () => {
     await node.release();
   });
 });
+
+describe("kodel daemon status --json and kodel daemon unit --self-update (TASK-7P95)", () => {
+  async function linux(args: string[]) {
+    let out = "";
+    let err = "";
+    const code = await runCli(["--root", dir, ...args], {
+      cwd: dir,
+      out: (t) => {
+        out += t;
+      },
+      err: (t) => {
+        err += t;
+      },
+      interactive: false,
+      environment: { KODEL_STATE_DIR: state, PATH: "/usr/bin:/bin" },
+      platform: "linux",
+      confirm: async () => false,
+      select: async () => [],
+    });
+    return { code, out, err };
+  }
+
+  test("task_7p95_status_json_without_a_node", async () => {
+    await cli({ yes: true }, ["project", "add", "--id", "etude"]);
+    const { code, out } = await cli({}, ["daemon", "status", "--json"]);
+    expect(code).toBe(0);
+    const status = JSON.parse(out);
+    expect(status).toMatchObject({
+      running: false,
+      state_base: state,
+      socket: join(state, "run", "node.sock"),
+      pid: null,
+      host: null,
+      port: null,
+      url: null,
+      self_update: null,
+      projects: [{ id: "etude", path: dir, state: null }],
+    });
+    expect(typeof status.version).toBe("string");
+    expect(status.problem).toBeUndefined();
+  });
+
+  test("task_7p95_status_json_reads_the_running_nodes_record", async () => {
+    await cli({ yes: true }, ["project", "add", "--id", "etude"]);
+    const record = await acquireNodeRecord(nodePlace({ base: state }), {
+      now: 1_000,
+      build: "0.1.0+abc",
+      listen: { host: "100.101.102.103", port: 4318 },
+      url: "https://kodel.example.com",
+      mcp: true,
+      ask: false,
+      selfUpdate: "beta",
+    });
+    await record.write({
+      cycle_at: 1_000,
+      projects: [{ id: "etude", path: dir, state: "active" }],
+    });
+    try {
+      const { code, out } = await cli({}, ["daemon", "status", "--json"]);
+      expect(code).toBe(0);
+      expect(JSON.parse(out)).toMatchObject({
+        running: true,
+        pid: process.pid,
+        started: "1970-01-01T00:00:01.000Z",
+        build: "0.1.0+abc",
+        host: "100.101.102.103",
+        port: 4318,
+        url: "https://kodel.example.com",
+        self_update: "beta",
+        socket: join(state, "run", "node.sock"),
+        projects: [{ id: "etude", path: dir, state: "active" }],
+      });
+    } finally {
+      await record.release();
+    }
+  });
+
+  test("task_7p95_status_json_names_an_unreadable_record_and_refuses_project", async () => {
+    await mkdir(nodePlace({ base: state }).dir, { recursive: true });
+    await writeFile(nodePlace({ base: state }).file, "{ not json");
+    const { out } = await cli({}, ["daemon", "status", "--json"]);
+    const status = JSON.parse(out);
+    expect(status.running).toBe(false);
+    expect(status.problem).toContain("the node's record cannot be read");
+    const both = await cli({}, ["daemon", "status", "--json", "--project", "etude"]);
+    expect(both.code).not.toBe(0);
+    expect(both.err).toContain("--json does not go with --project");
+  });
+
+  test("task_7p95_unit_passes_self_update_to_daemon_run", async () => {
+    const { code, out } = await linux(["daemon", "unit", "--self-update", "alpha"]);
+    expect(code).toBe(0);
+    expect(out).toMatch(/^ExecStart=.* daemon run --port 4317 --self-update alpha$/m);
+    const bad = await linux(["daemon", "unit", "--self-update", "nightly"]);
+    expect(bad.code).not.toBe(0);
+    expect(bad.err).toContain("--self-update takes alpha, beta or stable (got nightly)");
+    const none = await linux(["daemon", "unit"]);
+    expect(none.out).not.toContain("--self-update");
+  });
+});

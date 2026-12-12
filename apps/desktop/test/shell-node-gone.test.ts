@@ -60,6 +60,7 @@ function fakeShellIpc(): FakeNode {
         return {
           current: "local",
           nodes: [{ id: "local", kind: "local", name: "This node", address: "" }],
+          setup: { local: "on", onboarding: false, canStart: false },
         };
       case "node_fetch": {
         const request = a.request as { path: string };

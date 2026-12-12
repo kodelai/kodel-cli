@@ -326,7 +326,9 @@ local sign-in: /home/me/.kodel/run/node.sock
 - **One person to the node.** Two clients of the socket are the same device to the node: the check one made can
   be finished by the other. That is the price of having no pairing.
 - **A bridge hands it over.** `socat`, `ssh -L`, a socket path shared into a container or a VM give whoever reaches
-  the other end the rights of the person, with no sign-in at all. Do not forward this socket.
+  the other end the rights of the person, with no sign-in at all. Do not forward this socket yourself. The one
+  forward that is part of Kodel is the desktop app's own for a node it reaches through SSH (`docs/desktop.md`, "A
+  node reached through SSH"), an accepted risk below.
 
 `kodel daemon status` and `stop` are below.
 
@@ -515,6 +517,31 @@ when a project's agents cannot start in the node's environment), since when the 
 wrong (the error's text, redacted) here only; the API and the page get fixed words. `--project <id>` adds what
 `kodel serve --status` printed for that project: the limits, the start rules and the queues.
 
+`kodel daemon status --json` prints the same reads as one JSON object, for a program (the desktop app's wizard, over
+SSH). It does not even probe the socket: it names it.
+
+```json
+{
+  "version": "0.1.0-beta.3",
+  "state_base": "/home/me/.kodel",
+  "running": true,
+  "socket": "/home/me/.kodel/run/node.sock",
+  "pid": 4242,
+  "started": "2026-12-12T09:00:00.000Z",
+  "build": "0.1.0-beta.3",
+  "host": "100.101.102.103",
+  "port": 4317,
+  "url": "http://100.101.102.103:4317",
+  "self_update": "alpha",
+  "projects": [{ "id": "etude", "path": "/home/me/etude", "state": "active" }]
+}
+```
+
+`version` is the kodel that answers, `build` the one the node runs. Without a live node `running` is `false` and the
+node's fields are `null`; `socket` is `null` on Windows; `self_update` is the channel of `--self-update`, `null`
+when the node does not update itself. A record or a registry that cannot be read adds `problem`, with why. It
+does not go with `--project` (refused): the project's limits and queues are text only.
+
 `kodel daemon stop` (a person's command) asks first, then sends `SIGTERM` to the process the record names,
 only after it checked that it is that process, and waits up to 30 seconds:
 `kodel daemon (pid 4242) is still finishing work and exits by itself; kodel daemon stop again ends it at once`.
@@ -576,7 +603,9 @@ What a unit needs:
   with `kodel secret set`; or, for a plugin, the unit's environment, `EnvironmentFile=` with a file of mode 0600
   outside the state base and every repository. Nothing on the server needs touching by hand for a token.
 
-systemd (Linux): `kodel daemon unit` prints one for this machine ([On a server](#on-a-server)); by hand it is
+systemd (Linux): `kodel daemon unit` prints one for this machine ([On a server](#on-a-server)), `--self-update
+<channel>` included for a node that updates itself; `kodel daemon status --json` then says what runs, for a program
+([`kodel daemon status`](#kodel-daemon-status-and-stop)). By hand it is
 
 ```ini
 # ~/.config/systemd/user/kodel-daemon.service   (systemctl --user enable --now kodel-daemon; loginctl enable-linger $USER)
@@ -646,6 +675,10 @@ A channel the node was moved to may name an older release than the one it runs; 
 
 ## On a server
 
+The desktop app can do this for a Linux server with systemd, over SSH, from "Add a node…" (`docs/desktop.md`,
+"Installing a node over SSH"): Node in `~/.kodel-node`, kodel in `~/.kodel-npm`, the `systemd --user` unit, linger,
+and the pairing. What follows is the same by hand.
+
 A node on a Linux server runs tasks with your laptop closed: the serve work starts the approved tasks of each
 project (its `autostart` is on by default), the agents work, and the desktop app (`docs/desktop.md`, "A remote node") or the web page
 shows what waits for you. Nothing on the server needs a desktop session. As the user the node will run as (one
@@ -671,8 +704,9 @@ user for the node, its agents and their sign-ins):
    ```
 
    `--host` is the address the node listens on: a Tailscale address (recommended), or `127.0.0.1` behind a TLS proxy
-   with `--url https://...` (`docs/web.md`). `--port`, `--url`, `--ask` and `--mcp` go to `kodel daemon run` as they
-   are. `--system [--user <name>]` prints a unit of the machine's systemd instead (`/etc/systemd/system`, run as that
+   with `--url https://...` (`docs/web.md`). `--port`, `--url`, `--ask`, `--mcp` and `--self-update <channel>`
+   (`alpha`, `beta` or `stable`, checked as `kodel daemon run` checks it; [Updating the node](#updating-the-node)) go
+   to `kodel daemon run` as they are. `--system [--user <name>]` prints a unit of the machine's systemd instead (`/etc/systemd/system`, run as that
    user). A `KODEL_STATE_DIR` set when you run it is kept in the unit. Run `kodel daemon unit` again after you
    install an engine elsewhere: the `PATH` is the one it found.
 6. **Pair the desktop**: on the server, `kodel web pair` prints a code for five minutes (a terminal over SSH is
@@ -756,6 +790,17 @@ again); MCP over HTTP never shows a decision dialog; the texts of the TUI, the c
   codex has no deny list; it is not a wall. It is the same kind of risk as the registry above, and it is chosen for
   the desktop app: the app has no pairing to wait for. Principle 6 is unchanged for everything that comes over
   the network.
+- **A node reached through SSH from the desktop app is the person to any process of their user on the Mac**
+  (TASK-NSHZ, accepted). For such a node the app keeps `ssh -N -L <local>:<the node's socket>` running from its start
+  to its end, so the node's `node.sock` on the server is a unix socket on this computer too:
+  `<temp>/kodel-desktop-<uid>/s/<8 hex>/node.sock`. A process of the person's user here that opens it acts on the
+  server with the person's rights, with no sign-in, as one on the server that opens `node.sock` there; what comes
+  over it is marked `local` in the server's audit and in the history of its runs, like the person's own actions there.
+  What stands against it: the socket's folders are the person's alone (0700); it lives only while the app runs (the
+  app keeps it open while its windows are hidden in the tray); it is named `node.sock`, which the deny lists of a
+  background agent refuse; the sandbox of the agents closes every unix socket; `AGENTS.md` forbids an agent to touch
+  it; and the way in is the person's SSH key, so taking the key off the server ends it. It is chosen over a node that
+  listens on a network: no port is open on the server, nothing to pair, nothing to protect with TLS or a VPN.
 - **Anything that can write the registry can turn the node's work on** (Q-11, accepted as A; wider since
   TASK-ZDXQ). The registry and the config are plain files. The deny rule of background workers keeps them from editing
   the state base with their edit tools, not through a shell, and an agent in your IDE has no such rule. An agent
