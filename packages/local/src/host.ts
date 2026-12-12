@@ -570,11 +570,16 @@ export function reviewNotes(
   const rejected = new Map<string, { check_id: string; finding: string; note: string }>();
   const engineQuestions = new Map<string, string>();
   const accepted: { check_id: string; note: string }[] = [];
+  // Finding ids start over in every visit of a step: a reply is matched to a rejection of the same visit only.
+  const visitOf = new Map<string, number>();
   for (const record of journal) {
-    if (record.event === "agent_completed" && Array.isArray(record.replies)) {
+    if (record.event === "node_entered" && typeof record.node === "string") {
+      if (typeof record.visit === "number") visitOf.set(record.node, record.visit);
+    } else if (record.event === "agent_completed" && Array.isArray(record.replies)) {
+      const visit = typeof record.node === "string" ? visitOf.get(record.node) : undefined;
       for (const reply of record.replies as Record<string, unknown>[]) {
         if (typeof reply.check !== "string" || typeof reply.finding !== "string") continue;
-        const key = `${reply.check} ${reply.finding}`;
+        const key = `${visit ?? "?"} ${reply.check} ${reply.finding}`;
         if (reply.status === "rejected") {
           rejected.set(key, {
             check_id: reply.check,

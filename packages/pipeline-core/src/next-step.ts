@@ -681,12 +681,26 @@ function nextStepBase(
   const { blocking, ...change } = pending;
   if ("waiting" in step) {
     if (!blocking) return { waiting: { ...step.waiting, pipeline_change: change } };
+    // A question waits behind the change as well: it is listed beside it, so nobody loses it until the change is
+    // decided (it is the person's too).
+    const asking = step.waiting.reason === "question";
+    const also: AlsoWaiting[] | undefined = asking
+      ? [
+          {
+            reason: "question",
+            node_slug: step.waiting.node_slug,
+            prompt: step.waiting.prompt,
+            how_to_decide: step.waiting.how_to_decide,
+          },
+          ...(step.waiting.also_waiting ?? []),
+        ]
+      : step.waiting.also_waiting;
     return changedWaiting(
       wait,
       change,
       step.waiting.node_slug,
-      step.waiting.reason as "gate" | "paused",
-      step.waiting.also_waiting,
+      asking ? "step" : (step.waiting.reason as "gate" | "paused"),
+      also,
     );
   }
   if ("node" in step) {

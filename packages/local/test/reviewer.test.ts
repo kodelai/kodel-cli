@@ -27,6 +27,7 @@ import {
   type LocalRun,
   localRegistry,
 } from "../src";
+import { reviewNotes } from "../src/host";
 import {
   builtinReviewerCommand,
   extractReport,
@@ -676,5 +677,26 @@ edges:
       { id: "F1.1", description: "first visit" },
     ]);
     expect(await readRoundReport(reports, "impl", 0, 1, 3)).toBeUndefined();
+  });
+});
+
+describe("TASK-F8Y4 the notes at the gate", () => {
+  test("key_a_fixed_reply_of_a_later_visit_keeps_an_earlier_rejection", () => {
+    // Finding ids start over in every visit: F1.1 of the second visit is another finding than F1.1 of the first.
+    const reply = (status: string) => ({
+      check: "impl/agent#1",
+      finding: "F1.1",
+      status,
+      ...(status === "rejected" ? { reason: "by design" } : {}),
+    });
+    const journal = [
+      { event: "node_entered", node: "impl", attempt: 1, visit: 1 },
+      { event: "agent_completed", node: "impl", attempt: 2, replies: [reply("rejected")] },
+      { event: "node_entered", node: "impl", attempt: 3, visit: 2 },
+      { event: "agent_completed", node: "impl", attempt: 4, replies: [reply("fixed")] },
+    ] as unknown as Parameters<typeof reviewNotes>[0];
+    expect(reviewNotes(journal)).toEqual([
+      { check_id: "impl/agent#1", finding: "F1.1", note: "rejected by the author: by design" },
+    ]);
   });
 });
