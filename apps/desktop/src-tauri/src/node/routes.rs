@@ -150,7 +150,8 @@ pub const ROUTES: &[Route] = &[
     json("GET", "/v1/projects/{id}/runs"),
     json("GET", "/v1/projects/{id}/runs/{run}"),
     json("GET", "/v1/projects/{id}/runs/{run}/diff"),
-    // The run's feed (`@kodel-ai/run-feed`): its rail and agent sessions, and its stream.
+    // The run's feed (`@kodel-ai/run-feed`), as the task screen follows a run: its rail and agent sessions, and its
+    // stream.
     json("GET", "/v1/projects/{id}/runs/{run}/feed"),
     stream("/v1/projects/{id}/runs/{run}/feed/events"),
     json("GET", "/v1/projects/{id}/runs/{run}/ask"),
@@ -168,9 +169,6 @@ pub const ROUTES: &[Route] = &[
     json("POST", "/v1/projects/{id}/runs/{run}/stop"),
     json("GET", "/v1/projects/{id}/runs/{run}/task/draft"),
     json("POST", "/v1/projects/{id}/runs/{run}/task"),
-    // A run as a person follows it (`@kodel-ai/run-feed`): the task screen.
-    json("GET", "/v1/projects/{id}/runs/{run}/feed"),
-    stream("/v1/projects/{id}/runs/{run}/feed/events"),
     json("GET", "/v1/projects/{id}/runs/{run}/agent"),
     stream("/v1/projects/{id}/runs/{run}/agent/events"),
     json("POST", "/v1/projects/{id}/runs/{run}/agent/stop"),
@@ -487,10 +485,9 @@ mod tests {
     /// removes a project and reads and changes its settings, and takes the others in with TASK-WAMV.
     const ADMIN_NOT_IN_THE_WINDOW_YET: &[&str] = &["GET /v1/engines"];
 
-    /// The WebSockets of the node (`UPGRADE_ROUTES` in scope.ts): the window's requests go through Rust as HTTP, which
-    /// carries no WebSocket yet, so the voice of a manager is the web page's only (`docs/voice.md`).
-    const UPGRADES_NOT_IN_THE_WINDOW: &[&str] =
-        &["GET /v1/managers/{manager}/voice", "GET /v1/voice"];
+    /// The WebSockets of the node (`UPGRADE_ROUTES` in scope.ts): not the window's HTTP requests, which carry none, but
+    /// the voice Rust opens for the window (`voice_open`), whose own check is [`crate::node::voice::voice_path_ok`].
+    const UPGRADES: &[&str] = &["GET /v1/managers/{manager}/voice", "GET /v1/voice"];
 
     #[test]
     fn psbc_a_remote_node_is_asked_what_this_machine_s_node_is() {
@@ -531,14 +528,6 @@ mod tests {
         );
     }
 
-    /// The routes of the window the node does not serve yet: the feed of a run, whose side of the node is written
-    /// beside the task screen. Each one either is not in scope.ts, or is there as the window has it; once the node
-    /// serves them all, this list goes.
-    const IN_THE_WINDOW_BEFORE_THE_NODE: &[&str] = &[
-        "GET /v1/projects/{id}/runs/{run}/feed",
-        "GET /v1/projects/{id}/runs/{run}/feed/events",
-    ];
-
     #[test]
     fn the_paths_are_the_device_paths_of_the_node_route_table() {
         let Some((device, streams)) = device_routes_of_the_node() else {
@@ -551,40 +540,72 @@ mod tests {
                 "scope.ts no longer has {admin}: drop it from ADMIN_NOT_IN_THE_WINDOW_YET"
             );
         }
-        for upgrade in UPGRADES_NOT_IN_THE_WINDOW {
+        for upgrade in UPGRADES {
             assert!(
                 device.contains(*upgrade),
-                "scope.ts no longer has {upgrade}: drop it from UPGRADES_NOT_IN_THE_WINDOW"
+                "scope.ts no longer has {upgrade}: drop it from UPGRADES"
             );
         }
         let device: BTreeSet<String> = device
             .into_iter()
             .filter(|r| {
                 !ADMIN_NOT_IN_THE_WINDOW_YET.contains(&r.as_str())
-                    && !UPGRADES_NOT_IN_THE_WINDOW.contains(&r.as_str())
+                    && !UPGRADES.contains(&r.as_str())
             })
-            .collect();
-        // A route the node does not serve yet is left out of the window's side; one it serves is compared as any
-        // other.
-        let early = |r: &str| IN_THE_WINDOW_BEFORE_THE_NODE.contains(&r) && !device.contains(r);
-        let early_streams: Vec<String> = IN_THE_WINDOW_BEFORE_THE_NODE
-            .iter()
-            .filter(|r| !streams.contains(**r))
-            .map(|r| (*r).to_owned())
             .collect();
         let ours: BTreeSet<String> = ROUTES
             .iter()
             .filter(|r| r.path != "/healthz")
             .map(|r| format!("{} {}", r.method, r.path))
-            .filter(|r| !early(r))
             .collect();
         assert_eq!(ours, device, "the allow-list and scope.ts part");
         let our_streams: BTreeSet<String> = ROUTES
             .iter()
             .filter(|r| r.kind == Kind::Stream)
             .map(|r| format!("{} {}", r.method, r.path))
-            .filter(|r| !early_streams.contains(r))
             .collect();
         assert_eq!(our_streams, streams, "the streams and STREAM_ROUTES part");
+    }
+
+    #[test]
+    fn review_every_route_is_listed_once() {
+        let mut seen = BTreeSet::new();
+        for r in ROUTES {
+            assert!(
+                seen.insert(format!("{} {}", r.method, r.path)),
+                "{} {} is listed twice",
+                r.method,
+                r.path
+            );
+        }
+    }
+
+    #[test]
+    fn review_the_voice_opens_exactly_the_upgrades_of_the_node() {
+        let scope =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../packages/cli/src/web/scope.ts");
+        let text = std::fs::read_to_string(scope).expect("scope.ts is readable from the checkout");
+        let from = text
+            .find("UPGRADE_ROUTES")
+            .expect("scope.ts has UPGRADE_ROUTES");
+        let to = from + text[from..].find("]);").expect("UPGRADE_ROUTES ends");
+        let node: BTreeSet<String> = text[from..to]
+            .lines()
+            .filter_map(|l| {
+                let l = l.trim().trim_end_matches(',');
+                l.starts_with('"').then(|| l.trim_matches('"').to_owned())
+            })
+            .collect();
+        let ours: BTreeSet<String> = UPGRADES.iter().map(|r| (*r).to_owned()).collect();
+        assert_eq!(ours, node, "the voice's paths and UPGRADE_ROUTES part");
+        for upgrade in UPGRADES {
+            let path = upgrade
+                .strip_prefix("GET ")
+                .unwrap()
+                .replace("{manager}", "km-1");
+            assert!(crate::node::voice::voice_path_ok(&path), "{path}");
+            // and the window's HTTP never asks for it
+            assert_eq!(check("GET", &path), Err(Refusal::NotAllowed), "{path}");
+        }
     }
 }
