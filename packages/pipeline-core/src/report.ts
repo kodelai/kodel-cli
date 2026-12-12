@@ -617,7 +617,9 @@ export function summarizeRun(state: RunState, journal: JournalRecord[]): RunRepo
         if (typeof record.check_id === "string") {
           const rounds = roundsOf(checkOf(record.check_id, "agent", name));
           if (record.stopped_by_author === true) rounds.stopped_by_author += 1;
-          else {
+          else if (record.accepted_by_person === true) {
+            // skipped: the person accepted the check earlier in the visit
+          } else {
             rounds.run += 1;
             if (record.passed !== true) rounds.failed += 1;
             if (typeof record.findings === "number") rounds.findings += record.findings;

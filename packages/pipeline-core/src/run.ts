@@ -323,6 +323,11 @@ export interface NodeRun {
   checkRounds?: Record<string, number>;
   /** Rounds granted on top of `max_rounds` by the person's answer to the engine's question, by `check_id`. */
   extraRounds?: Record<string, number>;
+  /**
+   * The checks the person accepted as they are when their rounds ran out (`accept`), by `check_id`: a later
+   * hand-in of the same visit does not run them again.
+   */
+  acceptedChecks?: string[];
   /** The ids of the findings of the last failed round, by `check_id`: what the author must reply to. */
   lastFindings?: Record<string, string[]>;
 }
@@ -1643,6 +1648,7 @@ class Machine {
       // Rounds are counted per visit: a step entered again along an edge starts them over.
       delete run.checkRounds;
       delete run.extraRounds;
+      delete run.acceptedChecks;
       delete run.lastFindings;
       // A new visit is new work; a rework or a restart of the step stays with its worker.
       delete run.claim;
@@ -1932,6 +1938,19 @@ class Machine {
       const checkId =
         checkIdOf(node, visit.checkIndex) ?? `${node.slug}/${check.kind}#${visit.checkIndex + 1}`;
       const done = this.run(node.slug).checkRounds?.[checkId] ?? 0;
+      // The person accepted this check when its rounds ran out: it is not run again in this visit.
+      if (this.run(node.slug).acceptedChecks?.includes(checkId)) {
+        this.log("check_round", {
+          node: node.slug,
+          attempt: visit.attempt,
+          check_id: checkId,
+          round: done,
+          accepted_by_person: true,
+        });
+        visit.checkIndex += 1;
+        this.emitCheck(visit, false);
+        return;
+      }
       // The author stopped the rounds for this hand-in, and `agent_completed` already refused it before
       // `min_rounds` or without a reply to every finding: the check is left out, and the journal says so.
       if (visit.recheck === false && done >= rounds.min && rounds.authorCanStop && done > 0) {
@@ -2831,7 +2850,7 @@ class Machine {
           ...(event.command === undefined ? {} : { command: event.command }),
           ...(event.output === undefined ? {} : { output: event.output }),
           ...(event.output_error === undefined ? {} : { output_error: event.output_error }),
-          ...(event.usage === undefined ? {} : { usage: event.usage }),
+          ...this.reviewerUsage(event),
           ...(event.passed ? {} : { reason: event.reason }),
         });
         const rounds = roundsOf(this.registry, check);
@@ -3664,6 +3683,13 @@ class Machine {
     });
   }
 
+  /** What a reviewer used in its round, journaled as given: it decides nothing. */
+  private reviewerUsage(event: Extract<RunEvent, { type: "check_finished" }>): {
+    usage?: ReviewUsage;
+  } {
+    return event.usage === undefined ? {} : { usage: event.usage };
+  }
+
   /**
    * The checks whose rounds the author's `recheck: false` stops: each check judged in rounds that has run its
    * `min_rounds` (at least one) and lets the author stop (`author_can_stop`), as `rounds.can_stop` told the
@@ -3901,12 +3927,21 @@ class Machine {
     const checkId = checkIdOf(node, index) ?? `${node.slug}/${check.kind}#${index + 1}`;
     visit.phase = "checks";
     visit.checkIndex = index;
+    const run = this.run(visit.node);
     if (choice === ENGINE_OPTIONS.accept) {
+      // Accepted for the rest of the visit: its findings need no reply, and it does not run again.
+      if (!run.acceptedChecks?.includes(checkId)) {
+        run.acceptedChecks = [...(run.acceptedChecks ?? []), checkId];
+      }
+      if (run.lastFindings !== undefined) {
+        const { [checkId]: _accepted, ...rest } = run.lastFindings;
+        if (Object.keys(rest).length === 0) delete run.lastFindings;
+        else run.lastFindings = rest;
+      }
       visit.checkIndex = index + 1;
       this.emitCheck(visit, false);
       return;
     }
-    const run = this.run(visit.node);
     run.extraRounds = { ...run.extraRounds, [checkId]: (run.extraRounds?.[checkId] ?? 0) + 1 };
     const comment = answers[0]?.comment;
     const reason = [

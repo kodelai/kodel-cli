@@ -45,6 +45,7 @@ const START: RunEvent = { type: "start", runId: "r1", task: "t", specHash: "h" }
 type Reviewer = (
   round: number,
   attempt: number,
+  index: number,
 ) => Partial<Extract<RunEvent, { type: "check_finished" }>>;
 
 const fail1 = { passed: false, reason: "1 blocking finding", findings: ["F-1", "F-2"] };
@@ -78,7 +79,7 @@ function host(
         index: effect.index,
         passed: true,
         reason: "",
-        ...review(effect.round ?? 0, effect.attempt),
+        ...review(effect.round ?? 0, effect.attempt, effect.index),
       };
     }
     return undefined;
@@ -603,5 +604,43 @@ describe("TASK-F8Y4 stopping the rounds of one check of several", () => {
       ["impl/agent#1", 1, true, undefined],
       ["impl/agent#2", 1, false, true],
     ]);
+  });
+});
+
+describe("TASK-F8Y4 a check the person accepted", () => {
+  test("key_accepted_check_does_not_run_again_in_the_visit", () => {
+    // Found on a real run: after `accept`, the next hand-in (for another check's findings) ran the accepted
+    // reviewer again, past its rounds, and asked the person once more.
+    const second = `
+      - kind: agent
+        prompt: Review the docs.
+        columns:
+          severity: { enum: [blocker, minor] }
+          description: text
+        fail_when: { severity: [blocker] }`;
+    const spec = pipeline("", `\n        max_rounds: 1${second}`);
+    const h = host(spec, (_round, attempt, index) =>
+      index === 0 ? fail1 : attempt === 1 ? { ...fail1, findings: ["F-3"] } : pass,
+    );
+    h.send(START);
+    const id = h.state.active.find((v) => v.node === "impl")?.question?.id as string;
+    expect(id).toBeDefined();
+    h.send({
+      type: "question_answered",
+      node: "impl",
+      question: id,
+      answers: [{ question: "Q-1", option: "accept" }],
+    });
+    expect(h.state.nodes.impl?.status).toBe("passed");
+    expect(h.state.nodes.impl?.attempt).toBe(2);
+    expect(
+      rounds(h.journal).map((j) => [j.check_id, j.round, j.accepted_by_person === true, j.passed]),
+    ).toEqual([
+      ["impl/agent#1", 1, false, false],
+      ["impl/agent#2", 1, false, false],
+      ["impl/agent#1", 1, true, undefined],
+      ["impl/agent#2", 2, false, true],
+    ]);
+    expect(h.journal.filter((j) => j.event === "question_opened").length).toBe(1);
   });
 });
