@@ -1,13 +1,15 @@
 //! The SSH installer and transport against real servers (TASK-NSHZ): Linux distributions in containers with systemd as
 //! PID 1 and sshd (`apps/desktop/e2e-ssh/`, started by `apps/desktop/scripts/ssh-e2e.sh`). For each server: the probe
 //! gets in with the app's batch-mode ssh and reads what the server has; the installer, as the app runs it, sets up a
-//! node reached through SSH (Node downloaded and checked against `kodel-bundle.json`, the `systemd --user` unit,
-//! linger); the app's forward reaches the node's socket; then the installer runs again, now for an address, goes
-//! through what is done, and the app pairs with the node's code.
+//! node reached through SSH (Node downloaded and checked against `kodel-bundle.json`, the `systemd --user` unit), with
+//! sudo not allowed, so linger stays off; the app's forward reaches the node's socket; then the installer runs again,
+//! now for an address and with sudo allowed, goes through what is done, turns linger on where sudo asks no password,
+//! and the app pairs with the node's code. Last, with no session left on the server, the node runs on where linger is
+//! on and stops where it is off.
 //!
 //! The script sets `KODEL_DESKTOP_SSH_CONFIG` (the servers' aliases, ports and `known_hosts`: nothing of the person's
 //! `~/.ssh` is read or written) and `KODEL_SSH_E2E_TARGETS` (`alias:port,…`, the port each node listens at on this
-//! machine). Without them the test says it skipped; `KODEL_REQUIRE_SSH=1` makes that a failure.
+//! machine, and what the installer does about linger there: `ok`, `password` or `no_sudo`). Without them the test says it skipped; `KODEL_REQUIRE_SSH=1` makes that a failure.
 
 use std::time::Duration;
 
@@ -19,14 +21,20 @@ use kodel_desktop::node::ssh_tunnel::SshTunnels;
 
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(900);
 
-fn targets() -> Option<Vec<(String, u16)>> {
+/// A user's systemd stops this long after the last session ends (`UserStopDelaySec`, 10 s), and its services with it.
+const AFTER_LOGOUT: Duration = Duration::from_secs(20);
+
+fn targets() -> Option<Vec<(String, u16, String)>> {
     let text = std::env::var("KODEL_SSH_E2E_TARGETS").ok()?;
     std::env::var(ssh::CONFIG_ENV).ok()?;
     Some(
         text.split(',')
             .filter_map(|t| {
-                let (alias, port) = t.trim().split_once(':')?;
-                Some((alias.to_owned(), port.parse().ok()?))
+                let mut parts = t.trim().split(':');
+                let alias = parts.next()?.to_owned();
+                let port = parts.next()?.parse().ok()?;
+                let linger = parts.next()?.to_owned();
+                Some((alias, port, linger))
             })
             .collect(),
     )
@@ -83,7 +91,18 @@ fn finals(outcome: &Outcome) -> Vec<(String, String)> {
     last
 }
 
-async fn check(alias: &str, port: u16) {
+/// The last state and words of one step.
+fn last_of(outcome: &Outcome, step: &str) -> (String, String) {
+    outcome
+        .steps
+        .iter()
+        .rev()
+        .find(|(s, state, _)| s == step && state != "run")
+        .map(|(_, state, text)| (state.clone(), text.clone()))
+        .unwrap_or_default()
+}
+
+async fn check(alias: &str, port: u16, linger: &str) {
     let server = Server::parse(alias).unwrap();
 
     // The probe gets in, with no key and no password asked, and reads the server.
@@ -108,7 +127,7 @@ async fn check(alias: &str, port: u16) {
         channel: None,
         listen_host: None,
         port: 4317,
-        linger: true,
+        sudo: false,
         node_version,
         sha_x64,
         sha_arm64,
@@ -126,11 +145,12 @@ async fn check(alias: &str, port: u16) {
             first.log.join("\n")
         );
     }
-    assert!(
-        steps
-            .iter()
-            .any(|(s, state)| s == "linger" && (state == "ok" || state == "warn")),
-        "{alias}: {steps:?}"
+    // sudo not allowed: the installer never runs it, and says so.
+    assert_eq!(
+        last_of(&first, "linger"),
+        ("warn".to_owned(), "off".to_owned()),
+        "{alias}: {:?}",
+        first.steps
     );
     assert!(first.code.is_none(), "no pairing through SSH");
     let socket = first.socket.clone().expect("the node names its socket");
@@ -163,8 +183,10 @@ async fn check(alias: &str, port: u16) {
     tunnels.stop(&format!("e2e-{alias}")).await;
     assert!(!local.exists(), "the socket goes with the forward");
 
-    // Again, now at an address: what is done is gone through, and the node issues a pairing code.
+    // Again, now at an address and with sudo allowed: what is done is gone through, linger is turned on where sudo asks
+    // no password, and the node issues a pairing code.
     plan.listen_host = Some("0.0.0.0".into());
+    plan.sudo = true;
     let second = install(&server, &plan).await;
     let steps = finals(&second);
     eprintln!("{alias}: at an address: {steps:?}");
@@ -181,7 +203,7 @@ async fn check(alias: &str, port: u16) {
         "{alias}: {steps:?}\n{}",
         second.log.join("\n")
     );
-    let code = second.code.expect("a pairing code");
+    let code = second.code.clone().expect("a pairing code");
     let address = Address::parse(&format!("http://127.0.0.1:{port}")).unwrap();
     let paired = remote::pair(
         &address,
@@ -192,6 +214,37 @@ async fn check(alias: &str, port: u16) {
     .await
     .unwrap_or_else(|e| panic!("{alias}: the pairing failed: {}", e.message));
     assert!(!paired.device.is_empty());
+
+    let (state, text) = last_of(&second, "linger");
+    if linger == "ok" {
+        assert_eq!(state, "ok", "{alias}: linger: {text}");
+    } else {
+        assert_eq!((state.as_str(), text.as_str()), ("warn", linger), "{alias}");
+    }
+
+    // No session is left on the server: with linger the node runs on, without it the user's systemd stops it.
+    tokio::time::sleep(AFTER_LOGOUT).await;
+    let alive = client::fetch_from(
+        &Target::Remote {
+            address: address.clone(),
+            credential: String::new(),
+        },
+        client::Outgoing {
+            method: "GET",
+            target: "/healthz",
+            headers: &[],
+            body: None,
+        },
+        Duration::from_secs(5),
+    )
+    .await
+    .is_ok_and(|(head, _)| head.status == 200);
+    assert_eq!(
+        alive,
+        linger == "ok",
+        "{alias}: after logout the node is {}",
+        if alive { "alive" } else { "gone" }
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -208,7 +261,9 @@ async fn tasknshz_a_node_is_installed_and_reached_over_ssh_on_each_distribution(
     assert!(!targets.is_empty());
     let runs: Vec<_> = targets
         .into_iter()
-        .map(|(alias, port)| tokio::spawn(async move { check(&alias, port).await }))
+        .map(|(alias, port, linger)| {
+            tokio::spawn(async move { check(&alias, port, &linger).await })
+        })
         .collect();
     for run in runs {
         run.await.expect("a server's check");

@@ -400,6 +400,8 @@ export interface SshFacts {
   home: string;
   systemd: boolean;
   linger: boolean;
+  /** Root, or in a group sudo lets in by default (sudo, wheel, admin); read from the groups only. */
+  admin: boolean;
   node: string;
   git: string;
   kodel: string;
@@ -411,8 +413,8 @@ export interface SshProbe {
   auth: SshAuth;
   detail: string;
   facts?: SshFacts;
-  /** The commands of the fixes, to copy: `keygen`, `copyId`, `add`. */
-  fixes: Record<"keygen" | "copyId" | "add", string>;
+  /** The commands of the fixes, to copy: `keygen`, `copyId`, `add`, `linger` (sudo on the server, in Terminal). */
+  fixes: Record<"keygen" | "copyId" | "add" | "linger", string>;
   /** The agent the app sees (`SSH_AUTH_SOCK`). */
   agent: string;
   /** Terminal can be opened with a fix (macOS). */
@@ -435,7 +437,9 @@ export function sshTrustHost(host: string): Promise<{ fingerprint: string; trust
 }
 
 /** Opens Terminal (macOS) with one of the fixes for `host`. */
-export function sshOpenTerminal(host: string, fix: "keygen" | "copy_id" | "add"): Promise<void> {
+export type SshFix = "keygen" | "copy_id" | "add" | "linger";
+
+export function sshOpenTerminal(host: string, fix: SshFix): Promise<void> {
   return call<void>("ssh_open_terminal", { host, fix });
 }
 
@@ -444,7 +448,8 @@ export interface InstallPlan {
   listenHost?: string;
   port?: number;
   selfUpdate: boolean;
-  linger: boolean;
+  /** The installer may run `sudo -n` to turn linger on; without it, it never runs sudo. */
+  sudo: boolean;
 }
 
 export type InstallLine =

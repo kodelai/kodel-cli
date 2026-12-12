@@ -2,16 +2,16 @@
  * The words of the wizard that sets up a node on a server over SSH (`ssh-wizard.tsx`): why the app does not get in and
  * what to do, what the server has, and the steps of the installation. Pure, so the words are tested without a window.
  */
-import type { SshAuth, SshFacts, SshProbe } from "../bridge.ts";
+import type { SshFacts, SshFix, SshProbe } from "../bridge.ts";
 
 /** What the person does about a server the app does not get in to. */
 export interface AuthHelp {
   title: string;
   text: string;
   /** The fix that comes first, as `ssh_open_terminal` names it, with its command; none when no command helps. */
-  fix?: { name: "keygen" | "copy_id" | "add"; command: string };
+  fix?: { name: SshFix; command: string };
   /** A second fix, after the first (a key added to the agent may still be unknown to the server). */
-  next?: { name: "keygen" | "copy_id" | "add"; command: string };
+  next?: { name: SshFix; command: string };
 }
 
 export function authHelp(probe: SshProbe): AuthHelp | undefined {
@@ -81,7 +81,10 @@ export function factLines(facts: SshFacts): string[] {
     facts.kodel === ""
       ? "kodel: not there"
       : `kodel ${facts.kodel}${facts.nodeRunning ? ", a node runs" : ""}`,
-    facts.linger ? "runs while you are logged out" : "stops when you log out (linger is off)",
+    facts.linger
+      ? "linger is on: a node runs after logout and reboot"
+      : "linger is off: a node would stop when you log out",
+    facts.admin ? "you may use sudo here (your groups say so)" : "you are not in a sudo group",
   ];
 }
 
@@ -90,7 +93,7 @@ export const STEPS: { step: string; name: string }[] = [
   { step: "node", name: "Node.js" },
   { step: "kodel", name: "kodel" },
   { step: "service", name: "The service (systemd --user)" },
-  { step: "linger", name: "Running while you are logged out" },
+  { step: "linger", name: "Running after logout and reboot (linger)" },
   { step: "answer", name: "The node answers" },
   { step: "pair", name: "Connecting this app" },
 ];
@@ -98,4 +101,31 @@ export const STEPS: { step: string; name: string }[] = [
 /** An address of a private network the node listens at: an IP address or a host name, no scheme, no port. */
 export function listenOk(text: string): boolean {
   return /^[A-Za-z0-9._-]{1,253}$/.test(text) && !text.startsWith("-");
+}
+
+/**
+ * Why linger is still off after the installation, by the word of the installer's warning: sudo was not allowed
+ * (`off`), there is no sudo (`no_sudo`), or sudo wants a password, which the app never types (`password`).
+ */
+export function lingerHelp(reason: string): { title: string; text: string } {
+  const title = "The node stops when you log out";
+  const after =
+    "Until then the node stops when your last session on the server ends, and does not start after a reboot.";
+  switch (reason) {
+    case "off":
+      return {
+        title,
+        text: `You did not let the app use sudo. Turn linger on yourself: run this command, and type sudo's password in Terminal. ${after}`,
+      };
+    case "no_sudo":
+      return {
+        title,
+        text: `There is no sudo on this server. Ask whoever runs it to turn linger on for your user (loginctl enable-linger, as root). ${after}`,
+      };
+    default:
+      return {
+        title,
+        text: `sudo wants a password here, and the app never types one. Run this command and type it in Terminal. ${after}`,
+      };
+  }
 }

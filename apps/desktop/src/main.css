@@ -335,6 +335,10 @@
   font-size: 12.5px;
   color: var(--ws-wait);
 }
+.ssh-note {
+  margin: 0;
+  font-size: 12.5px;
+}
 .ssh-check {
   display: flex;
   align-items: center;

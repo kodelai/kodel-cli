@@ -325,6 +325,9 @@ pub struct Facts {
     pub home: String,
     pub systemd: bool,
     pub linger: bool,
+    /// The user is root, or in a group that sudo lets in by default (`sudo`, `wheel`, `admin`). Read from the groups
+    /// only: the probe never runs sudo, which may report a user it does not let in.
+    pub admin: bool,
     /// `v22.21.0`, or empty.
     pub node: String,
     pub git: String,
@@ -343,6 +346,7 @@ echo "user=$(id -un)"
 echo "home=$HOME"
 if command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then echo "systemd=yes"; else echo "systemd=no"; fi
 echo "linger=$(loginctl show-user "$(id -un)" -p Linger --value 2>/dev/null)"
+case " $(id -Gn) " in *" sudo "*|*" wheel "*|*" admin "*) echo "admin=yes" ;; *) if [ "$(id -u)" = 0 ]; then echo "admin=yes"; else echo "admin=no"; fi ;; esac
 echo "node=$(node --version 2>/dev/null)"
 echo "git=$(git --version 2>/dev/null)"
 echo "kodel=$(kodel --version 2>/dev/null | head -n 1)"
@@ -363,6 +367,7 @@ pub fn facts_of(text: &str) -> Facts {
             "home" => facts.home = value,
             "systemd" => facts.systemd = value == "yes",
             "linger" => facts.linger = value == "yes",
+            "admin" => facts.admin = value == "yes",
             "node" => facts.node = value,
             "git" => facts.git = value,
             "kodel" => facts.kodel = value,
@@ -381,6 +386,8 @@ pub enum Fix {
     Keygen,
     CopyId,
     Add,
+    /// Linger, turned on with sudo on the server: the person types sudo's password in Terminal.
+    Linger,
 }
 
 pub fn fix_command(fix: Fix, server: &Server, key: Option<&Path>) -> String {
@@ -410,8 +417,30 @@ pub fn fix_command(fix: Fix, server: &Server, key: Option<&Path>) -> String {
             };
             format!("ssh-add{apple} {}", quote(&key))
         }
+        Fix::Linger => {
+            let mut line = "ssh -t".to_owned();
+            for arg in config_args() {
+                line.push(' ');
+                line.push_str(&quote(&arg));
+            }
+            if let Some(port) = server.port {
+                line.push_str(&format!(" -p {port}"));
+            }
+            let target = match &server.user {
+                Some(user) => format!("{user}@{}", server.host),
+                None => server.host.clone(),
+            };
+            line.push(' ');
+            line.push_str(&quote(&target));
+            line.push(' ');
+            line.push_str(&quote(LINGER_COMMAND));
+            line
+        }
     }
 }
+
+/// What turns linger on for the user, run on the server as root.
+pub const LINGER_COMMAND: &str = r#"sudo loginctl enable-linger "$(id -un)""#;
 
 /// How the node is reached once installed, as the window chooses it.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -427,8 +456,9 @@ pub struct Plan {
     pub port: Option<u16>,
     /// The node updates itself from the channel of the app.
     pub self_update: bool,
-    /// The node runs while the person is not logged in.
-    pub linger: bool,
+    /// The installer may run `sudo -n` to turn linger on, so the node runs while the person is logged out and after a
+    /// reboot. Without it the installer never runs sudo.
+    pub sudo: bool,
 }
 
 /// What the installer gets from the app: every value checked.
@@ -439,7 +469,7 @@ pub struct Install {
     pub channel: Option<&'static str>,
     pub listen_host: Option<String>,
     pub port: u16,
-    pub linger: bool,
+    pub sudo: bool,
     pub node_version: String,
     pub sha_x64: String,
     pub sha_arm64: String,
@@ -529,7 +559,7 @@ impl Install {
                 quote(self.listen_host.as_deref().unwrap_or(""))
             ),
             format!("PORT={}", self.port),
-            format!("LINGER={}", if self.linger { 1 } else { 0 }),
+            format!("SUDO={}", if self.sudo { 1 } else { 0 }),
             format!("NODE_VERSION={}", quote(&self.node_version)),
             format!("SHA_X64={}", quote(&self.sha_x64)),
             format!("SHA_ARM64={}", quote(&self.sha_arm64)),
@@ -596,12 +626,21 @@ mv "$HOME/.config/systemd/user/kodel-daemon.service.new" "$HOME/.config/systemd/
 systemctl --user daemon-reload && systemctl --user enable kodel-daemon >/dev/null 2>&1 && systemctl --user restart kodel-daemon || fail service "systemctl --user could not start kodel-daemon"
 step service ok "kodel-daemon runs under systemd --user"
 
-if [ "$LINGER" = 1 ]; then
-  step linger run "running while you are logged out"
-  l=$(loginctl show-user "$(id -un)" -p Linger --value 2>/dev/null)
-  if [ "$l" != yes ]; then loginctl enable-linger "$(id -un)" >/dev/null 2>&1; l=$(loginctl show-user "$(id -un)" -p Linger --value 2>/dev/null); fi
-  if [ "$l" = yes ]; then step linger ok "the node runs while you are logged out"
-  else step linger warn "sudo loginctl enable-linger $(id -un)"; fi
+# Linger keeps the user's systemd running with no session, so the node runs while the person is logged out and starts
+# at boot. A warning names why it is off: sudo not allowed (off), no sudo here (no_sudo), or sudo wants a password,
+# which the app never types (password).
+step linger run "running after logout and reboot"
+me=$(id -un)
+lg() { loginctl show-user "$me" -p Linger --value 2>/dev/null; }
+l=$(lg)
+if [ "$l" = yes ]; then step linger ok "linger is on"
+else
+  loginctl enable-linger "$me" >/dev/null 2>&1; l=$(lg)
+  if [ "$l" = yes ]; then step linger ok "turned linger on"
+  elif [ "$SUDO" != 1 ]; then step linger warn off
+  elif ! command -v sudo >/dev/null 2>&1; then step linger warn no_sudo
+  elif sudo -n loginctl enable-linger "$me" >/dev/null 2>&1 && [ "$(lg)" = yes ]; then step linger ok "turned linger on with sudo"
+  else step linger warn password; fi
 fi
 
 step answer run "the node answers"
@@ -763,7 +802,7 @@ mod tests {
     }
 
     #[test]
-    fn tasknshz_a_fix_is_one_of_three_programs_with_the_server_quoted() {
+    fn tasknshz_a_fix_is_one_of_four_programs_with_the_server_quoted() {
         let server = Server::parse("deploy@box:2222").unwrap();
         assert_eq!(
             fix_command(Fix::Keygen, &server, None),
@@ -776,6 +815,12 @@ mod tests {
         let add = fix_command(Fix::Add, &server, Some(Path::new("/Users/a/.ssh/it's")));
         assert!(add.starts_with("ssh-add"), "{add}");
         assert!(add.ends_with(r"'/Users/a/.ssh/it'\''s'"), "{add}");
+        let linger = fix_command(Fix::Linger, &server, None);
+        assert!(linger.starts_with("ssh -t "), "{linger}");
+        assert!(
+            linger.ends_with(r#"-p 2222 'deploy@box' 'sudo loginctl enable-linger "$(id -un)"'"#),
+            "{linger}"
+        );
     }
 
     #[test]
@@ -786,7 +831,7 @@ mod tests {
             channel: Some("alpha"),
             listen_host: Some("100.64.1.2".into()),
             port: 4317,
-            linger: true,
+            sudo: true,
             node_version: version,
             sha_x64: x64,
             sha_arm64: arm,
@@ -797,6 +842,18 @@ mod tests {
             "{script}"
         );
         assert!(script.contains("LISTEN_HOST='100.64.1.2'"));
+        assert!(script.contains("\nSUDO=1\n"));
+        let mut no_sudo = install.clone();
+        no_sudo.sudo = false;
+        assert!(no_sudo.script().unwrap().contains("\nSUDO=0\n"));
+        // sudo runs only when allowed, and never asks: no password ever goes in.
+        for line in INSTALL_SCRIPT.lines().filter(|l| l.contains("sudo ")) {
+            assert!(
+                !line.contains("sudo loginctl") || line.contains("sudo -n loginctl"),
+                "{line}"
+            );
+        }
+        assert!(INSTALL_SCRIPT.contains(r#"elif [ "$SUDO" != 1 ]; then step linger warn off"#));
         assert!(script.ends_with(INSTALL_SCRIPT));
         for bad in ["$(id)", "a;b", "a b", "'", ""] {
             let mut wrong = install.clone();
@@ -826,11 +883,11 @@ mod tests {
     #[test]
     fn tasknshz_the_installers_lines_are_steps_a_hidden_code_and_log() {
         assert_eq!(
-            read_line("@@STEP linger warn sudo loginctl enable-linger deploy"),
+            read_line("@@STEP linger warn password"),
             Read::Line(InstallLine::Step {
                 step: "linger".into(),
                 state: "warn".into(),
-                text: "sudo loginctl enable-linger deploy".into()
+                text: "password".into()
             })
         );
         assert_eq!(read_line("@@CODE AbC-123"), Read::Code("AbC-123".into()));
@@ -849,11 +906,12 @@ mod tests {
     #[test]
     fn tasknshz_the_facts_are_read_as_given() {
         let facts = facts_of(
-            "os=Linux\narch=x86_64\nuser=d\nhome=/home/d\nsystemd=yes\nlinger=no\nnode=v22.21.0\ngit=git version 2.43\nkodel=\nrunning=no\n",
+            "os=Linux\narch=x86_64\nuser=d\nhome=/home/d\nsystemd=yes\nlinger=no\nadmin=yes\nnode=v22.21.0\ngit=git version 2.43\nkodel=\nrunning=no\n",
         );
         assert_eq!(facts.os, "Linux");
         assert!(facts.systemd);
         assert!(!facts.linger);
+        assert!(facts.admin);
         assert_eq!(facts.node, "v22.21.0");
         assert_eq!(facts.kodel, "");
         assert!(!facts.node_running);

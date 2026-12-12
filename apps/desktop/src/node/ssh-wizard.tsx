@@ -7,7 +7,7 @@
  * of the app's own (Rust), not here.
  */
 import { Channel } from "@tauri-apps/api/core";
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import {
   type CommandError,
   type InstallLine,
@@ -15,13 +15,14 @@ import {
   type NodesAnswer,
   nodeInstall,
   nodeInstallCancel,
+  type SshFix,
   type SshProbe,
   sshHosts,
   sshOpenTerminal,
   sshProbe,
   sshTrustHost,
 } from "../bridge.ts";
-import { authHelp, blocker, factLines, listenOk, STEPS } from "./ssh-words.ts";
+import { authHelp, blocker, factLines, lingerHelp, listenOk, STEPS } from "./ssh-words.ts";
 
 const messageOf = (e: unknown): string =>
   isCommandError(e) ? (e as CommandError).message : e instanceof Error ? e.message : String(e);
@@ -29,7 +30,7 @@ const messageOf = (e: unknown): string =>
 function Command(props: {
   host: string;
   terminal: boolean;
-  fix: { name: "keygen" | "copy_id" | "add"; command: string };
+  fix: { name: SshFix; command: string };
 }) {
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState<string | undefined>();
@@ -86,7 +87,11 @@ export function SshWizard(props: {
   const [listen, setListen] = useState("");
   const [port, setPort] = useState("4317");
   const [selfUpdate, setSelfUpdate] = useState(true);
-  const [linger, setLinger] = useState(true);
+  const [sudo, setSudo] = useState(true);
+  // Set once the node is installed but linger is still off: the window stays to say so, with the fix.
+  const [installed, setInstalled] = useState<NodesAnswer | undefined>();
+  const [lingerOff, setLingerOff] = useState<string | undefined>();
+  const lingerWarn = useRef<string | undefined>(undefined);
   const [states, setStates] = useState<Record<string, { state: string; text: string }>>({});
   const [log, setLog] = useState<string[]>([]);
 
@@ -114,9 +119,12 @@ export function SshWizard(props: {
     setStates({});
     setLog([]);
     setError(undefined);
+    lingerWarn.current = undefined;
     const channel = new Channel<InstallLine>();
     channel.onmessage = (line) => {
       if (line.kind === "step") {
+        if (line.step === "linger")
+          lingerWarn.current = line.state === "warn" ? line.text : undefined;
         setStates((s) => ({ ...s, [line.step]: { state: line.state, text: line.text } }));
       } else {
         setLog((l) => [...l.slice(-400), line.line]);
@@ -126,11 +134,16 @@ export function SshWizard(props: {
       const done = await nodeInstall(
         host.trim(),
         transport === "ssh"
-          ? { transport, selfUpdate, linger }
-          : { transport, listenHost: listen.trim(), port: Number(port), selfUpdate, linger },
+          ? { transport, selfUpdate, sudo }
+          : { transport, listenHost: listen.trim(), port: Number(port), selfUpdate, sudo },
         channel,
       );
-      props.onInstalled(done.list);
+      if (lingerWarn.current === undefined) {
+        props.onInstalled(done.list);
+      } else {
+        setLingerOff(lingerWarn.current);
+        setInstalled(done.list);
+      }
     } catch (e) {
       setError(messageOf(e));
     }
@@ -327,20 +340,24 @@ export function SshWizard(props: {
             />
             Update the node from this app's channel
           </label>
-          <label class="ssh-check">
-            <input
-              type="checkbox"
-              checked={linger}
-              onChange={(e) => setLinger((e.target as HTMLInputElement).checked)}
-            />
-            Keep it running while I am logged out (linger)
-          </label>
-          {!linger ? (
-            <p class="ssh-warn">
-              Without linger the node stops when your last session on the server ends: tasks do not
-              go on while the laptop is closed.
-            </p>
-          ) : null}
+          {probe?.facts?.linger ? null : (
+            <>
+              <label class="ssh-check">
+                <input
+                  type="checkbox"
+                  id="ssh-sudo"
+                  checked={sudo}
+                  onChange={(e) => setSudo((e.target as HTMLInputElement).checked)}
+                />
+                Let the app use sudo to keep the node running after logout and reboot (linger)
+              </label>
+              <p class={sudo ? "ws-faint ssh-note" : "ssh-warn"} id="ssh-sudo-note">
+                {sudo
+                  ? "The app runs one command with sudo, only if sudo asks no password: loginctl enable-linger. It never types a password; if sudo wants one, you run the command yourself in Terminal."
+                  : "The app will not run sudo. Linger stays off until you turn it on yourself (one command, shown after the installation): until then the node stops when you log out, and does not start after a reboot."}
+              </p>
+            </>
+          )}
           <div class="ws-ap-acts">
             <span />
             <span class="node-pair-btns">
@@ -361,10 +378,7 @@ export function SshWizard(props: {
       ) : (
         <div class="ws-ap-form">
           <ol class="ssh-steps" id="ssh-steps">
-            {STEPS.filter(
-              (s) =>
-                (s.step !== "linger" || linger) && (s.step !== "pair" || transport === "address"),
-            ).map((s) => {
+            {STEPS.filter((s) => s.step !== "pair" || transport === "address").map((s) => {
               const at = states[s.step];
               return (
                 <li key={s.step} data-step={s.step} data-state={at?.state ?? "wait"}>
@@ -383,13 +397,9 @@ export function SshWizard(props: {
                     <span class="ws-pn">{s.name}</span>
                     {at && at.text !== "" && at.text !== s.name ? (
                       <span class="ws-ps">
-                        {at.state === "warn" ? (
-                          <>
-                            Run on the server: <code>{at.text}</code>
-                          </>
-                        ) : (
-                          at.text
-                        )}
+                        {at.state === "warn" && s.step === "linger"
+                          ? lingerHelp(at.text).title
+                          : at.text}
                       </span>
                     ) : null}
                   </span>
@@ -403,6 +413,19 @@ export function SshWizard(props: {
               <pre>{log.join("\n")}</pre>
             </details>
           ) : null}
+          {installed && lingerOff !== undefined ? (
+            <div class="ssh-help" id="ssh-linger" data-reason={lingerOff}>
+              <b>{lingerHelp(lingerOff).title}</b>
+              <p>{lingerHelp(lingerOff).text}</p>
+              {lingerOff !== "no_sudo" && probe ? (
+                <Command
+                  host={host.trim()}
+                  terminal={probe.terminal}
+                  fix={{ name: "linger", command: probe.fixes.linger }}
+                />
+              ) : null}
+            </div>
+          ) : null}
           {error ? (
             <p class="bad" id="ssh-error">
               {error}
@@ -411,7 +434,40 @@ export function SshWizard(props: {
           <div class="ws-ap-acts">
             <span />
             <span class="node-pair-btns">
-              {error ? (
+              {installed ? (
+                <>
+                  <button
+                    type="button"
+                    class="ws-btn"
+                    id="ssh-done"
+                    onClick={() => props.onInstalled(installed)}
+                  >
+                    Later
+                  </button>
+                  <button
+                    type="button"
+                    class="ws-btn primary"
+                    id="ssh-linger-check"
+                    disabled={busy}
+                    onClick={() => {
+                      setBusy(true);
+                      setError(undefined);
+                      sshProbe(host.trim())
+                        .then((p) => {
+                          if (p.facts?.linger) {
+                            props.onInstalled(installed);
+                          } else {
+                            setError("Linger is still off.");
+                          }
+                        })
+                        .catch((e: unknown) => setError(messageOf(e)))
+                        .finally(() => setBusy(false));
+                    }}
+                  >
+                    {busy ? "Checking…" : "Check again"}
+                  </button>
+                </>
+              ) : error ? (
                 <>
                   <button type="button" class="ws-btn" onClick={() => setStep("connect")}>
                     Back

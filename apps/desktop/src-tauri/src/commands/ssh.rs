@@ -98,6 +98,7 @@ pub async fn ssh_probe(host: String) -> Result<Probe, CommandError> {
         ("keygen", ssh::fix_command(Fix::Keygen, &server, None)),
         ("copyId", ssh::fix_command(Fix::CopyId, &server, None)),
         ("add", ssh::fix_command(Fix::Add, &server, key.as_deref())),
+        ("linger", ssh::fix_command(Fix::Linger, &server, None)),
     ]);
     let mut probe = Probe {
         server: server.shown(),
@@ -393,7 +394,7 @@ pub async fn node_install<R: Runtime>(
         channel: plan.self_update.then_some(channel_name),
         listen_host: address.as_ref().map(|(_, listen)| listen.clone()),
         port,
-        linger: plan.linger,
+        sudo: plan.sudo,
         node_version,
         sha_x64,
         sha_arm64,

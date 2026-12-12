@@ -12,7 +12,14 @@ import {
   sshProbe,
   sshTrustHost,
 } from "../src/bridge.ts";
-import { authHelp, blocker, factLines, listenOk, STEPS } from "../src/node/ssh-words.ts";
+import {
+  authHelp,
+  blocker,
+  factLines,
+  lingerHelp,
+  listenOk,
+  STEPS,
+} from "../src/node/ssh-words.ts";
 
 afterEach(() => clearMocks());
 
@@ -24,6 +31,7 @@ const probe = (auth: SshProbe["auth"]): SshProbe => ({
     keygen: "ssh-keygen -t ed25519",
     copyId: "ssh-copy-id 'deploy@box'",
     add: "ssh-add '/u/.ssh/id_ed25519'",
+    linger: `ssh -t 'deploy@box' 'sudo loginctl enable-linger "$(id -un)"'`,
   },
   agent: "/tmp/agent.sock",
   terminal: true,
@@ -36,6 +44,7 @@ const facts: SshFacts = {
   home: "/home/deploy",
   systemd: true,
   linger: false,
+  admin: true,
   node: "",
   git: "git version 2.43.0",
   kodel: "",
@@ -62,6 +71,8 @@ test("tasknshz_only_linux_with_systemd_is_installed_on", () => {
   expect(factLines({ ...facts, kodel: "0.1.0", nodeRunning: true })).toContain(
     "kodel 0.1.0, a node runs",
   );
+  expect(factLines(facts)).toContain("you may use sudo here (your groups say so)");
+  expect(factLines({ ...facts, admin: false })).toContain("you are not in a sudo group");
   expect(STEPS.map((s) => s.step)).toEqual([
     "node",
     "kodel",
@@ -93,7 +104,7 @@ test("tasknshz_the_ssh_wrappers_reach_their_commands", async () => {
   await sshOpenTerminal("box", "copy_id");
   await nodeInstall(
     "box",
-    { transport: "address", listenHost: "100.1.2.3", port: 4317, selfUpdate: true, linger: true },
+    { transport: "address", listenHost: "100.1.2.3", port: 4317, selfUpdate: true, sudo: true },
     new Channel<InstallLine>(),
   );
   expect(calls.map(([c]) => c)).toEqual([
@@ -103,4 +114,12 @@ test("tasknshz_the_ssh_wrappers_reach_their_commands", async () => {
     "node_install",
   ]);
   expect(calls[2]?.[1]).toEqual({ host: "box", fix: "copy_id" });
+});
+
+test("tasknshz_linger_left_off_says_why_and_never_asks_for_a_password", () => {
+  expect(lingerHelp("off").text).toContain("You did not let the app use sudo");
+  expect(lingerHelp("password").text).toContain("never types one");
+  expect(lingerHelp("no_sudo").text).toContain("no sudo on this server");
+  for (const reason of ["off", "password", "no_sudo"])
+    expect(lingerHelp(reason).text).toContain("does not start after a reboot");
 });
