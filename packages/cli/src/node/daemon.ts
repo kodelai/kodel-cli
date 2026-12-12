@@ -45,6 +45,8 @@ export const NODE_DRAIN_MS = 10 * 60_000;
 
 export const NODE_EXIT_RESTART = 75;
 export const NODE_EXIT_REFUSED = 78;
+/** An error nothing caught: the node logs it and leaves, so a service manager starts a clean one. */
+export const NODE_EXIT_CRASHED = 70;
 
 /** What the node keeps of one project: built from its config, built again when the config changes. */
 export interface ProjectRuntime {

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { acquireNodeRecord, nodePlace, readRegistry } from "@kodel-ai/local";
 import { runCli } from "../src/cli";
-import { printNodeStatus, stopNode } from "../src/daemon-command";
+import { installCrashGuard, printNodeStatus, stopNode } from "../src/daemon-command";
 import { HUMAN_ONLY_COMMANDS } from "../src/human-only";
 import { withRoot } from "../src/node/runtime";
 
@@ -420,5 +420,37 @@ describe("the node's commands", () => {
       "stop it with Ctrl-C in its terminal, or through its service manager",
     );
     await node.release();
+  });
+});
+
+describe("an error nothing caught in the node", () => {
+  test("review_node_crash_guard_logs_redacted_and_exits", () => {
+    for (const event of ["uncaughtException", "unhandledRejection"] as const) {
+      const before = new Set(process.listeners(event));
+      let err = "";
+      const audit: string[] = [];
+      const exits: number[] = [];
+      const remove = installCrashGuard({
+        err: (text) => {
+          err += text;
+        },
+        audit: (line) => audit.push(line),
+        exit: (code) => exits.push(code),
+      });
+      const added = process.listeners(event).filter((l) => !before.has(l));
+      expect(added.length).toBe(1);
+      const listener = added[0] as (error: unknown) => void;
+      listener(new Error(`the call failed with ${SECRET}`));
+      // A second error while it leaves says nothing more and does not exit twice.
+      listener(new Error("again"));
+      remove();
+      expect(process.listeners(event).filter((l) => !before.has(l))).toEqual([]);
+      expect(exits).toEqual([70]);
+      expect(err).toContain("the node stops on an error nothing caught (exit 70)");
+      expect(err).toContain("the call failed with");
+      expect(err).not.toContain(SECRET);
+      expect(audit.length).toBe(1);
+      expect(audit.join("")).not.toContain(SECRET);
+    }
   });
 });
