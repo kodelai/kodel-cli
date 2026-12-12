@@ -21,7 +21,7 @@ import {
   engineFingerprint,
   type WorkerSettings,
 } from "@kodel-ai/local";
-import type { EngineDiff, WorkerEngine, WorkerView } from "@kodel-ai/node-client";
+import type { EngineDiff, EngineFactsView, WorkerEngine, WorkerView } from "@kodel-ai/node-client";
 import {
   MODEL_NAME,
   modelOfFeed,
@@ -173,6 +173,11 @@ export interface WorkerSessionsDeps {
   /** The engines found on the node's machine; absent: every engine counts as found. */
   installed?(): Promise<string[]>;
   /**
+   * What the node knows of each engine's program, as `kodel agent doctor` checks it: on its PATH, its version, signed
+   * in (for the sandbox of the agents when there is one). Absent: `installed` alone says, and the sign-in is unknown.
+   */
+  facts?(): Promise<Record<string, EngineFactsView>>;
+  /**
    * The tracker, for a session tied to a task afterwards (TS5): the key as it resolves it (throws for one that is
    * not there), and a note on the task that names the session (a warning when it could not be written). Absent: this
    * project keeps no tasks.
@@ -309,9 +314,10 @@ export function workerSessions(deps: WorkerSessionsDeps): WorkerSessions {
     return done.ok ? done : { ok: false, code: "not_running", reason: done.reason };
   };
 
-  /** The engines of the working copy that are `worker: sdk`, the default first. */
-  const sdkEngines = async (found: EnginesAgainstHead): Promise<string[]> => {
-    const installed = deps.installed === undefined ? undefined : new Set(await deps.installed());
+  /** The engines of the working copy that are `worker: sdk`, the default first; `all`: installed or not. */
+  const sdkEngines = async (found: EnginesAgainstHead, all = false): Promise<string[]> => {
+    const installed =
+      all || deps.installed === undefined ? undefined : new Set(await deps.installed());
     const usable = Object.values(AGENT_PROFILES)
       .filter(
         (p) =>
@@ -324,6 +330,21 @@ export function workerSessions(deps: WorkerSessionsDeps): WorkerSessions {
       ...usable.filter((n) => n === DEFAULT_WORKER_ENGINE),
       ...usable.filter((n) => n !== DEFAULT_WORKER_ENGINE).sort(),
     ];
+  };
+
+  /** The facts of each engine: the probe's, else whether it is installed with the sign-in unknown. */
+  const factsOf = async (names: string[]): Promise<Record<string, EngineFactsView>> => {
+    const installed = deps.installed === undefined ? undefined : new Set(await deps.installed());
+    const probed = (await deps.facts?.().catch(() => undefined)) ?? {};
+    return Object.fromEntries(
+      names.map((name) => [
+        name,
+        probed[name] ?? {
+          installed: installed === undefined || installed.has(name),
+          signed_in: "unknown" as const,
+        },
+      ]),
+    );
   };
 
   const messageOf = (error: unknown): string =>
@@ -401,15 +422,31 @@ export function workerSessions(deps: WorkerSessionsDeps): WorkerSessions {
         return { ok: false, reason: plain(deps.redact(messageOf(error))) };
       }
       const asking = new Set(engineDiffs(found).map((d) => d.engine));
-      const names = await sdkEngines(found);
-      const first = names.includes(DEFAULT_WORKER_ENGINE) ? DEFAULT_WORKER_ENGINE : names[0];
+      const names = await sdkEngines(found, true);
+      const facts = await factsOf(names);
+      const views = names.map((name): WorkerEngine => {
+        const known = facts[name] ?? { installed: true, signed_in: "unknown" as const };
+        const why = !known.installed
+          ? `${name} is not installed on the node's machine`
+          : known.signed_in === "no"
+            ? `${name} is not signed in: run \`kodel agent login ${name}\``
+            : undefined;
+        return {
+          name,
+          ...(asking.has(name) ? { needs_confirm: true as const } : {}),
+          installed: known.installed,
+          ...(known.version === undefined ? {} : { version: known.version }),
+          signed_in: known.signed_in,
+          ready: why === undefined,
+          ...(why === undefined ? {} : { why }),
+          // TODO(PSCR-C1): the efforts each engine takes, from the per-engine effort table.
+        };
+      });
+      const ready = views.filter((v) => v.ready).map((v) => v.name);
+      const first = ready.includes(DEFAULT_WORKER_ENGINE) ? DEFAULT_WORKER_ENGINE : ready[0];
       return {
         ok: true,
-        engines: names.map((name) => ({
-          name,
-          ...(name === first ? { default: true as const } : {}),
-          ...(asking.has(name) ? { needs_confirm: true as const } : {}),
-        })),
+        engines: views.map((v) => (v.name === first ? { ...v, default: true } : v)),
       };
     },
 

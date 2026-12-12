@@ -650,11 +650,36 @@ export interface EngineDiff {
 }
 
 /** An engine a session can be started with: its `worker` in the working copy is `sdk`. */
-export interface WorkerEngine {
+/** What the node knows of an engine's program, as `kodel agent doctor` checks it. */
+export interface EngineFactsView {
+  /** Its program is on the node's PATH. */
+  installed: boolean;
+  /** Only for showing. */
+  version?: string;
+  /** Signed in: for the sandbox of the agents when there is one, else the engine's own sign-in. */
+  signed_in: "yes" | "no" | "unknown";
+}
+
+/**
+ * An engine a session or a run can be driven with in a project (`GET /v1/projects/{id}/engines`): every `worker: sdk`
+ * engine of the project, ready or not. A node older than these facts sends only `name`, `default` and `needs_confirm`.
+ */
+export interface WorkerEngine extends Partial<EngineFactsView> {
   name: string;
+  /** The first one ready (claude when it is). */
   default?: true;
   /** Its settings are not the committed ones: starting it needs the person's confirmation. */
   needs_confirm?: true;
+  /** It can be started now; else `why`, in kodel's words. */
+  ready?: boolean;
+  why?: string;
+  /**
+   * The models the window may offer, as the engine itself listed them to the node (the probe the managers use): absent
+   * until it said them. Each `ModelChoice` also names the efforts it takes; the per-engine table of efforts is PSCR-C1's.
+   */
+  models?: ModelChoice[];
+  /** When it said them (ms). */
+  models_at?: number;
 }
 
 export interface StartWorkerBody {

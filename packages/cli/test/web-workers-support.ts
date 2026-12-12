@@ -16,6 +16,7 @@ import {
   type SessionWorker,
   sdkCapabilities,
 } from "@kodel-ai/pipeline-core";
+import type { ManagerService } from "../src/manager-service";
 import { demoApi } from "../src/web/command";
 import { DeviceStore } from "../src/web/devices";
 import { createHandler, type WebApi, type WebRequest, type WebResponse } from "../src/web/handler";
@@ -219,7 +220,10 @@ export const session = (
 export const states = (...s: SessionState[]) => s;
 
 /** A node's API with the sessions of `f`, and a paired device that calls it. */
-export async function node(f: Fake, opts: { readOnly?: boolean; clock?: () => number } = {}) {
+export async function node(
+  f: Fake,
+  opts: { readOnly?: boolean; clock?: () => number; managers?: () => ManagerService } = {},
+) {
   const dir = await mkdtemp(join(tmpdir(), "kodel-web-workers-"));
   const api: WebApi = {
     ...(await demoApi(Date.now())),
@@ -229,7 +233,10 @@ export async function node(f: Fake, opts: { readOnly?: boolean; clock?: () => nu
   const devices = new DeviceStore(join(dir, "web"));
   const audit: string[] = [];
   const handler = createHandler({
-    source: sourceOf([{ api }]),
+    source: {
+      ...sourceOf([{ api }]),
+      ...(opts.managers === undefined ? {} : { managers: opts.managers }),
+    },
     devices,
     assets: { html: "", js: "", css: "" },
     secureCookie: false,

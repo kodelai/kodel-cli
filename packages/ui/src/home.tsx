@@ -716,7 +716,8 @@ function useWorkerEngines(
     let live = true;
     api
       .workerEngines(project)
-      .then((list) => live && setEngines(list))
+      // A session starts only on an engine that is ready; the pipelines screen shows the others with why.
+      .then((list) => live && setEngines(list.filter((e) => e.ready !== false)))
       .catch(() => live && setEngines([]));
     return () => {
       live = false;

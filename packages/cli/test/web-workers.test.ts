@@ -3,6 +3,7 @@
  * with and without a task, the worktree the start chooses, the list, the calls on one session, the engines offered.
  */
 import { afterEach, describe, expect, test } from "bun:test";
+import type { ManagerService } from "../src/manager-service";
 import { ENDED_SESSIONS_LISTED, titleOf } from "../src/web/workers";
 import { bodyOf, fake, node, session, sessionId } from "./web-workers-support";
 
@@ -286,20 +287,25 @@ describe("a session started by hand, through the API", () => {
   test("wrk_engines_flag_is_per_engine", async () => {
     const f = fake();
     const { call } = await open(f);
+    // the engines installed here (one that is not is listed too, not ready: pscr_e)
     const list = async () =>
-      (bodyOf(await call("GET", "/engines")).engines as Record<string, unknown>[]) ?? [];
+      ((bodyOf(await call("GET", "/engines")).engines as Record<string, unknown>[]) ?? []).filter(
+        (e) => e.installed !== false || e.name === "codex",
+      );
     // committed: both offered, the default first, nothing asks
-    expect(await list()).toEqual([{ name: "claude", default: true }, { name: "codex" }]);
+    expect(await list()).toMatchObject([{ name: "claude", default: true }, { name: "codex" }]);
+    expect((await list()).map((e) => e.needs_confirm)).toEqual([undefined, undefined]);
     // one engine's block edited: only it asks
     f.engines.found = {
       state: "differs",
       engines: { claude: { worker: "sdk", permissions: "auto" }, codex: { worker: "sdk" } },
       head: { claude: { worker: "sdk" }, codex: { worker: "sdk" } },
     };
-    expect(await list()).toEqual([
+    expect(await list()).toMatchObject([
       { name: "claude", default: true, needs_confirm: true },
       { name: "codex" },
     ]);
+    expect((await list())[1]?.needs_confirm).toBeUndefined();
     // a file git does not track, or a committed one that cannot be read: every engine asks
     f.engines.found = {
       state: "untracked",
@@ -312,19 +318,112 @@ describe("a session started by hand, through the API", () => {
       engines: { claude: { worker: "sdk" }, codex: { worker: "sdk" } },
     };
     expect((await list()).map((e) => e.needs_confirm)).toEqual([true, true]);
-    // only `worker: sdk` engines are offered, of those installed; none at all is an empty list, not an error
+    // only `worker: sdk` engines are offered; one not installed is listed as not ready (PSCR-E), never the default
     f.engines.found = { state: "committed", engines: { claude: { worker: "terminal" } } };
-    expect(await list()).toEqual([{ name: "codex", default: true }]);
+    expect(await list()).toMatchObject([{ name: "codex", default: true, ready: true }]);
     f.engines.found = {
       state: "committed",
       engines: { claude: { worker: "terminal" }, codex: { worker: "sdk" } },
     };
     f.installed = ["claude"];
-    expect(await list()).toEqual([]);
+    expect(await list()).toMatchObject([{ name: "codex", installed: false, ready: false }]);
+    expect((await list())[0]?.default).toBeUndefined();
     // a working copy that does not load is a refusal with its words
     f.engines.found = new Error("config.yaml: engines.x is wrong");
     const refused = await call("GET", "/engines");
     expect([refused.status, bodyOf(refused).code]).toEqual([409, "refused"]);
     expect(String(bodyOf(refused).message)).toContain("config.yaml");
+  });
+});
+
+describe("pscr_e the engines a run can be driven with", () => {
+  const facts = {
+    claude: { installed: true, version: "2.1.0", signed_in: "yes" as const },
+    codex: { installed: true, signed_in: "no" as const },
+  };
+
+  test("pscr_e_project_engines_say_installed_signed_in_and_ready", async () => {
+    const f = fake({ facts: async () => facts });
+    const { call } = await open(f);
+    const engines = bodyOf(await call("GET", "/engines")).engines;
+    expect(engines).toEqual([
+      {
+        name: "claude",
+        default: true,
+        installed: true,
+        version: "2.1.0",
+        signed_in: "yes",
+        ready: true,
+      },
+      {
+        name: "codex",
+        installed: true,
+        signed_in: "no",
+        ready: false,
+        why: "codex is not signed in: run `kodel agent login codex`",
+      },
+      {
+        name: "opencode",
+        installed: false,
+        signed_in: "unknown",
+        ready: false,
+        why: "opencode is not installed on the node's machine",
+      },
+    ]);
+    // An engine that is not installed is listed with why, and the default is the first one ready.
+    const g = fake({
+      facts: async () => ({
+        claude: { installed: false, signed_in: "unknown" as const },
+        codex: { installed: true, signed_in: "unknown" as const },
+      }),
+    });
+    const other = await open(g);
+    expect(bodyOf(await other.call("GET", "/engines")).engines).toEqual([
+      {
+        name: "claude",
+        installed: false,
+        signed_in: "unknown",
+        ready: false,
+        why: "claude is not installed on the node's machine",
+      },
+      { name: "codex", default: true, installed: true, signed_in: "unknown", ready: true },
+      {
+        name: "opencode",
+        installed: false,
+        signed_in: "unknown",
+        ready: false,
+        why: "opencode is not installed on the node's machine",
+      },
+    ]);
+  });
+
+  test("pscr_e_project_engines_take_models_from_the_engine_probe", async () => {
+    const f = fake({ facts: async () => facts });
+    const models = [
+      { id: "claude-opus-5-5", label: "Opus 5.5", default: true },
+      { id: "claude-sonnet-5-5", label: "Sonnet 5.5" },
+    ];
+    const managers = {
+      engines: async () => [
+        {
+          name: "claude",
+          ready: true,
+          installed: true,
+          signed_in: "yes" as const,
+          models,
+          models_at: 1_795_000_000_000,
+        },
+        { name: "codex", ready: false, installed: true, signed_in: "no" as const },
+      ],
+    } as unknown as ManagerService;
+    const n = await node(f, { managers: () => managers });
+    try {
+      const engines = bodyOf(await n.call("GET", "/engines")).engines as Record<string, unknown>[];
+      expect(engines[0]).toMatchObject({ name: "claude", models, models_at: 1_795_000_000_000 });
+      // An engine whose probe said no models has none: the window offers its own default.
+      expect(engines[1]?.models).toBeUndefined();
+    } finally {
+      await n.cleanup();
+    }
   });
 });
