@@ -17,7 +17,7 @@ import {
   type LocalRun,
   localRegistry,
   projectHome,
-  writeProjectSettings,
+  updateProjectSettings,
 } from "@kodel-ai/local";
 import {
   DEFAULT_STALE_MS,
@@ -25,7 +25,6 @@ import {
   type HistoryConfig,
   KodelError,
 } from "@kodel-ai/pipeline-core";
-import { defaultProjectSettings } from "@kodel-ai/pipeline-core/node";
 import type {
   Production,
   RefusedFollowUp,
@@ -102,10 +101,11 @@ export class LocalScenarioEngine implements ScenarioEngine {
     if (this.maxParallel !== undefined) {
       environment.KODEL_STATE_DIR = await mkdtemp(join(tmpdir(), "kodel-scenario-state-"));
       const home = await projectHome(this.dir, environment);
-      await writeProjectSettings(home, {
-        ...defaultProjectSettings(),
-        agents: { ...defaultProjectSettings().agents, max_parallel: this.maxParallel },
-      });
+      const maxParallel = this.maxParallel;
+      await updateProjectSettings(home, (current) => ({
+        ...current,
+        agents: { ...current.agents, max_parallel: maxParallel },
+      }));
     }
 
     this.host = new LocalHost(context.spec, {
