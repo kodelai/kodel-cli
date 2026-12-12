@@ -54,10 +54,15 @@ export function authHelp(probe: SshProbe): AuthHelp | undefined {
         title: "The server's key has changed",
         text: "The key it shows is not the one known here. That happens when a server is set up again, and when someone is in between. Check with whoever runs the server before you go on; the app changes nothing.",
       };
+    case "unknown_name":
+      return {
+        title: "No server by that name",
+        text: `${probe.server} is not an alias of your SSH config, and the network knows no such name. Check the spelling.`,
+      };
     case "unreachable":
       return {
-        title: "Nothing answers",
-        text: "Check the name, the port and the network (a VPN that is off, a firewall).",
+        title: "The server does not answer",
+        text: "The name is known, but nothing answers on its port. Check the port and the network (a VPN that is off, a firewall).",
       };
   }
 }
@@ -128,4 +133,29 @@ export function lingerHelp(reason: string): { title: string; text: string } {
         text: `sudo wants a password here, and the app never types one. Run this command and type it in Terminal. ${after}`,
       };
   }
+}
+
+/** The alias of the SSH config a mistyped name most likely meant: one or two letters away, or none. */
+export function closestHost(name: string, hosts: string[]): string | undefined {
+  const typed = name.trim().toLowerCase();
+  let best: { host: string; d: number } | undefined;
+  for (const host of hosts) {
+    const d = distance(typed, host.toLowerCase());
+    if (d > 0 && d <= 2 && (best === undefined || d < best.d)) best = { host, d };
+  }
+  return best?.host;
+}
+
+/** Levenshtein distance. */
+function distance(a: string, b: string): number {
+  let row = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    const next = [i];
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      next[j] = Math.min((row[j] ?? 0) + 1, (next[j - 1] ?? 0) + 1, (row[j - 1] ?? 0) + cost);
+    }
+    row = next;
+  }
+  return row[b.length] ?? 0;
 }

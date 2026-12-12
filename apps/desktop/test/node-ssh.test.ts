@@ -15,6 +15,7 @@ import {
 import {
   authHelp,
   blocker,
+  closestHost,
   factLines,
   lingerHelp,
   listenOk,
@@ -57,10 +58,27 @@ test("tasknshz_each_way_the_person_is_kept_out_says_what_to_do", () => {
   expect(authHelp(probe("no_key"))?.next?.command).toBe("ssh-copy-id 'deploy@box'");
   expect(authHelp(probe("key_not_in_agent"))?.fix?.name).toBe("add");
   expect(authHelp(probe("key_not_on_server"))?.fix?.name).toBe("copy_id");
-  for (const auth of ["denied", "host_unknown", "host_changed", "unreachable"] as const) {
+  for (const auth of [
+    "denied",
+    "host_unknown",
+    "host_changed",
+    "unknown_name",
+    "unreachable",
+  ] as const) {
     expect(authHelp(probe(auth))?.fix).toBeUndefined();
   }
   expect(authHelp(probe("key_not_on_server"))?.text).toContain("The app never sees it");
+});
+
+test("tasknshz_a_name_nobody_knows_is_not_a_server_that_is_down", () => {
+  expect(authHelp(probe("unknown_name"))?.title).toBe("No server by that name");
+  expect(authHelp(probe("unknown_name"))?.text).toContain("deploy@box");
+  expect(authHelp(probe("unreachable"))?.title).toBe("The server does not answer");
+  const hosts = ["kodel-stand-ubuntu", "kodel-stand-debian", "kodel-box"];
+  expect(closestHost("kodel-stand-ubuntu1", hosts)).toBe("kodel-stand-ubuntu");
+  expect(closestHost("Kodel-box", hosts)).toBeUndefined();
+  expect(closestHost("kodle-box", hosts)).toBe("kodel-box");
+  expect(closestHost("build-1.example.com", hosts)).toBeUndefined();
 });
 
 test("tasknshz_only_linux_with_systemd_is_installed_on", () => {

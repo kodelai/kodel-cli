@@ -309,14 +309,16 @@ an answer ten seconds. A node of an older build answers 404, and the screen says
 "Add a node…" (the node switch, the first run, a new window) offers to install a node on a Linux server with systemd,
 over SSH (`src/node/ssh-wizard.tsx`, `src-tauri/src/node/ssh.rs`, `src-tauri/src/commands/ssh.rs`). Three steps:
 
-1. **The server**: an alias of `~/.ssh/config` (the app reads only its `Host` names, for suggestions) or
+1. **The server**: an alias of `~/.ssh/config` (the app reads only its `Host` names, for suggestions in a list of
+   its own under the field) or
    `user@host[:port]`. `ssh_probe` signs in with the person's own `/usr/bin/ssh`, keys and agent, and reads what the
    server has (system, user, systemd `--user`, linger, whether the user's groups let them use sudo, Node, git, kodel, a
    running node; the probe never runs sudo, which may report a user it does not let in). When it does not get in it
    says why and what to do, without a password ever passing through the app: no key here (`ssh-keygen`), a key not
    in the agent (`ssh-add`, which the batch mode cannot ask a passphrase for), a key the server does not know
    (`ssh-copy-id`: the person types the server's password once, in Terminal), a server that takes no key, an unknown
-   or changed host key, nothing answering. A fix is copied, or opened in Terminal on macOS (`ssh_open_terminal`: a
+   or changed host key, a name that neither the config nor the network knows (with the alias one or two letters
+   away, if there is one, to take instead), a known name where nothing answers. A fix is copied, or opened in Terminal on macOS (`ssh_open_terminal`: a
    `.command` file of the app's own, in a 0700 folder, written from one of four constants and the checked server).
    An unknown host key is read the way `ssh` reads it (its config, its jumps) into a file of the app's own;
    `ssh_trust_host` shows its fingerprint in a dialog of the app (not of the page) and, on the person's yes, adds that

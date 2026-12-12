@@ -231,7 +231,9 @@ pub enum Auth {
     HostUnknown,
     /// The server's key is not the one known here: a person looks before anything goes on.
     HostChanged,
-    /// No answer: a wrong name, a port shut, no network.
+    /// The name is neither an alias of the SSH config nor a name the network knows: most often a typo.
+    UnknownName,
+    /// No answer: a port shut, no network, a firewall.
     Unreachable,
 }
 
@@ -262,6 +264,9 @@ pub fn failure_of(stderr: &str) -> Option<Auth> {
     }
     if stderr.contains("Permission denied") {
         return None;
+    }
+    if stderr.contains("Could not resolve hostname") {
+        return Some(Auth::UnknownName);
     }
     Some(Auth::Unreachable)
 }
@@ -780,7 +785,11 @@ mod tests {
             Some(Auth::HostChanged)
         );
         assert_eq!(
-            failure_of("ssh: Could not resolve hostname nope"),
+            failure_of("ssh: Could not resolve hostname nope: nodename nor servname provided"),
+            Some(Auth::UnknownName)
+        );
+        assert_eq!(
+            failure_of("ssh: connect to host 10.0.0.9 port 22: Connection refused"),
             Some(Auth::Unreachable)
         );
         assert_eq!(failure_of("Permission denied (publickey)."), None);

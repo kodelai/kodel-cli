@@ -362,6 +362,9 @@
   border-radius: 10px;
   background: var(--ws-bg);
 }
+.ssh-help > .ws-btn {
+  justify-self: start;
+}
 .ssh-help p {
   margin: 0;
   font-size: 13px;

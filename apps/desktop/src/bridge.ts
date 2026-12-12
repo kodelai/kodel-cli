@@ -391,6 +391,7 @@ export type SshAuth =
   | "denied"
   | "host_unknown"
   | "host_changed"
+  | "unknown_name"
   | "unreachable";
 
 export interface SshFacts {

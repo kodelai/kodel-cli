@@ -22,7 +22,15 @@ import {
   sshProbe,
   sshTrustHost,
 } from "../bridge.ts";
-import { authHelp, blocker, factLines, lingerHelp, listenOk, STEPS } from "./ssh-words.ts";
+import {
+  authHelp,
+  blocker,
+  closestHost,
+  factLines,
+  lingerHelp,
+  listenOk,
+  STEPS,
+} from "./ssh-words.ts";
 
 const messageOf = (e: unknown): string =>
   isCommandError(e) ? (e as CommandError).message : e instanceof Error ? e.message : String(e);
@@ -181,11 +189,11 @@ export function SshWizard(props: {
       .catch(() => setHosts([]));
   }, []);
 
-  const check = async () => {
+  const check = async (name = host) => {
     setBusy(true);
     setError(undefined);
     try {
-      setProbe(await sshProbe(host.trim()));
+      setProbe(await sshProbe(name.trim()));
     } catch (e) {
       setProbe(undefined);
       setError(messageOf(e));
@@ -230,6 +238,7 @@ export function SshWizard(props: {
   };
 
   const help = probe ? authHelp(probe) : undefined;
+  const meant = probe?.auth === "unknown_name" ? closestHost(host, hosts) : undefined;
   const stop = probe?.facts ? blocker(probe.facts) : undefined;
   const portOk = /^\d{1,5}$/.test(port) && Number(port) > 0 && Number(port) < 65536;
 
@@ -293,7 +302,23 @@ export function SshWizard(props: {
                   Check its key…
                 </button>
               ) : null}
-              {probe.detail ? <p class="ws-faint ssh-detail">ssh: {probe.detail}</p> : null}
+              {probe.auth === "unknown_name" && meant !== undefined ? (
+                <button
+                  type="button"
+                  class="ws-btn primary"
+                  id="ssh-meant"
+                  disabled={busy}
+                  onClick={() => {
+                    setHost(meant);
+                    void check(meant);
+                  }}
+                >
+                  Use {meant}
+                </button>
+              ) : null}
+              {probe.detail && probe.auth !== "unknown_name" ? (
+                <p class="ws-faint ssh-detail">ssh: {probe.detail.replace(/^ssh:\s*/, "")}</p>
+              ) : null}
               {help.fix && probe.agent !== "" ? (
                 <p class="ws-faint ssh-detail">The app uses the SSH agent at {probe.agent}.</p>
               ) : null}
