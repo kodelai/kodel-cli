@@ -3928,10 +3928,15 @@ export class LocalRun {
           `the reviewer (${engine}) exited with ${output.exit}: ${output.tail.slice(-2000)}`,
         );
       }
+      // codex prints the prompt and its own log; only the last message it writes is the answer, and a missing
+      // file (an error it exits 0 on) is no answer at all, never the echo of the prompt.
       const text =
         profile === undefined && engine === "codex"
-          ? await readFile(outFile, "utf8").catch(() => output.tail)
+          ? await readFile(outFile, "utf8").catch(() => undefined)
           : output.tail;
+      if (text === undefined) {
+        return broken(`the reviewer (${engine}) wrote no answer: ${output.tail.slice(-1000)}`);
+      }
       const found = extractReport(text);
       if (found === undefined) {
         return broken(
