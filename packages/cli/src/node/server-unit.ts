@@ -20,6 +20,8 @@ export interface UnitInput {
   url?: string;
   mcp?: boolean;
   ask?: boolean;
+  /** `--self-update <channel>`: the node updates its own kodel from this channel of npm. */
+  selfUpdate?: string;
   /** `KODEL_STATE_DIR`, when the person set one: the unit keeps the same state base. */
   stateDir?: string;
   /** Programs whose folders go on the unit's PATH: git and the engines found here. */
@@ -56,6 +58,7 @@ export function systemdUnit(input: UnitInput): string {
     ...(input.url === undefined ? [] : ["--url", input.url]),
     ...(input.mcp === true ? ["--mcp"] : []),
     ...(input.ask === true ? ["--ask"] : []),
+    ...(input.selfUpdate === undefined ? [] : ["--self-update", input.selfUpdate]),
   ];
   const system = input.scope === "system";
   const lines = [

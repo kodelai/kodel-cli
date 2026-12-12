@@ -102,3 +102,12 @@ describe("the report", () => {
     expect(readinessLines({ ...readiness, ready: true }, true).at(-1)).toContain("\x1b[32m✓");
   });
 });
+
+describe("the unit's self-update (TASK-7P95)", () => {
+  test("task_7p95_unit_runs_the_node_with_its_self_update_channel", () => {
+    const unit = systemdUnit({ ...BASE, scope: "user", port: 4317, selfUpdate: "stable" });
+    expect(unit).toContain(
+      "ExecStart=/usr/local/bin/node /home/me/.local/lib/kodel/kodel.js daemon run --port 4317 --self-update stable",
+    );
+  });
+});
