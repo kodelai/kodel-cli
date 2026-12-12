@@ -26,10 +26,10 @@
     "build": "node ../../scripts/build-cli.mjs"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.31.0",
-    "@speed-highlight/core": "2.1.0",
-    "commander": "^14.0.0",
-    "preact": "10",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@speed-highlight/core": "2.2.3",
+    "commander": "^15.1.0",
+    "preact": "11",
     "uqr": "0.1"
   },
   "devDependencies": {
@@ -38,7 +38,7 @@
     "@kodel-ai/pipeline-core": "workspace:*",
     "@kodel-ai/run-feed": "workspace:*",
     "@kodel-ai/ui": "workspace:*",
-    "zod": "^3.24.0"
+    "zod": "^4.6.7"
   },
   "optionalDependencies": {
     "@lydell/node-pty": "1.1.0"
