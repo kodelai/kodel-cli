@@ -150,4 +150,28 @@ describe("TASK-WS an approval is of the commit the person saw", () => {
     expect(done.ok).toBe(true);
     expect((await run.state()).nodes.approve?.approvedHead).toBe(now);
   });
+
+  test("left_approval_is_refused_when_the_commit_cannot_be_read_now", async () => {
+    const w = world();
+    const { run, workdir } = await w.start("one");
+    const path = workdir?.path as string;
+    const shown = execFileSync("git", ["rev-parse", "HEAD"], {
+      cwd: path,
+      encoding: "utf8",
+    }).trim();
+    // git cannot read the worktree any more: the commit the person saw is not known to be the one approved.
+    writeFileSync(join(path, ".git"), `gitdir: ${join(path, "nowhere")}\n`);
+    const refused = await run.decideHuman(
+      "approve",
+      "approved",
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      shown,
+    );
+    expect(refused.ok).toBe(false);
+    expect((await run.state()).nodes.approve?.approvedHead).toBeUndefined();
+  });
 });

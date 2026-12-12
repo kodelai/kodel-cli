@@ -4850,8 +4850,17 @@ export class LocalRun {
         // An approval is of the commit the person saw (TASK-WS): one that moved between the look and this write (a
         // run or a session sharing the workspace committed) is refused here, under the run's lock, not approved unseen.
         if (decision === "approved" && head !== undefined) {
-          const now = await this.head().catch(() => undefined);
-          if (now !== undefined && now !== head) {
+          // A commit that cannot be read now (git fails, the worktree is gone) is not the one the person saw.
+          const now = await this.head().catch((error: unknown) =>
+            error instanceof Error ? error : new Error(String(error)),
+          );
+          if (now === undefined || now instanceof Error) {
+            return new KodelError(
+              "INVALID_ARGUMENTS",
+              `the run's commit cannot be read now (you saw ${head.slice(0, 12)})${now instanceof Error ? `: ${scrubHome(now.message, this.host.options.storage)}` : ""}; look again`,
+            );
+          }
+          if (now !== head) {
             return new KodelError(
               "INVALID_ARGUMENTS",
               `the run's commit moved since you looked (you saw ${head.slice(0, 12)}, it is now at ${now.slice(0, 12)}): look again`,
