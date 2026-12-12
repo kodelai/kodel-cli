@@ -37,6 +37,17 @@ pub struct RemoteNode {
     pub device: String,
     /// When it was paired, in milliseconds since the epoch.
     pub paired_at: u64,
+    /// A node reached through SSH rather than at an address (`ssh_tunnel.rs`): it has no credential.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh: Option<SshPlace>,
+}
+
+/// Where a node reached through SSH is: the server as the person named it, and the node's socket there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SshPlace {
+    pub server: String,
+    pub socket: String,
 }
 
 /// Whether the person set up this machine's node in the app: the app starts it on its own only when it is `On`
@@ -385,6 +396,7 @@ impl Remotes {
                 address: address.origin().to_owned(),
                 device: paired.device.clone(),
                 paired_at: now_ms(),
+                ssh: None,
             };
             (node, inner.secrets.clone())
         };
@@ -404,13 +416,66 @@ impl Remotes {
         Ok(node)
     }
 
+    /// Keeps a node reached through SSH (installed by the app): no credential, the server and the node's socket there.
+    /// A node already known through the same server is the same node.
+    pub fn add_ssh(
+        &self,
+        server: &str,
+        socket: &str,
+        name: Option<&str>,
+    ) -> Result<RemoteNode, CommandError> {
+        let mut inner = self.lock();
+        let known = inner
+            .stored
+            .remotes
+            .iter()
+            .find(|r| r.ssh.as_ref().is_some_and(|s| s.server == server))
+            .cloned();
+        let taken: Vec<String> = inner.stored.remotes.iter().map(|r| r.id.clone()).collect();
+        let host = server
+            .rsplit_once('@')
+            .map_or(server, |(_, h)| h)
+            .split(':')
+            .next()
+            .unwrap_or(server);
+        let node = RemoteNode {
+            id: known
+                .as_ref()
+                .map(|k| k.id.clone())
+                .unwrap_or_else(|| id_for(host, &taken)),
+            name: name
+                .map(str::trim)
+                .filter(|n| !n.is_empty())
+                .map(|n| n.chars().take(80).collect())
+                .or_else(|| known.as_ref().map(|k| k.name.clone()))
+                .unwrap_or_else(|| host.to_owned()),
+            address: format!("ssh://{server}"),
+            device: String::new(),
+            paired_at: now_ms(),
+            ssh: Some(SshPlace {
+                server: server.to_owned(),
+                socket: socket.to_owned(),
+            }),
+        };
+        let before = inner.stored.clone();
+        inner.stored.remotes.retain(|r| r.id != node.id);
+        inner.stored.remotes.push(node.clone());
+        if let Err(e) = Self::save(&inner) {
+            inner.stored = before;
+            return Err(e);
+        }
+        Ok(node)
+    }
+
     /// Forgets the remote node `id`: out of the list and its credential out of the keychain. The device stays
     /// paired on the node until a person revokes it there (`kodel web revoke <device>`).
     pub async fn forget(&self, id: &str) -> Result<RemoteNode, CommandError> {
         let node = self.get(id)?;
-        let secrets = self.lock().secrets.clone();
-        let key = NodeId::parse(&node.id)?;
-        secrets::blocking(&secrets, move |store| store.delete(&key)).await?;
+        if node.ssh.is_none() {
+            let secrets = self.lock().secrets.clone();
+            let key = NodeId::parse(&node.id)?;
+            secrets::blocking(&secrets, move |store| store.delete(&key)).await?;
+        }
         let mut inner = self.lock();
         let before = inner.stored.clone();
         inner.stored.remotes.retain(|r| r.id != node.id);
@@ -666,5 +731,43 @@ mod tests {
         );
         again.set_local(LocalSetup::On).unwrap();
         assert_eq!(again.local(), Some(LocalSetup::On));
+    }
+
+    #[test]
+    fn tasknshz_a_node_reached_through_ssh_is_kept_without_a_credential() {
+        let dir = Dir::new("ssh-node");
+        let store = Arc::new(MemoryStore::new());
+        let remotes = Remotes::default();
+        remotes
+            .open(&dir.0, Secrets::new(Arc::clone(&store)))
+            .unwrap();
+        let node = remotes
+            .add_ssh(
+                "deploy@kodel-box:2222",
+                "/home/deploy/.kodel/run/node.sock",
+                None,
+            )
+            .unwrap();
+        assert_eq!(node.id, "kodel-box");
+        assert_eq!(node.name, "kodel-box");
+        assert_eq!(node.address, "ssh://deploy@kodel-box:2222");
+        // The same server again is the same node.
+        let again = remotes
+            .add_ssh(
+                "deploy@kodel-box:2222",
+                "/home/deploy/.kodel/run/node.sock",
+                Some("Box"),
+            )
+            .unwrap();
+        assert_eq!(again.id, node.id);
+        assert_eq!(remotes.list().len(), 1);
+        let text = std::fs::read_to_string(dir.0.join(NODES_FILE)).unwrap();
+        assert!(
+            text.contains("\"socket\": \"/home/deploy/.kodel/run/node.sock\""),
+            "{text}"
+        );
+        assert!(!store.has(&NodeId::parse(&node.id).unwrap()).unwrap());
+        block(remotes.forget(&node.id)).unwrap();
+        assert!(remotes.list().is_empty());
     }
 }

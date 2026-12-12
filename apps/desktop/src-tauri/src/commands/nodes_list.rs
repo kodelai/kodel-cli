@@ -14,7 +14,7 @@ use crate::node::{Node, start};
 #[serde(rename_all = "camelCase")]
 pub struct NodeEntry {
     pub id: String,
-    /// `local` (this machine's, over its socket) or `remote`.
+    /// `local` (this machine's, over its socket), `remote` (paired at an address) or `ssh` (reached through SSH).
     pub kind: &'static str,
     pub name: String,
     /// The socket of this machine's node, or the address of a remote one.
@@ -28,12 +28,13 @@ pub struct NodeEntry {
 
 impl From<RemoteNode> for NodeEntry {
     fn from(node: RemoteNode) -> Self {
+        let ssh = node.ssh.is_some();
         Self {
             id: node.id,
-            kind: "remote",
+            kind: if ssh { "ssh" } else { "remote" },
             name: node.name,
             address: node.address,
-            device: Some(node.device),
+            device: (!ssh).then_some(node.device),
             open_elsewhere: false,
         }
     }

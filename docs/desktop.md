@@ -320,8 +320,9 @@ over SSH (`src/node/ssh-wizard.tsx`, `src-tauri/src/node/ssh.rs`, `src-tauri/src
    An unknown host key is read the way `ssh` reads it (its config, its jumps) into a file of the app's own;
    `ssh_trust_host` shows its fingerprint in a dialog of the app (not of the page) and, on the person's yes, adds that
    line to their `known_hosts` (hashed where their config hashes it). A changed key is not touched.
-2. **How the app reaches the node**: at an address of a private network the node listens at (a Tailscale or WireGuard
-   address, a LAN), which the app pairs with; with a warning to protect that channel. Whether the node updates itself
+2. **How the app reaches the node**: through SSH (the default: "A node reached through SSH" below), or at an address
+   of a private network the node listens at (a Tailscale or WireGuard address, a LAN), which the app pairs with; with
+   a warning to protect that channel. Whether the node updates itself
    from the app's channel, and whether it runs while the person is logged out (linger).
 3. **The installation** (`node_install`), after the person said yes in a dialog of the app: one program of the app
    (`INSTALL_SCRIPT`), run with `sh -s` over SSH, whose only inputs are variables of checked values. It installs Node
@@ -331,14 +332,33 @@ over SSH (`src/node/ssh-wizard.tsx`, `src-tauri/src/node/ssh.rs`, `src-tauri/src
    `systemd --user` unit from `kodel daemon unit` run in the person's login environment (so the unit's `PATH` finds
    their engines and git), linger (`loginctl enable-linger`; where it needs `sudo` the step says the command, and
    without linger the node stops when the person's last session ends), then waits for `kodel daemon status --json`.
-   The node issues a pairing code over its own socket on the server (`POST /v1/pair/code`, as the person's device);
-   the app reads it from the program's output, never shows it, and pairs as with "Connect a running node". Each step
+   At an address, the node issues a pairing code over its own socket on the server (`POST /v1/pair/code`, as the
+   person's device); the app reads it from the program's output, never shows it, and pairs as with "Connect a running
+   node". Through SSH there is nothing to pair: the app keeps the node's socket path. Each step
    checks first whether it is done, so "Try again" goes through what is; Stop ends the `ssh` and leaves what was done.
 
 Every call of `ssh` is in batch mode (nothing asked), checks the host key strictly, forwards no agent, no X11 and no
 local command, asks no terminal, shares no connection of the person's (`ControlMaster=no`, `ControlPath=none`) and
 clears their forwardings; options come before `--` and the host. A server is letters, digits, `.`, `_` and `-`
 (user and host), and a port; anything else is refused before `ssh` runs.
+
+### A node reached through SSH
+
+A node installed with "Through SSH" (the wizard above) listens only on its server, on its own socket and 127.0.0.1.
+The app keeps it in `nodes.json` with its server and the node's socket there (`ssh`, no credential, nothing in the
+keychain), shows it as `ssh` in the node switch, and reaches it through a forward of its own
+(`src-tauri/src/node/ssh_tunnel.rs`): `ssh -N -L <local>:<remote> -- <server>`, with the options of every call (batch
+mode, strict host key, nothing shared: no `ControlMaster`, so the forward never outlives the app on a connection of
+the person's) but `ClearAllForwardings`, and with `ExitOnForwardFailure`, `StreamLocalBindUnlink` and a keep-alive
+every 15 s. The local socket is `<temp>/kodel-desktop-<uid>/s/<8 hex of the node's id>/node.sock` (short: macOS holds
+104 bytes; folders 0700). The remote one is the path `kodel daemon status --json` named, checked to be a plain absolute
+path (`ssh` expands nothing in it then). The app talks to the local socket as to this machine's node: the same client,
+the same allow-list of routes, the same streams and voice; a forwarded port of a workspace goes through the same
+upgrade over it. The forward starts at the first call (the app's watch makes one at its start), is started again
+after it ended, and stops when the node is forgotten or the app quits. When it cannot start, the window says why in
+words ("SSH: the server refused your key", "the server's host key has changed", "the server does not allow forwarding
+a socket", nothing answering), as for a node that does not answer. What it means for the server is an accepted risk
+(`docs/daemon.md`, "Accepted risks").
 
 ## The kodel the app carries
 

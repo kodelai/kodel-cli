@@ -109,3 +109,22 @@ test("tasknshz_where_a_node_is", () => {
   expect(whereOf("local", "/x/node.sock")).toBe("this computer");
   expect(whereOf("remote", "not a url")).toBe("not a url");
 });
+
+test("tasknshz_a_node_reached_through_ssh_says_its_server", () => {
+  expect(whereOf("ssh", "ssh://deploy@kodel-box:2222")).toBe("deploy@kodel-box:2222");
+  const list: NodesAnswer = {
+    ...LIST,
+    nodes: [
+      {
+        id: "box",
+        kind: "ssh",
+        name: "kodel-box",
+        address: "ssh://deploy@kodel-box",
+        openElsewhere: false,
+      },
+    ],
+  };
+  const row = nodeMenu(input({ list })).rows[0];
+  expect(row?.kind).toBe("ssh");
+  expect(row?.where).toBe("deploy@kodel-box");
+});

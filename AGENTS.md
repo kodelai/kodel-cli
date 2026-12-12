@@ -106,7 +106,9 @@ This repository adds these rules:
   connect to it, never send it a request, and never run a program or a script that does (`curl --unix-socket`,
   `nc -U`, a client written for the purpose). The deny lists of a background agent (claude, opencode) refuse a
   command that names it; that stops the plain command, not a script, and codex has no deny list, so the rule
-  here is the rule.
+  here is the rule. The same holds for the sockets the desktop app forwards to a node on a server it reaches through
+  SSH (`<temp>/kodel-desktop-<uid>/s/*/node.sock`, `docs/daemon.md`, "Accepted risks"): each is that node's
+  `node.sock`.
 - Eight calls of the node's API are the person's commands, like `kodel project add|rm`: `GET /v1/engines`,
   `POST /v1/projects/check`, `POST /v1/projects/clone`, `POST /v1/projects`, `DELETE /v1/projects/{id}`,
   `GET /v1/projects/{id}/settings` and `POST /v1/projects/{id}/settings`

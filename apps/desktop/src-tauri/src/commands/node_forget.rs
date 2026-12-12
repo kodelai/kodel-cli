@@ -23,6 +23,7 @@ pub async fn node_forget<R: Runtime>(
         ));
     }
     node.remotes().forget(&id).await?;
+    node.ssh_tunnels().stop(&id).await;
     // The windows that showed it ask which node to open; the main window opens this machine's.
     for label in node.windows().drop_node(&id) {
         crate::commands::window_open::retitle(&app, &node, &label);

@@ -363,7 +363,8 @@ export function Shell() {
 
   const current: NodeEntry | undefined = list?.nodes.find((n) => n.id === list.current);
   const currentId = current?.id;
-  const remote = current?.kind === "remote";
+  // A node on another machine: paired at an address, or reached through SSH.
+  const remote = current !== undefined && current.kind !== "local";
   // The app starts this machine's node on its own only when the person set it up (`node_setup`).
   const localOn = list === undefined || list.setup.local === "on";
   /** Where the open node is: this machine's socket, or a remote node's address. */
@@ -582,7 +583,7 @@ export function Shell() {
         />
       ),
       ...(current ? { nodeName: current.name } : {}),
-      ...(current?.kind === "remote"
+      ...(remote && current
         ? { nodeSettings: <NodeForget node={current} onForget={forget} /> }
         : {}),
       // A remote node's projects are added on its own machine.

@@ -11,6 +11,7 @@ pub mod remote;
 pub mod remotes;
 pub mod routes;
 pub mod ssh;
+pub mod ssh_tunnel;
 pub mod start;
 pub mod tunnel;
 pub mod voice;
@@ -111,6 +112,7 @@ pub struct Node {
     streams: Streams,
     remotes: Remotes,
     windows: windows::Windows,
+    ssh: ssh_tunnel::SshTunnels,
 }
 
 impl Node {
@@ -125,6 +127,7 @@ impl Node {
             streams: Streams::default(),
             remotes: Remotes::default(),
             windows: windows::Windows::default(),
+            ssh: ssh_tunnel::SshTunnels::default(),
         }
     }
 
@@ -205,6 +208,11 @@ impl Node {
         &self.remotes
     }
 
+    /// The forwards of the nodes reached through SSH.
+    pub fn ssh_tunnels(&self) -> &ssh_tunnel::SshTunnels {
+        &self.ssh
+    }
+
     /// The windows other than the main one, and the node each shows (`docs/desktop.md`, "Windows").
     pub fn windows(&self) -> &windows::Windows {
         &self.windows
@@ -215,6 +223,14 @@ impl Node {
         match id {
             None | Some(LOCAL_ID) => Ok(Target::Local(self.socket()?.to_path_buf())),
             Some(id) => {
+                // A node reached through SSH is a unix socket of this machine, which the app's `ssh` forwards.
+                if let Ok(remote) = self.remotes.get(id)
+                    && let Some(place) = remote.ssh
+                {
+                    let server = ssh::Server::parse(&place.server)?;
+                    let socket = self.ssh.socket(id, &server, &place.socket).await?;
+                    return Ok(Target::Local(socket));
+                }
                 let (address, credential) = self.remotes.credential(id).await?;
                 Ok(Target::Remote {
                     address,

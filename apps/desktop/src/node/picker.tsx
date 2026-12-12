@@ -18,11 +18,18 @@ export function NodeForget(props: { node: NodeEntry; onForget(id: string): Promi
       <h2 class="ws-set-h ws-rd-title">This app</h2>
       {asking ? (
         <div class="node-forget" id="node-forget">
-          <p>
-            Forget <b>{node.name}</b> ({node.address})? This app removes its credential. The device
-            stays paired there until a person runs{" "}
-            <code>kodel web revoke {node.device ?? "<device>"}</code> on that machine.
-          </p>
+          {node.kind === "ssh" ? (
+            <p>
+              Forget <b>{node.name}</b> ({node.address.replace(/^ssh:\/\//, "")})? This app stops
+              its SSH connection to it. The node goes on running on the server.
+            </p>
+          ) : (
+            <p>
+              Forget <b>{node.name}</b> ({node.address})? This app removes its credential. The
+              device stays paired there until a person runs{" "}
+              <code>kodel web revoke {node.device ?? "<device>"}</code> on that machine.
+            </p>
+          )}
           {error ? <p class="ws-bad">{error}</p> : null}
           <div class="node-forget-btns">
             <button type="button" class="ws-btn" onClick={() => setAsking(false)}>

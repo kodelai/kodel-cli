@@ -375,3 +375,16 @@
   font-size: 11.5px;
   white-space: pre-wrap;
 }
+button.ssh-way {
+  text-align: left;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+button.ssh-way[data-on="false"] {
+  opacity: 1;
+}
+button.ssh-way[data-on="false"]:hover {
+  border-color: var(--ws-faint);
+}

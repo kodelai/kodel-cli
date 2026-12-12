@@ -359,7 +359,8 @@ pub struct Installed {
 }
 
 /// Installs a node on `host` by `plan`, after the person said yes in a dialog of the app. The steps and the log come
-/// on `channel`; the node is then paired (an address of a private network) and opened in this window.
+/// on `channel`; the node is then kept (paired at its address, or reached through SSH) and opened in this window.
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn node_install<R: Runtime>(
     app: AppHandle<R>,
@@ -373,21 +374,24 @@ pub async fn node_install<R: Runtime>(
     let server = Server::parse(&host)?;
     let (kodel_spec, channel_name) = ssh::spec_of(&app.package_info().version.to_string());
     let (node_version, sha_x64, sha_arm64) = ssh::bundled_node()?;
-    if plan.transport != "address" {
-        return Err(failed(
-            "a node reached through SSH comes with the SSH transport",
-        ));
-    }
-    let listen_host = plan
-        .listen_host
-        .clone()
-        .ok_or_else(|| failed("the address the node listens at is missing"))?;
     let port = plan.port.unwrap_or(4317);
-    let address = Address::parse(&format!("http://{listen_host}:{port}"))?;
+    // Through SSH the node listens only on the server (127.0.0.1) and is not paired; at an address, it listens there
+    // and the app pairs with it.
+    let address = match plan.transport.as_str() {
+        "ssh" => None,
+        "address" => {
+            let listen = plan
+                .listen_host
+                .clone()
+                .ok_or_else(|| failed("the address the node listens at is missing"))?;
+            Some((Address::parse(&format!("http://{listen}:{port}"))?, listen))
+        }
+        other => return Err(failed(format!("no way to reach a node called {other:?}"))),
+    };
     let install = Install {
         kodel_spec,
         channel: plan.self_update.then_some(channel_name),
-        listen_host: Some(listen_host),
+        listen_host: address.as_ref().map(|(_, listen)| listen.clone()),
         port,
         linger: plan.linger,
         node_version,
@@ -395,14 +399,17 @@ pub async fn node_install<R: Runtime>(
         sha_arm64,
     };
     let script = install.script()?;
+    let reached = match &address {
+        Some((a, _)) => format!("listens at {}", a.origin()),
+        None => "listens only on the server, reached through SSH".to_owned(),
+    };
     let yes = ask(
         &app,
         "Install a Kodel node?",
         format!(
-            "Install kodel {} on {} as your user, with a systemd --user service that listens at {}?",
+            "Install kodel {} on {} as your user, with a systemd --user service that {reached}?",
             install.kodel_spec,
             server.shown(),
-            address.origin()
         ),
         "Install",
     )
@@ -428,21 +435,35 @@ pub async fn node_install<R: Runtime>(
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .remove(&window);
-    let code = match outcome {
+    let done = match outcome {
         Ok(result) => result?,
         Err(_) => return Err(CommandError::new(DECLINED, "the installation was stopped")),
     };
-    let paired = remote::pair(
-        &address,
-        &code,
-        &crate::commands::node_pair::default_device_name(),
-        crate::commands::node_pair::PAIR_TIMEOUT,
-    )
-    .await?;
-    let added = node
-        .remotes()
-        .add(&address, Some(&server.host), paired)
-        .await?;
+    let added = match address {
+        Some((address, _)) => {
+            let code = done
+                .code
+                .ok_or_else(|| failed("the node issued no pairing code"))?;
+            let paired = remote::pair(
+                &address,
+                &code,
+                &crate::commands::node_pair::default_device_name(),
+                crate::commands::node_pair::PAIR_TIMEOUT,
+            )
+            .await?;
+            node.remotes()
+                .add(&address, Some(&server.host), paired)
+                .await?
+        }
+        None => {
+            let socket = done
+                .socket
+                .filter(|s| crate::node::ssh_tunnel::remote_socket_ok(s))
+                .ok_or_else(|| failed("the node did not name a plain path of its socket"))?;
+            node.remotes()
+                .add_ssh(&server.shown(), &socket, Some(&server.host))?
+        }
+    };
     crate::commands::nodes_list::settle(&node).await;
     match node.windows().holder(&added.id, node.remotes()) {
         Some(holder) if holder != window => focus(&app, &holder),
@@ -454,12 +475,18 @@ pub async fn node_install<R: Runtime>(
     })
 }
 
-/// Runs the installer on the server and hands its lines to the window. The pairing code it printed.
+/// What the installer said besides its lines: the pairing code and the node's socket on the server.
+struct Done {
+    code: Option<String>,
+    socket: Option<String>,
+}
+
+/// Runs the installer on the server and hands its lines to the window.
 async fn run_installer(
     args: Vec<String>,
     script: String,
     channel: Channel<InstallLine>,
-) -> Result<String, CommandError> {
+) -> Result<Done, CommandError> {
     let mut child = tokio::process::Command::new(SSH)
         .args(&args)
         .stdin(Stdio::piped())
@@ -488,13 +515,14 @@ async fn run_installer(
         }
     });
     let mut code = None;
+    let mut socket = None;
     let mut failed_step = None;
     if let Some(stdout) = child.stdout.take() {
         let mut lines = BufReader::new(stdout).lines();
         while let Ok(Some(line)) = lines.next_line().await {
             match ssh::read_line(&line) {
                 Read::Code(c) => code = Some(c),
-                Read::Socket(_) => {}
+                Read::Socket(s) => socket = Some(s),
                 Read::Line(line) => {
                     if let InstallLine::Step { state, text, .. } = &line
                         && state == "fail"
@@ -517,7 +545,7 @@ async fn run_installer(
     if !status.success() {
         return Err(failed("the installer ended with an error: see its log"));
     }
-    code.ok_or_else(|| failed("the node issued no pairing code"))
+    Ok(Done { code, socket })
 }
 
 /// Stops the installation of this window: its `ssh` ends, and what was done on the server stays.

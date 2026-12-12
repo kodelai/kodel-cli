@@ -301,7 +301,9 @@ local sign-in: /home/me/.kodel/run/node.sock
 - **One person to the node.** Two clients of the socket are the same device to the node: the check one made can
   be finished by the other. That is the price of having no pairing.
 - **A bridge hands it over.** `socat`, `ssh -L`, a socket path shared into a container or a VM give whoever reaches
-  the other end the rights of the person, with no sign-in at all. Do not forward this socket.
+  the other end the rights of the person, with no sign-in at all. Do not forward this socket yourself. The one
+  forward that is part of Kodel is the desktop app's own for a node it reaches through SSH (`docs/desktop.md`, "A
+  node reached through SSH"), an accepted risk below.
 
 `kodel daemon status` and `stop` are below.
 
@@ -763,6 +765,17 @@ again); MCP over HTTP never shows a decision dialog; the texts of the TUI, the c
   codex has no deny list; it is not a wall. It is the same kind of risk as the registry above, and it is chosen for
   the desktop app: the app has no pairing to wait for. Principle 6 is unchanged for everything that comes over
   the network.
+- **A node reached through SSH from the desktop app is the person to any process of their user on the Mac**
+  (TASK-NSHZ, accepted). For such a node the app keeps `ssh -N -L <local>:<the node's socket>` running from its start
+  to its end, so the node's `node.sock` on the server is a unix socket on this computer too:
+  `<temp>/kodel-desktop-<uid>/s/<8 hex>/node.sock`. A process of the person's user here that opens it acts on the
+  server with the person's rights, with no sign-in, as one on the server that opens `node.sock` there; what comes
+  over it is marked `local` in the server's audit and in the history of its runs, like the person's own actions there.
+  What stands against it: the socket's folders are the person's alone (0700); it lives only while the app runs (the
+  app keeps it open while its windows are hidden in the tray); it is named `node.sock`, which the deny lists of a
+  background agent refuse; the sandbox of the agents closes every unix socket; `AGENTS.md` forbids an agent to touch
+  it; and the way in is the person's SSH key, so taking the key off the server ends it. It is chosen over a node that
+  listens on a network: no port is open on the server, nothing to pair, nothing to protect with TLS or a VPN.
 - **Anything that can write the registry can turn the node's work on** (Q-11, accepted as A; wider since
   TASK-ZDXQ). The registry and the config are plain files. The deny rule of background workers keeps them from editing
   the state base with their edit tools, not through a shell, and an agent in your IDE has no such rule. An agent

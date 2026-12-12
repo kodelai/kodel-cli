@@ -28,8 +28,9 @@ export function openStateOf(kind: string | undefined): NodeRowState {
 }
 
 /** Where a node is, in a few words: this computer, or the host of a remote node's address. */
-export function whereOf(kind: "local" | "remote", address: string): string {
+export function whereOf(kind: "local" | "remote" | "ssh", address: string): string {
   if (kind === "local") return "this computer";
+  if (kind === "ssh") return address.replace(/^ssh:\/\//, "");
   try {
     return new URL(address).host || address;
   } catch {

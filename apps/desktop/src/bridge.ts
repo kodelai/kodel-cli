@@ -166,8 +166,11 @@ export const LOCAL_NODE = "local";
 /** A node the window can open (`src-tauri/src/commands/nodes_list.rs`). */
 export interface NodeEntry {
   id: string;
-  /** `local`: this machine's, over its socket; `remote`: a node on another machine the app paired with. */
-  kind: "local" | "remote";
+  /**
+   * `local`: this machine's, over its socket; `remote`: a node on another machine the app paired with; `ssh`: a node on
+   * a server the app reaches through SSH.
+   */
+  kind: "local" | "remote" | "ssh";
   name: string;
   /** The socket of this machine's node, or the address of a remote one. */
   address: string;

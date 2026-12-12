@@ -82,6 +82,7 @@ export function SshWizard(props: {
   const [probe, setProbe] = useState<SshProbe | undefined>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | undefined>();
+  const [transport, setTransport] = useState<"ssh" | "address">("ssh");
   const [listen, setListen] = useState("");
   const [port, setPort] = useState("4317");
   const [selfUpdate, setSelfUpdate] = useState(true);
@@ -124,13 +125,9 @@ export function SshWizard(props: {
     try {
       const done = await nodeInstall(
         host.trim(),
-        {
-          transport: "address",
-          listenHost: listen.trim(),
-          port: Number(port),
-          selfUpdate,
-          linger,
-        },
+        transport === "ssh"
+          ? { transport, selfUpdate, linger }
+          : { transport, listenHost: listen.trim(), port: Number(port), selfUpdate, linger },
         channel,
       );
       props.onInstalled(done.list);
@@ -265,46 +262,63 @@ export function SshWizard(props: {
             void install();
           }}
         >
-          <div class="ssh-way" data-on="false" title="Comes with the next version of the app">
-            <b>Through SSH</b>
+          <button
+            type="button"
+            class="ssh-way"
+            id="ssh-way-ssh"
+            data-on={transport === "ssh"}
+            onClick={() => setTransport("ssh")}
+          >
+            <b>Through SSH (recommended)</b>
             <span class="ws-faint">
-              The node listens only on the server; the app reaches it over SSH. Coming next.
+              The node listens only on the server; this app reaches it over SSH with your key. No
+              port is opened, nothing to pair.
             </span>
-          </div>
-          <div class="ssh-way" data-on="true">
+          </button>
+          <button
+            type="button"
+            class="ssh-way"
+            id="ssh-way-address"
+            data-on={transport === "address"}
+            onClick={() => setTransport("address")}
+          >
             <b>At an address of a private network</b>
             <span class="ws-faint">
               The node listens at an address you reach from here (a Tailscale or WireGuard address,
-              a LAN), and this app pairs with it.
+              a LAN), and this app pairs with it. Phones and browsers can reach it too.
             </span>
-            <div class="node-pair-two">
-              <label class="ws-ap-field">
-                <span class="ws-ap-lbl">Address on the server</span>
-                <input
-                  id="ssh-listen"
-                  class="ws-ap-input"
-                  value={listen}
-                  placeholder="100.101.102.103"
-                  spellcheck={false}
-                  onInput={(e) => setListen((e.target as HTMLInputElement).value)}
-                />
-              </label>
-              <label class="ws-ap-field">
-                <span class="ws-ap-lbl">Port</span>
-                <input
-                  id="ssh-port"
-                  class="ws-ap-input"
-                  value={port}
-                  inputmode="numeric"
-                  onInput={(e) => setPort((e.target as HTMLInputElement).value)}
-                />
-              </label>
-            </div>
-            <p class="ssh-warn">
-              Protect the channel to the node yourself: a private network (Tailscale, WireGuard,
-              ZeroTier) or a TLS proxy. Never open the node's port to the internet without one.
-            </p>
-          </div>
+          </button>
+          {transport === "address" ? (
+            <>
+              <div class="node-pair-two">
+                <label class="ws-ap-field">
+                  <span class="ws-ap-lbl">Address on the server</span>
+                  <input
+                    id="ssh-listen"
+                    class="ws-ap-input"
+                    value={listen}
+                    placeholder="100.101.102.103"
+                    spellcheck={false}
+                    onInput={(e) => setListen((e.target as HTMLInputElement).value)}
+                  />
+                </label>
+                <label class="ws-ap-field">
+                  <span class="ws-ap-lbl">Port</span>
+                  <input
+                    id="ssh-port"
+                    class="ws-ap-input"
+                    value={port}
+                    inputmode="numeric"
+                    onInput={(e) => setPort((e.target as HTMLInputElement).value)}
+                  />
+                </label>
+              </div>
+              <p class="ssh-warn">
+                Protect the channel to the node yourself: a private network (Tailscale, WireGuard,
+                ZeroTier) or a TLS proxy. Never open the node's port to the internet without one.
+              </p>
+            </>
+          ) : null}
           <label class="ssh-check">
             <input
               type="checkbox"
@@ -337,7 +351,7 @@ export function SshWizard(props: {
                 type="submit"
                 class="ws-btn primary"
                 id="ssh-install"
-                disabled={!listenOk(listen.trim()) || !portOk}
+                disabled={transport === "address" && (!listenOk(listen.trim()) || !portOk)}
               >
                 Install…
               </button>
@@ -347,7 +361,10 @@ export function SshWizard(props: {
       ) : (
         <div class="ws-ap-form">
           <ol class="ssh-steps" id="ssh-steps">
-            {STEPS.filter((s) => s.step !== "linger" || linger).map((s) => {
+            {STEPS.filter(
+              (s) =>
+                (s.step !== "linger" || linger) && (s.step !== "pair" || transport === "address"),
+            ).map((s) => {
               const at = states[s.step];
               return (
                 <li key={s.step} data-step={s.step} data-state={at?.state ?? "wait"}>
