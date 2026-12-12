@@ -624,8 +624,8 @@ socket**: it may make them from anywhere, over Tailscale, a reverse proxy or a p
 | POST | `/v1/projects/clone` | clones a repository into a new folder; registers nothing |
 | POST | `/v1/projects` | adds a project, setting up an empty folder |
 | DELETE | `/v1/projects/<project>` | takes a project out of the registry |
-| GET | `/v1/projects/<project>/settings` | reads your settings of a project, kept by the node (where its tasks are kept, their sources, the limits of its agents) |
-| POST | `/v1/projects/<project>/settings` | changes them |
+| GET | `/v1/projects/<project>/settings` | reads your settings of a project, kept by the node (where its tasks are kept, their sources, the limits of its agents, its `serve.start` rules) |
+| POST | `/v1/projects/<project>/settings` | changes them; `{"serve":{"start":[...]}}` replaces the rules in their order (`[]`: start nothing; `null`: no rule), `docs/serve.md` |
 
 Every answer is `{"ok":true,...}` or `{"ok":false,"code","message"}`; the text of a message is kodel's own words;
 the only path in one is the project root a refusal names (`not_project_root`, `check`'s `problem`).

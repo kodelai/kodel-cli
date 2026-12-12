@@ -209,7 +209,7 @@ function applyOne(text: string, edit: PipelineEdit): string {
     const changes: Splice[] = [{ from: end, to: end, text: spaced ? `\n${block}` : block }];
     // The ways on from `after` on its success now go through the new step.
     const onward = edgeItems.filter((e) => field(e, "from") === after && onSuccess(e));
-    const added = onward
+    const added: { from: string; to: string; when?: string }[] = onward
       .map((e) => field(e, "to"))
       .filter((to): to is string => to !== undefined)
       .map((to) => ({ from: slug, to }));

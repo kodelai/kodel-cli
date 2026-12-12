@@ -108,7 +108,14 @@ message a person sends to the session is a turn of theirs and does not count for
 
 ## The `serve` block
 
-Only you edit this block. It is strict at every level (a misspelled key is an error that names it, so a typo
+Only you edit this block. For a project of the node you may also change its `start` rules in the window (the
+settings of the pipelines: which pipeline takes a task, and in which order): the window sends them with
+`POST /v1/projects/<project>/settings` (`{"serve":{"start":[...]}}`, `docs/web.md`), a call only a paired device
+makes, never an agent or an MCP token. The node writes only the `start` list of the config in its folder
+(`~/.kodel/projects/<id>/config.yaml`), keeps the rest of the file and its comments, refuses a rule that names a
+pipeline or a task source the project does not have, and keeps a rule's `engine` as it was sent back. `start: []`
+is written as it is; `null` takes the key away. A project whose config is in its checkout is refused
+(`config_in_checkout`): change that file. It is strict at every level (a misspelled key is an error that names it, so a typo
 cannot widen what starts) and read again every cycle.
 
 ```yaml

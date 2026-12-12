@@ -1116,6 +1116,29 @@ export interface ProjectSettings {
    * (`docs/workspaces.md`, "Keeping the checkout up to date").
    */
   sync?: { enabled: boolean; interval_s: number };
+  /**
+   * Which pipeline takes which task when the node starts tasks on its own (`serve.start` of the project's config,
+   * `docs/serve.md`): the rules in order, the first that matches decides. `start` absent: the config writes no rule
+   * (a project with one pipeline starts its tasks with it); `[]`: it starts nothing on its own. `problem`: the config
+   * cannot be read.
+   */
+  serve?: { start?: ServeStartRule[]; problem?: string };
+}
+
+/** One rule of `serve.start`, as the person wrote it (`docs/serve.md`, "The `serve` block"). */
+export interface ServeStartRule {
+  pipeline: string;
+  /** Kept as it is: a save from the window sends back what it read. */
+  engine?: string;
+  match?: {
+    /** Names of sources of `tasks.sources`. */
+    source?: string[];
+    status?: string[];
+    priority?: string[];
+    parent?: string;
+    /** `required` (the default): a task an agent made or changed waits for `kodel task approve`. */
+    approval?: "required" | "any";
+  };
 }
 
 /** One source of a project's tasks (`tasks.sources`, `docs/tasks.md`). */
@@ -1503,6 +1526,8 @@ export interface ProjectSettingsPatch {
   repositories?: { name: string; default_branch: string }[];
   /** `interval_s` from 10 to 86400. */
   sync?: { enabled?: boolean; interval_s?: number };
+  /** The rules given replace the whole list, in their order; `[]`: start nothing; `null`: no rule written. */
+  serve?: { start: ServeStartRule[] | null };
 }
 
 /** The settings as the node read them, and what the screen needs to show them. */

@@ -983,6 +983,114 @@ describe("settings", () => {
     });
   });
 
+  const SERVE = [
+    "version: 1",
+    "# how the node takes tasks",
+    "serve:",
+    "  stalled_after_s: 600",
+    "  start:",
+    "    - pipeline: fix   # bugs first",
+    "      engine: codex",
+    "      match: { priority: [high] }",
+    "    - pipeline: dev",
+    "",
+  ].join("\n");
+  /** Pipelines in the place the project reads them from, so that a rule can name them. */
+  const withPipelines = async (...names: string[]) => {
+    const view = await admin().settings("app");
+    if (!view.ok) throw new Error("no settings");
+    await mkdir(view.pipelines.folder, { recursive: true });
+    for (const name of names) {
+      await writeFile(
+        join(view.pipelines.folder, `${name}.yaml`),
+        PIPELINE.replace("name: one", `name: ${name}`),
+      );
+    }
+  };
+  const nodeConfig = () => readFile(join(base, "projects", "app", "config.yaml"), "utf8");
+
+  test("pscr_e_settings_read_the_serve_start_rules_in_order", async () => {
+    await registered(SERVE);
+    expect(await admin().settings("app")).toMatchObject({
+      ok: true,
+      settings: {
+        serve: {
+          start: [
+            { pipeline: "fix", engine: "codex", match: { priority: ["high"] } },
+            { pipeline: "dev" },
+          ],
+        },
+      },
+    });
+    // No rule written is not an empty list (`docs/serve.md`, "No `start` at all").
+    await rm(join(base, "projects", "app", "config.yaml"));
+    const none = await admin().settings("app");
+    expect(none.ok && none.settings.serve).toEqual({});
+  });
+
+  test("pscr_e_settings_write_the_serve_start_rules_and_keep_their_engine", async () => {
+    const root = await registered(SERVE);
+    await withPipelines("fix", "dev");
+    const before = await tree(root);
+    const answer = await admin().setSettings("app", {
+      serve: {
+        start: [
+          { pipeline: "dev", match: { source: ["local"], approval: "any" } },
+          { pipeline: "fix", engine: "codex", match: { priority: ["high"] } },
+        ],
+      },
+    });
+    expect(answer).toMatchObject({
+      ok: true,
+      settings: {
+        serve: {
+          start: [
+            { pipeline: "dev", match: { source: ["local"], approval: "any" } },
+            { pipeline: "fix", engine: "codex" },
+          ],
+        },
+      },
+    });
+    const text = await nodeConfig();
+    // The rest of the block and the comments of the file stay; the checkout is not touched.
+    expect(text).toContain("# how the node takes tasks");
+    expect(text).toContain("stalled_after_s: 600");
+    expect(text.indexOf("pipeline: dev")).toBeLessThan(text.indexOf("pipeline: fix"));
+    expect(await tree(root)).toEqual(before);
+    // A change of another key keeps the rules.
+    await admin().setSettings("app", { agents: { max_runs: 2 } });
+    expect((await admin().settings("app")).ok && (await nodeConfig())).toContain("pipeline: dev");
+    // An empty list is written as one (start nothing); null takes the key away (no rule).
+    expect(await admin().setSettings("app", { serve: { start: [] } })).toMatchObject({
+      settings: { serve: { start: [] } },
+    });
+    expect(await nodeConfig()).toContain("start: []");
+    const cleared = await admin().setSettings("app", { serve: { start: null } });
+    expect(cleared.ok && cleared.settings.serve).toEqual({});
+    expect(await nodeConfig()).not.toContain("start");
+    expect(await nodeConfig()).toContain("stalled_after_s: 600");
+  });
+
+  test("pscr_e_a_bad_serve_start_rule_is_refused_with_the_schema_words", async () => {
+    await registered(SERVE);
+    await withPipelines("fix", "dev");
+    const was = await nodeConfig();
+    expect(
+      await admin().setSettings("app", { serve: { start: [{ pipeline: "nope" }] } }),
+    ).toMatchObject({ ok: false, status: 422, code: "settings_invalid" });
+    expect(
+      await admin().setSettings("app", {
+        serve: { start: [{ pipeline: "dev", match: { source: ["jira"] } }] },
+      }),
+    ).toMatchObject({ ok: false, status: 422, code: "settings_invalid" });
+    expect(
+      await admin().setSettings("app", {
+        serve: { start: [{ pipeline: "dev", match: { colour: ["red"] } }] },
+      } as never),
+    ).toMatchObject({ ok: false, status: 400 });
+    expect(await nodeConfig()).toBe(was);
+  });
+
   test("yx58_a_save_of_the_settings_keeps_the_grants_of_connectors", async () => {
     await registered();
     const file = join(base, "projects", "app", "settings.yaml");
