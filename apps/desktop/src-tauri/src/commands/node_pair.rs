@@ -16,7 +16,7 @@ use crate::node::remote::{self, Address};
 pub const PAIR_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// The name of the app's device on the node when the window gives none: the app and this machine.
-fn default_device_name() -> String {
+pub(crate) fn default_device_name() -> String {
     let host = std::env::var("HOSTNAME")
         .ok()
         .filter(|h| !h.is_empty())

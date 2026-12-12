@@ -304,6 +304,42 @@ known, grey is not set up and not needed) and under it what to do on the node's 
 allows it on both), and it is the same check as `kodel daemon check` there. "Check again" asks anew; the node keeps
 an answer ten seconds. A node of an older build answers 404, and the screen says to update kodel there.
 
+### Installing a node over SSH
+
+"Add a node…" (the node switch, the first run, a new window) offers to install a node on a Linux server with systemd,
+over SSH (`src/node/ssh-wizard.tsx`, `src-tauri/src/node/ssh.rs`, `src-tauri/src/commands/ssh.rs`). Three steps:
+
+1. **The server**: an alias of `~/.ssh/config` (the app reads only its `Host` names, for suggestions) or
+   `user@host[:port]`. `ssh_probe` signs in with the person's own `/usr/bin/ssh`, keys and agent, and reads what the
+   server has (system, user, systemd `--user`, linger, Node, git, kodel, a running node). When it does not get in it
+   says why and what to do, without a password ever passing through the app: no key here (`ssh-keygen`), a key not
+   in the agent (`ssh-add`, which the batch mode cannot ask a passphrase for), a key the server does not know
+   (`ssh-copy-id`: the person types the server's password once, in Terminal), a server that takes no key, an unknown
+   or changed host key, nothing answering. A fix is copied, or opened in Terminal on macOS (`ssh_open_terminal`: a
+   `.command` file of the app's own, in a 0700 folder, written from one of three constants and the checked server).
+   An unknown host key is read the way `ssh` reads it (its config, its jumps) into a file of the app's own;
+   `ssh_trust_host` shows its fingerprint in a dialog of the app (not of the page) and, on the person's yes, adds that
+   line to their `known_hosts` (hashed where their config hashes it). A changed key is not touched.
+2. **How the app reaches the node**: at an address of a private network the node listens at (a Tailscale or WireGuard
+   address, a LAN), which the app pairs with; with a warning to protect that channel. Whether the node updates itself
+   from the app's channel, and whether it runs while the person is logged out (linger).
+3. **The installation** (`node_install`), after the person said yes in a dialog of the app: one program of the app
+   (`INSTALL_SCRIPT`), run with `sh -s` over SSH, whose only inputs are variables of checked values. It installs Node
+   in `~/.kodel-node` when the server has none from 22.19 on (the tarball of nodejs.org, checked against the hash in
+   the app's `kodel-bundle.json`; never in the state base `~/.kodel`, which the agents' sandbox closes), kodel with npm
+   into `~/.kodel-npm` (the app's own version; a development build of the app installs the newest `alpha`), a
+   `systemd --user` unit from `kodel daemon unit` run in the person's login environment (so the unit's `PATH` finds
+   their engines and git), linger (`loginctl enable-linger`; where it needs `sudo` the step says the command, and
+   without linger the node stops when the person's last session ends), then waits for `kodel daemon status --json`.
+   The node issues a pairing code over its own socket on the server (`POST /v1/pair/code`, as the person's device);
+   the app reads it from the program's output, never shows it, and pairs as with "Connect a running node". Each step
+   checks first whether it is done, so "Try again" goes through what is; Stop ends the `ssh` and leaves what was done.
+
+Every call of `ssh` is in batch mode (nothing asked), checks the host key strictly, forwards no agent, no X11 and no
+local command, asks no terminal, shares no connection of the person's (`ControlMaster=no`, `ControlPath=none`) and
+clears their forwardings; options come before `--` and the host. A server is letters, digits, `.`, `_` and `-`
+(user and host), and a port; anything else is refused before `ssh` runs.
+
 ## The kodel the app carries
 
 A bundle carries its own `kodel`, so the app, the command line, the TUI and the daemon are one version and the

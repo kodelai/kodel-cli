@@ -648,6 +648,10 @@ A channel the node was moved to may name an older release than the one it runs; 
 
 ## On a server
 
+The desktop app can do this for a Linux server with systemd, over SSH, from "Add a node…" (`docs/desktop.md`,
+"Installing a node over SSH"): Node in `~/.kodel-node`, kodel in `~/.kodel-npm`, the `systemd --user` unit, linger,
+and the pairing. What follows is the same by hand.
+
 A node on a Linux server runs tasks with your laptop closed: the serve work starts the approved tasks of each
 project (its `autostart` is on by default), the agents work, and the desktop app (`docs/desktop.md`, "A remote node") or the web page
 shows what waits for you. Nothing on the server needs a desktop session. As the user the node will run as (one

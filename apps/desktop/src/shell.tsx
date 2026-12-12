@@ -42,6 +42,7 @@ import {
   windowOpen,
 } from "./bridge.ts";
 import { type CliView, cliView, loadStatus, type Status, statusText } from "./kodel-status.ts";
+import { AddNode } from "./node/add-node.tsx";
 import { API_VERSION, type NodeState, probeNode } from "./node/api.ts";
 import { AutoStart } from "./node/autostart.ts";
 import { buildHint } from "./node/build.ts";
@@ -50,7 +51,7 @@ import { ipcFetch, NODE_ORIGIN } from "./node/ipc-fetch.ts";
 import { type NodeCounts, nodeMenu, openStateOf } from "./node/menu.ts";
 import { Onboarding } from "./node/onboarding.tsx";
 import { openTarget } from "./node/open.ts";
-import { NodeForget, PairScreen } from "./node/picker.tsx";
+import { NodeForget } from "./node/picker.tsx";
 import { startFailedText } from "./node/start-failed.ts";
 import { type NodeWatch, watchedClient, watchedFetch } from "./node/watch.ts";
 import { DESKTOP_PLATFORM } from "./platform.ts";
@@ -569,9 +570,9 @@ export function Shell() {
         location.hash = "#/node-add";
       },
       pairNode: (
-        <PairScreen
+        <AddNode
           pair={nodePair}
-          onPaired={(next) => {
+          onAdded={(next) => {
             location.hash = "#/";
             paired(next);
           }}

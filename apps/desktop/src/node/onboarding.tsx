@@ -8,7 +8,7 @@
 import { Icon } from "@kodel-ai/ui";
 import { useState } from "preact/hooks";
 import type { NodesAnswer } from "../bridge.ts";
-import { PairScreen } from "./picker.tsx";
+import { AddNode } from "./add-node.tsx";
 
 export function Onboarding(props: {
   /** Why this computer cannot run the node from the app, if it cannot (no kodel in it, a socket it was pointed at). */
@@ -21,16 +21,17 @@ export function Onboarding(props: {
   /** The strip that moves the window (macOS). */
   drag: boolean;
 }) {
-  const [mode, setMode] = useState<"choose" | "pair">("choose");
+  const [mode, setMode] = useState<"choose" | "pair" | "install">("choose");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | undefined>();
-  if (mode === "pair") {
+  if (mode !== "choose") {
     return (
-      <PairScreen
+      <AddNode
         pair={props.pair}
-        onPaired={props.onPaired}
+        onAdded={props.onPaired}
         onCancel={() => setMode("choose")}
         drag={props.drag}
+        start={mode}
       />
     );
   }
@@ -69,22 +70,33 @@ export function Onboarding(props: {
                 "Agents work here while the computer is awake. Nothing to set up: one engine signed in is enough."}
             </span>
           </button>
-          <button
-            type="button"
-            class="ws-ap-choice"
-            id="onboarding-server"
-            disabled={busy}
-            onClick={() => setMode("pair")}
-          >
+          <div class="ws-ap-choice onboarding-server" id="onboarding-server">
             <span class="ws-ap-icon">
               <Icon name="server" />
             </span>
             <b>On a server</b>
-            <span class="ws-faint">
-              Tasks go on while the laptop is closed. Connect a node that runs there, with a pairing
-              code from it.
+            <span class="ws-faint">Tasks go on while the laptop is closed.</span>
+            <span class="onboarding-ways">
+              <button
+                type="button"
+                class="ws-btn"
+                id="onboarding-pair"
+                disabled={busy}
+                onClick={() => setMode("pair")}
+              >
+                Connect a running node
+              </button>
+              <button
+                type="button"
+                class="ws-btn"
+                id="onboarding-install"
+                disabled={busy}
+                onClick={() => setMode("install")}
+              >
+                Install over SSH
+              </button>
             </span>
-          </button>
+          </div>
         </div>
         {error ? (
           <p class="bad" id="onboarding-error">

@@ -439,3 +439,80 @@ fn a_window_without_the_grant_cannot_install_an_update() {
     assert!(invoke(&app, "other", "update_check").is_err());
     assert!(invoke(&app, "other", "update_install").is_err());
 }
+
+#[test]
+fn tasknshz_the_ssh_commands_check_the_server_and_refuse_other_windows() {
+    let app = app(kodel("kodel-ok"));
+    for host in ["-oProxyCommand=touch /tmp/x", "a;b", "$(id)", "x y"] {
+        assert_eq!(
+            code(invoke_with(
+                &app,
+                "main",
+                "ssh_probe",
+                json!({ "host": host })
+            )),
+            "NODE_REQUEST_INVALID",
+            "{host}"
+        );
+        assert_eq!(
+            code(invoke_with(
+                &app,
+                "main",
+                "ssh_open_terminal",
+                json!({ "host": host, "fix": "keygen" })
+            )),
+            "NODE_REQUEST_INVALID",
+            "{host}"
+        );
+    }
+    assert!(
+        invoke_with(
+            &app,
+            "main",
+            "ssh_open_terminal",
+            json!({ "host": "box", "fix": "rm -rf" })
+        )
+        .is_err(),
+        "a fix is one of three"
+    );
+    assert!(
+        invoke_with(&app, "main", "ssh_hosts", json!({}))
+            .unwrap()
+            .is_array()
+    );
+    for (cmd, args) in [
+        ("ssh_hosts", json!({})),
+        ("ssh_probe", json!({ "host": "box" })),
+        ("ssh_trust_host", json!({ "host": "box" })),
+        (
+            "ssh_open_terminal",
+            json!({ "host": "box", "fix": "keygen" }),
+        ),
+        ("node_install_cancel", json!({})),
+    ] {
+        let err = invoke_with(&app, "other", cmd, args).expect_err("refused");
+        assert!(
+            err.as_str().unwrap_or_default().contains("not allowed"),
+            "{cmd}: {err}"
+        );
+    }
+}
+
+#[test]
+fn tasknshz_a_server_that_does_not_answer_is_said_so() {
+    let app = app(kodel("kodel-ok"));
+    let probe = invoke_with(
+        &app,
+        "main",
+        "ssh_probe",
+        json!({ "host": "nosuchhost.invalid" }),
+    )
+    .unwrap();
+    assert_eq!(probe["auth"], "unreachable", "{probe}");
+    assert!(
+        probe["fixes"]["copyId"]
+            .as_str()
+            .unwrap()
+            .contains("'nosuchhost.invalid'")
+    );
+}

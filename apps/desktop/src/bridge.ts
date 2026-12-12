@@ -378,3 +378,89 @@ export function updateCheck(): Promise<UpdateCheck> {
 export function updateInstall(onProgress: Channel<UpdateProgress>): Promise<void> {
   return call<void>("update_install", { onProgress });
 }
+
+/** Why the app does not get in to a server over SSH (`src-tauri/src/node/ssh.rs`). */
+export type SshAuth =
+  | "ok"
+  | "no_key"
+  | "key_not_on_server"
+  | "key_not_in_agent"
+  | "denied"
+  | "host_unknown"
+  | "host_changed"
+  | "unreachable";
+
+export interface SshFacts {
+  os: string;
+  arch: string;
+  user: string;
+  home: string;
+  systemd: boolean;
+  linger: boolean;
+  node: string;
+  git: string;
+  kodel: string;
+  nodeRunning: boolean;
+}
+
+export interface SshProbe {
+  server: string;
+  auth: SshAuth;
+  detail: string;
+  facts?: SshFacts;
+  /** The commands of the fixes, to copy: `keygen`, `copyId`, `add`. */
+  fixes: Record<"keygen" | "copyId" | "add", string>;
+  /** The agent the app sees (`SSH_AUTH_SOCK`). */
+  agent: string;
+  /** Terminal can be opened with a fix (macOS). */
+  terminal: boolean;
+}
+
+/** The aliases of `~/.ssh/config`, for suggestions. */
+export function sshHosts(): Promise<string[]> {
+  return call<string[]>("ssh_hosts", {});
+}
+
+/** Gets in to `host` (an alias or `user@host[:port]`) with the person's keys, and says why not. */
+export function sshProbe(host: string): Promise<SshProbe> {
+  return call<SshProbe>("ssh_probe", { host });
+}
+
+/** Shows the server's host key in a dialog of the app and, on the person's yes, adds it to their `known_hosts`. */
+export function sshTrustHost(host: string): Promise<{ fingerprint: string; trusted: boolean }> {
+  return call<{ fingerprint: string; trusted: boolean }>("ssh_trust_host", { host });
+}
+
+/** Opens Terminal (macOS) with one of the fixes for `host`. */
+export function sshOpenTerminal(host: string, fix: "keygen" | "copy_id" | "add"): Promise<void> {
+  return call<void>("ssh_open_terminal", { host, fix });
+}
+
+export interface InstallPlan {
+  transport: "address" | "ssh";
+  listenHost?: string;
+  port?: number;
+  selfUpdate: boolean;
+  linger: boolean;
+}
+
+export type InstallLine =
+  | { kind: "step"; step: string; state: "run" | "ok" | "warn" | "fail"; text: string }
+  | { kind: "log"; line: string };
+
+/**
+ * Installs a node on `host` by `plan`, after the person said yes in a dialog of the app; the steps come on `channel`.
+ * The node is then opened in this window: the new list.
+ */
+export function nodeInstall(
+  host: string,
+  plan: InstallPlan,
+  channel: Channel<InstallLine>,
+): Promise<{ list: NodesAnswer }> {
+  return call<{ list: NodesAnswer }>("node_install", { host, plan, channel });
+}
+
+/** Stops this window's installation; what was done on the server stays. */
+export function nodeInstallCancel(): Promise<void> {
+  return call<void>("node_install_cancel", {});
+}

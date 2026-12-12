@@ -69,6 +69,10 @@ pub const NOTIFY_FAILED: &str = "NOTIFY_FAILED";
 pub const TRAY_FAILED: &str = "TRAY_FAILED";
 /// A window could not be opened.
 pub const WINDOW_FAILED: &str = "WINDOW_FAILED";
+/// `ssh` could not be run, or a server set-up failed.
+pub const SSH_FAILED: &str = "SSH_FAILED";
+/// The person said no in a dialog of the app.
+pub const DECLINED: &str = "DECLINED";
 /// `pick_folder` was called with a title it does not show.
 pub const PICK_INVALID: &str = "PICK_INVALID";
 /// The system's folder chooser could not be shown, or gave no usable path.

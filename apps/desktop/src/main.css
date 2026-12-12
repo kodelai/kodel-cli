@@ -229,3 +229,149 @@
   align-items: center;
   gap: 6px;
 }
+
+/* Adding a node (node/add-node.tsx): pairing one that runs, or installing one over SSH. */
+.add-node {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+}
+.add-node[data-way="pair"] > :last-child {
+  align-self: stretch;
+}
+.add-node-ways {
+  display: inline-flex;
+  gap: 2px;
+  margin-top: 18px;
+  padding: 3px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 10px;
+  background: var(--ws-side);
+}
+.add-node-ways button {
+  border: 0;
+  border-radius: 7px;
+  padding: 5px 12px;
+  background: none;
+  color: var(--ws-muted);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.add-node-ways button[aria-selected="true"] {
+  background: var(--ws-bg);
+  color: var(--ws-ink);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+.onboarding-server {
+  cursor: default;
+}
+.onboarding-server:hover {
+  transform: none;
+}
+.onboarding-ways {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+/* The wizard of a node on a server (node/ssh-wizard.tsx). */
+.ws-ap.ssh-wizard {
+  width: min(560px, 100%);
+}
+.ssh-help {
+  display: grid;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 10px;
+  background: var(--ws-bg);
+}
+.ssh-help p {
+  margin: 0;
+  font-size: 13px;
+}
+.ssh-help[data-auth="host_changed"],
+.ssh-help[data-auth="unreachable"],
+.ssh-help[data-auth="denied"] {
+  border-color: color-mix(in srgb, var(--ws-fail) 45%, transparent);
+}
+.ssh-fix {
+  display: grid;
+  gap: 6px;
+  justify-items: start;
+}
+.ssh-fix .node-pair-cmd {
+  justify-self: stretch;
+}
+.ssh-detail {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.ssh-facts ul {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 13px;
+  display: grid;
+  gap: 2px;
+}
+.ssh-way {
+  display: grid;
+  gap: 6px;
+  padding: 12px 14px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 10px;
+}
+.ssh-way[data-on="false"] {
+  opacity: 0.55;
+}
+.ssh-way[data-on="true"] {
+  border-color: var(--ws-ink);
+}
+.ssh-warn {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--ws-wait);
+}
+.ssh-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+.ssh-steps {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 8px;
+}
+.ssh-steps li {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+.ssh-mark {
+  width: 18px;
+  flex: none;
+  text-align: center;
+  color: var(--ws-faint);
+}
+.ssh-steps li[data-state="ok"] .ssh-mark {
+  color: var(--ws-done);
+}
+.ssh-steps li[data-state="warn"] .ssh-mark,
+.ssh-steps li[data-state="run"] .ssh-mark {
+  color: var(--ws-wait);
+}
+.ssh-steps li[data-state="fail"] .ssh-mark {
+  color: var(--ws-fail);
+}
+.ssh-log pre {
+  max-height: 180px;
+  overflow: auto;
+  font-size: 11.5px;
+  white-space: pre-wrap;
+}

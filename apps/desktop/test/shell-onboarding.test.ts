@@ -82,6 +82,6 @@ test("tasknshz_this_computer_is_greyed_where_the_app_may_not_start_a_node", asyn
   await until("the choice", () => body.find("#onboarding") !== undefined);
   expect(body.find("#onboarding-local")?.getAttribute("disabled")).toBeTruthy();
   expect(body.find("#onboarding-local")?.textContent).toContain("another node's socket");
-  body.find("#onboarding-server")?.fire("click");
+  body.find("#onboarding-pair")?.fire("click");
   await until("the pairing", () => body.find("#node-pair") !== undefined);
 });

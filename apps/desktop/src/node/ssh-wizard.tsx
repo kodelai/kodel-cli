@@ -1,0 +1,428 @@
+/** @jsxImportSource preact */
+/**
+ * Installing a node on a server over SSH (`docs/desktop.md`, "Installing a node over SSH"): the server, how the app
+ * reaches the node, the installation, then the node opens in this window. Each step asks one thing. The app uses the
+ * person's own `ssh`, keys and agent; a server that does not let them in with a key is set up in Terminal, and the
+ * password never passes through the app. Trusting a host key and starting the installation are confirmed in dialogs
+ * of the app's own (Rust), not here.
+ */
+import { Channel } from "@tauri-apps/api/core";
+import { useEffect, useState } from "preact/hooks";
+import {
+  type CommandError,
+  type InstallLine,
+  isCommandError,
+  type NodesAnswer,
+  nodeInstall,
+  nodeInstallCancel,
+  type SshProbe,
+  sshHosts,
+  sshOpenTerminal,
+  sshProbe,
+  sshTrustHost,
+} from "../bridge.ts";
+import { authHelp, blocker, factLines, listenOk, STEPS } from "./ssh-words.ts";
+
+const messageOf = (e: unknown): string =>
+  isCommandError(e) ? (e as CommandError).message : e instanceof Error ? e.message : String(e);
+
+function Command(props: {
+  host: string;
+  terminal: boolean;
+  fix: { name: "keygen" | "copy_id" | "add"; command: string };
+}) {
+  const [copied, setCopied] = useState(false);
+  const [error, setError] = useState<string | undefined>();
+  return (
+    <div class="ssh-fix">
+      <div class="node-pair-cmd">
+        <code>
+          <span class="node-pair-prompt">$</span> {props.fix.command}
+        </code>
+        <button
+          type="button"
+          class="node-pair-copy"
+          onClick={() => {
+            void navigator.clipboard?.writeText(props.fix.command).then(() => setCopied(true));
+          }}
+        >
+          {copied ? "Copied" : "Copy"}
+        </button>
+      </div>
+      {props.terminal ? (
+        <button
+          type="button"
+          class="ws-btn"
+          data-fix={props.fix.name}
+          onClick={() => {
+            setError(undefined);
+            sshOpenTerminal(props.host, props.fix.name).catch((e: unknown) =>
+              setError(messageOf(e)),
+            );
+          }}
+        >
+          Open in Terminal
+        </button>
+      ) : null}
+      {error ? <p class="bad">{error}</p> : null}
+    </div>
+  );
+}
+
+type Step = "server" | "connect" | "install";
+
+export function SshWizard(props: {
+  /** The node is installed and paired: the list, with it open in this window. */
+  onInstalled(list: NodesAnswer): void;
+  onCancel(): void;
+}) {
+  const [step, setStep] = useState<Step>("server");
+  const [host, setHost] = useState("");
+  const [hosts, setHosts] = useState<string[]>([]);
+  const [probe, setProbe] = useState<SshProbe | undefined>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | undefined>();
+  const [listen, setListen] = useState("");
+  const [port, setPort] = useState("4317");
+  const [selfUpdate, setSelfUpdate] = useState(true);
+  const [linger, setLinger] = useState(true);
+  const [states, setStates] = useState<Record<string, { state: string; text: string }>>({});
+  const [log, setLog] = useState<string[]>([]);
+
+  useEffect(() => {
+    sshHosts()
+      .then(setHosts)
+      .catch(() => setHosts([]));
+  }, []);
+
+  const check = async () => {
+    setBusy(true);
+    setError(undefined);
+    try {
+      setProbe(await sshProbe(host.trim()));
+    } catch (e) {
+      setProbe(undefined);
+      setError(messageOf(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const install = async () => {
+    setStep("install");
+    setStates({});
+    setLog([]);
+    setError(undefined);
+    const channel = new Channel<InstallLine>();
+    channel.onmessage = (line) => {
+      if (line.kind === "step") {
+        setStates((s) => ({ ...s, [line.step]: { state: line.state, text: line.text } }));
+      } else {
+        setLog((l) => [...l.slice(-400), line.line]);
+      }
+    };
+    try {
+      const done = await nodeInstall(
+        host.trim(),
+        {
+          transport: "address",
+          listenHost: listen.trim(),
+          port: Number(port),
+          selfUpdate,
+          linger,
+        },
+        channel,
+      );
+      props.onInstalled(done.list);
+    } catch (e) {
+      setError(messageOf(e));
+    }
+  };
+
+  const help = probe ? authHelp(probe) : undefined;
+  const stop = probe?.facts ? blocker(probe.facts) : undefined;
+  const portOk = /^\d{1,5}$/.test(port) && Number(port) > 0 && Number(port) < 65536;
+
+  return (
+    <div class="ws-ap ssh-wizard" id="ssh-wizard" data-step={step}>
+      <div class="ws-ap-top">
+        <h1>Install a node on a server</h1>
+        <p class="ws-faint">
+          {step === "server"
+            ? "1 of 3 · The server: an alias of ~/.ssh/config, or user@host. The app signs in with your SSH key and agent."
+            : step === "connect"
+              ? "2 of 3 · How this app reaches the node."
+              : "3 of 3 · Installing. Each step checks first, so it can run again."}
+        </p>
+      </div>
+
+      {step === "server" ? (
+        <form
+          class="ws-ap-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void check();
+          }}
+        >
+          <label class="ws-ap-field">
+            <span class="ws-ap-lbl">SSH host</span>
+            <input
+              id="ssh-host"
+              class="ws-ap-input"
+              list="ssh-hosts"
+              value={host}
+              placeholder="kodel-box, or deploy@build-1.example.com:2222"
+              autocomplete="off"
+              spellcheck={false}
+              onInput={(e) => {
+                setHost((e.target as HTMLInputElement).value);
+                setProbe(undefined);
+              }}
+            />
+            <datalist id="ssh-hosts">
+              {hosts.map((h) => (
+                <option key={h} value={h} />
+              ))}
+            </datalist>
+          </label>
+          {error ? <p class="bad">{error}</p> : null}
+          {probe && help ? (
+            <div class="ssh-help" id="ssh-help" data-auth={probe.auth}>
+              <b>{help.title}</b>
+              <p>{help.text}</p>
+              {help.fix ? (
+                <Command host={host.trim()} terminal={probe.terminal} fix={help.fix} />
+              ) : null}
+              {help.next ? (
+                <Command host={host.trim()} terminal={probe.terminal} fix={help.next} />
+              ) : null}
+              {probe.auth === "host_unknown" ? (
+                <button
+                  type="button"
+                  class="ws-btn primary"
+                  id="ssh-trust"
+                  disabled={busy}
+                  onClick={() => {
+                    setBusy(true);
+                    sshTrustHost(host.trim())
+                      .then((t) => (t.trusted ? check() : undefined))
+                      .catch((e: unknown) => setError(messageOf(e)))
+                      .finally(() => setBusy(false));
+                  }}
+                >
+                  Check its key…
+                </button>
+              ) : null}
+              {probe.detail ? <p class="ws-faint ssh-detail">ssh: {probe.detail}</p> : null}
+              {help.fix && probe.agent !== "" ? (
+                <p class="ws-faint ssh-detail">The app uses the SSH agent at {probe.agent}.</p>
+              ) : null}
+            </div>
+          ) : null}
+          {probe?.facts ? (
+            <div class="ssh-facts" id="ssh-facts">
+              <ul>
+                {factLines(probe.facts).map((line) => (
+                  <li key={line}>{line}</li>
+                ))}
+              </ul>
+              {stop ? <p class="bad">{stop}</p> : null}
+            </div>
+          ) : null}
+          <div class="ws-ap-acts">
+            <span />
+            <span class="node-pair-btns">
+              <button type="button" class="ws-btn" onClick={props.onCancel}>
+                Cancel
+              </button>
+              {probe?.facts && !stop ? (
+                <button
+                  type="button"
+                  class="ws-btn primary"
+                  id="ssh-next"
+                  onClick={() => setStep("connect")}
+                >
+                  Next
+                </button>
+              ) : (
+                <button
+                  type="submit"
+                  class="ws-btn primary"
+                  id="ssh-check"
+                  disabled={busy || host.trim() === ""}
+                >
+                  {busy ? "Checking…" : probe ? "Check again" : "Check"}
+                </button>
+              )}
+            </span>
+          </div>
+        </form>
+      ) : step === "connect" ? (
+        <form
+          class="ws-ap-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void install();
+          }}
+        >
+          <div class="ssh-way" data-on="false" title="Comes with the next version of the app">
+            <b>Through SSH</b>
+            <span class="ws-faint">
+              The node listens only on the server; the app reaches it over SSH. Coming next.
+            </span>
+          </div>
+          <div class="ssh-way" data-on="true">
+            <b>At an address of a private network</b>
+            <span class="ws-faint">
+              The node listens at an address you reach from here (a Tailscale or WireGuard address,
+              a LAN), and this app pairs with it.
+            </span>
+            <div class="node-pair-two">
+              <label class="ws-ap-field">
+                <span class="ws-ap-lbl">Address on the server</span>
+                <input
+                  id="ssh-listen"
+                  class="ws-ap-input"
+                  value={listen}
+                  placeholder="100.101.102.103"
+                  spellcheck={false}
+                  onInput={(e) => setListen((e.target as HTMLInputElement).value)}
+                />
+              </label>
+              <label class="ws-ap-field">
+                <span class="ws-ap-lbl">Port</span>
+                <input
+                  id="ssh-port"
+                  class="ws-ap-input"
+                  value={port}
+                  inputmode="numeric"
+                  onInput={(e) => setPort((e.target as HTMLInputElement).value)}
+                />
+              </label>
+            </div>
+            <p class="ssh-warn">
+              Protect the channel to the node yourself: a private network (Tailscale, WireGuard,
+              ZeroTier) or a TLS proxy. Never open the node's port to the internet without one.
+            </p>
+          </div>
+          <label class="ssh-check">
+            <input
+              type="checkbox"
+              checked={selfUpdate}
+              onChange={(e) => setSelfUpdate((e.target as HTMLInputElement).checked)}
+            />
+            Update the node from this app's channel
+          </label>
+          <label class="ssh-check">
+            <input
+              type="checkbox"
+              checked={linger}
+              onChange={(e) => setLinger((e.target as HTMLInputElement).checked)}
+            />
+            Keep it running while I am logged out (linger)
+          </label>
+          {!linger ? (
+            <p class="ssh-warn">
+              Without linger the node stops when your last session on the server ends: tasks do not
+              go on while the laptop is closed.
+            </p>
+          ) : null}
+          <div class="ws-ap-acts">
+            <span />
+            <span class="node-pair-btns">
+              <button type="button" class="ws-btn" onClick={() => setStep("server")}>
+                Back
+              </button>
+              <button
+                type="submit"
+                class="ws-btn primary"
+                id="ssh-install"
+                disabled={!listenOk(listen.trim()) || !portOk}
+              >
+                Install…
+              </button>
+            </span>
+          </div>
+        </form>
+      ) : (
+        <div class="ws-ap-form">
+          <ol class="ssh-steps" id="ssh-steps">
+            {STEPS.filter((s) => s.step !== "linger" || linger).map((s) => {
+              const at = states[s.step];
+              return (
+                <li key={s.step} data-step={s.step} data-state={at?.state ?? "wait"}>
+                  <span class="ssh-mark">
+                    {at === undefined
+                      ? "·"
+                      : at.state === "ok"
+                        ? "✓"
+                        : at.state === "warn"
+                          ? "!"
+                          : at.state === "fail"
+                            ? "✕"
+                            : "…"}
+                  </span>
+                  <span class="ws-pt">
+                    <span class="ws-pn">{s.name}</span>
+                    {at && at.text !== "" && at.text !== s.name ? (
+                      <span class="ws-ps">
+                        {at.state === "warn" ? (
+                          <>
+                            Run on the server: <code>{at.text}</code>
+                          </>
+                        ) : (
+                          at.text
+                        )}
+                      </span>
+                    ) : null}
+                  </span>
+                </li>
+              );
+            })}
+          </ol>
+          {log.length > 0 ? (
+            <details class="ssh-log">
+              <summary>Log</summary>
+              <pre>{log.join("\n")}</pre>
+            </details>
+          ) : null}
+          {error ? (
+            <p class="bad" id="ssh-error">
+              {error}
+            </p>
+          ) : null}
+          <div class="ws-ap-acts">
+            <span />
+            <span class="node-pair-btns">
+              {error ? (
+                <>
+                  <button type="button" class="ws-btn" onClick={() => setStep("connect")}>
+                    Back
+                  </button>
+                  <button
+                    type="button"
+                    class="ws-btn primary"
+                    id="ssh-retry"
+                    onClick={() => void install()}
+                  >
+                    Try again
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  class="ws-btn"
+                  onClick={() => {
+                    void nodeInstallCancel();
+                  }}
+                >
+                  Stop
+                </button>
+              )}
+            </span>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

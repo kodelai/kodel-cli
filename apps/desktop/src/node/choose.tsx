@@ -8,8 +8,8 @@
 import { Icon } from "@kodel-ai/ui";
 import { useState } from "preact/hooks";
 import type { NodesAnswer } from "../bridge.ts";
+import { AddNode } from "./add-node.tsx";
 import { type NodeCounts, whereOf } from "./menu.ts";
-import { PairScreen } from "./picker.tsx";
 
 export function ChooseNode(props: {
   list: NodesAnswer;
@@ -23,9 +23,9 @@ export function ChooseNode(props: {
   const [pairing, setPairing] = useState(false);
   if (pairing) {
     return (
-      <PairScreen
+      <AddNode
         pair={props.pair}
-        onPaired={props.onPaired}
+        onAdded={props.onPaired}
         onCancel={() => setPairing(false)}
         drag={props.drag}
       />
