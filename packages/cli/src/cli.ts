@@ -3565,12 +3565,29 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         },
         platform: env.platform ?? process.platform,
       });
-      const liveUsers = async (r: WorkspaceRecord) => liveUsersAmong(r, await occupants());
+      // Who works there that cannot be told is not "nobody": refused, unless the person removes it anyway (--force),
+      // as the window's removal does.
+      let unreadable: string | undefined;
+      const liveUsers = async (r: WorkspaceRecord) => {
+        try {
+          return liveUsersAmong(r, await occupants());
+        } catch (error) {
+          unreadable = error instanceof Error ? error.message : String(error);
+          if (opts.force === true) return [];
+          throw new UserError(
+            `who works in workspace ${plain(id)} cannot be told (${plain(unreadable)}): end them first, or remove it anyway (--force)`,
+          );
+        }
+      };
       const live = await liveUsers(record);
       const branches = record.repos.map((r) => plain(r.branch.replace(/^refs\/heads\//, "")));
       await mustConfirm(
         `Remove workspace ${plain(id)} (${plain(record.path)})?${
           live.length > 0 ? ` ${live.map(workspaceUserLabel).join(", ")} still work there.` : ""
+        }${
+          unreadable === undefined
+            ? ""
+            : ` Who works there cannot be told (${plain(unreadable)}).`
         } ${
           opts.deleteBranch === true
             ? `Its branch ${branches.join(", ")} is deleted too, with commits not pushed.`
