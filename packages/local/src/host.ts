@@ -556,6 +556,48 @@ export function engineEnv(
   return env;
 }
 
+/**
+ * What a person should know at a gate about the reviews of the run (TASK-F8Y4): the findings the author rejected,
+ * the last reply to each standing, and the checks a person accepted after their last round.
+ */
+export function reviewNotes(
+  journal: readonly JournalRecord[],
+): { check_id: string; finding?: string; note: string }[] {
+  const rejected = new Map<string, { check_id: string; finding: string; note: string }>();
+  const engineQuestions = new Map<string, string>();
+  const accepted: { check_id: string; note: string }[] = [];
+  for (const record of journal) {
+    if (record.event === "agent_completed" && Array.isArray(record.replies)) {
+      for (const reply of record.replies as Record<string, unknown>[]) {
+        if (typeof reply.check !== "string" || typeof reply.finding !== "string") continue;
+        const key = `${reply.check} ${reply.finding}`;
+        if (reply.status === "rejected") {
+          rejected.set(key, {
+            check_id: reply.check,
+            finding: reply.finding,
+            note: `rejected by the author: ${String(reply.reason ?? "")}`,
+          });
+        } else rejected.delete(key);
+      }
+    } else if (record.event === "question_opened" && record.from === "engine") {
+      if (typeof record.check_id === "string")
+        engineQuestions.set(String(record.question), record.check_id);
+    } else if (record.event === "question_answered" && record.from === "engine") {
+      const check = engineQuestions.get(String(record.question));
+      const option = Array.isArray(record.answers)
+        ? (record.answers[0] as { option?: unknown } | undefined)?.option
+        : undefined;
+      if (check !== undefined && option === "accept") {
+        accepted.push({
+          check_id: check,
+          note: "accepted by the person after its last round, with findings open",
+        });
+      }
+    }
+  }
+  return [...rejected.values(), ...accepted];
+}
+
 /** What an agent says about the rounds of the checks judged in them when it hands a step in (TASK-F8Y4). */
 export interface StepRounds {
   recheck?: boolean;
@@ -4041,6 +4083,12 @@ export class LocalRun {
     }
     await this.withQuestionTexts(step);
     if ("waiting" in step && step.waiting.reason === "gate") {
+      const notes = reviewNotes(await this.host.store.readJournal(this.runId));
+      if (notes.length > 0) {
+        step.waiting.review_notes = notes;
+        step.waiting.tell_the_person +=
+          " Name the review notes (`review_notes`) too: findings the author rejected with the reason, and checks accepted after their last round.";
+      }
       const comments = await this.gateResults(step.waiting.node_slug);
       if (comments) step.waiting.results = comments.csv;
       const found = await this.changesSinceStart();

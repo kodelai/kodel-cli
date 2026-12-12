@@ -242,6 +242,18 @@ describe("TASK-F8Y4 the reviewer on the local host", () => {
     expect(second.prompt).toContain("missing test");
     expect(second.prompt).toContain("covered by e2e");
     expect(second.prompt).toContain("since-last-round.patch");
+    // the person sees at the gate what the author rejected
+    const gate = await run.nextStep();
+    expect("waiting" in gate && gate.waiting.review_notes).toEqual([
+      { check_id: "impl/agent#1", finding: "F1.1", note: "rejected by the author: covered by e2e" },
+    ]);
+    // and the report counts the rounds
+    const runReport = await run.report();
+    expect(runReport.checks.find((c) => c.check_id === "impl/agent#1")?.rounds).toMatchObject({
+      run: 2,
+      failed: 1,
+      rejected: [{ finding: "F1.1", reason: "covered by e2e" }],
+    });
     expect((seen[0] as Seen).prompt).not.toContain("<<<LAST ROUND");
   });
 });

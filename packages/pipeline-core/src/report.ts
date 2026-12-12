@@ -101,6 +101,19 @@ export interface CheckReport {
   params_changes: number;
   /** How the result right after such a change ended. */
   after_change: { passed: number; failed: number };
+  /**
+   * For a check judged in rounds (`kind: agent`, TASK-F8Y4): the rounds its reviewer ran, how many failed, how
+   * often the author stopped them, the findings the author rejected (with the reason), and what the person
+   * answered when the rounds ran out.
+   */
+  rounds?: {
+    run: number;
+    failed: number;
+    stopped_by_author: number;
+    findings: number;
+    rejected: { finding: string; reason: string }[];
+    person: { accept: number; round: number; back: number };
+  };
 }
 
 /** The size of the task, or why it is not known (no patch was kept for the run). */
@@ -336,6 +349,18 @@ export function summarizeRun(state: RunState, journal: JournalRecord[]): RunRepo
 
   const checks = new Map<string, CheckReport>();
   const lastHash = new Map<string, string>();
+  const questionChecks = new Map<string, string>();
+  const roundsOf = (row: CheckReport): NonNullable<CheckReport["rounds"]> => {
+    row.rounds ??= {
+      run: 0,
+      failed: 0,
+      stopped_by_author: 0,
+      findings: 0,
+      rejected: [],
+      person: { accept: 0, round: 0, back: 0 },
+    };
+    return row.rounds;
+  };
   const checkOf = (id: string, kind: string, node?: string): CheckReport => {
     let found = checks.get(id);
     if (!found) {
@@ -553,6 +578,15 @@ export function summarizeRun(state: RunState, journal: JournalRecord[]): RunRepo
         if (name !== undefined && attempt !== undefined) lastAgentStep = `${name}:${attempt}`;
         const found = name && attempt !== undefined ? attemptOf(name, attempt) : undefined;
         if (found && typeof record.summary === "string") found.summary = record.summary;
+        if (Array.isArray(record.replies)) {
+          for (const reply of record.replies as Record<string, unknown>[]) {
+            if (reply.status !== "rejected" || typeof reply.check !== "string") continue;
+            roundsOf(checkOf(reply.check, "agent", name)).rejected.push({
+              finding: String(reply.finding ?? ""),
+              reason: String(reply.reason ?? ""),
+            });
+          }
+        }
         break;
       }
       case "command_finished": {
@@ -563,6 +597,37 @@ export function summarizeRun(state: RunState, journal: JournalRecord[]): RunRepo
             ...(typeof record.exit === "number" ? { exit: record.exit } : {}),
             ...(typeof record.duration_ms === "number" ? { ms: record.duration_ms } : {}),
           };
+        }
+        break;
+      }
+      case "check_round": {
+        if (typeof record.check_id === "string") {
+          const rounds = roundsOf(checkOf(record.check_id, "agent", name));
+          if (record.stopped_by_author === true) rounds.stopped_by_author += 1;
+          else {
+            rounds.run += 1;
+            if (record.passed !== true) rounds.failed += 1;
+            if (typeof record.findings === "number") rounds.findings += record.findings;
+          }
+        }
+        break;
+      }
+      case "question_answered": {
+        if (record.from === "engine" && Array.isArray(record.answers)) {
+          const opened = questionChecks.get(String(record.question));
+          const option = (record.answers[0] as { option?: unknown } | undefined)?.option;
+          if (
+            opened !== undefined &&
+            (option === "accept" || option === "round" || option === "back")
+          ) {
+            roundsOf(checkOf(opened, "agent", name)).person[option] += 1;
+          }
+        }
+        break;
+      }
+      case "question_opened": {
+        if (record.from === "engine" && typeof record.check_id === "string") {
+          questionChecks.set(String(record.question), record.check_id);
         }
         break;
       }

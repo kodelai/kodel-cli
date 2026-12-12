@@ -198,6 +198,11 @@ export type NextStep =
         /** With `question`: what was asked, added by the host from the journal. */
         message?: string;
         questions?: Question[];
+        /**
+         * At a gate: the findings of checks judged in rounds that the author rejected, and the checks a person
+         * accepted after their last round, in this run (TASK-F8Y4); added by the host. Tell the person.
+         */
+        review_notes?: { check_id: string; finding?: string; note: string }[];
         /** With `pipeline_changed`: what the run was waiting for besides. */
         behind?: "gate" | "paused" | "step";
         pipeline_change?: PipelineChange;
