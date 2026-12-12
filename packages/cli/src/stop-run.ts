@@ -21,13 +21,14 @@ export const stopNodes = (state: RunState): string[] => [
   ...new Set(state.pauses.filter((p) => p.reason === "stop").map((p) => p.node)),
 ];
 
-/** Marks the run; a run already marked is answered as it is, with nothing written. */
-export async function stopRunAfterStep(
+/**
+ * Why the run is not marked, as `before` stands: another checkout's, over, or already marked. Nothing when it can be:
+ * the command asks the person between this and the write.
+ */
+export async function stopRefusal(
   run: StoppableRun,
-  options: { source?: DecidedVia } = {},
-): Promise<RunStopView> {
-  const before = await run.state();
-  const runId = before.runId;
+  before: RunState,
+): Promise<RunStopView | undefined> {
   const refused = (code: string, reason: string): RunStopView => ({
     status: "refused",
     code,
@@ -47,12 +48,26 @@ export async function stopRunAfterStep(
     );
   }
   if (before.stopAfterStep !== undefined) {
-    return { status: "already", run_id: runId, at: stopNodes(before) };
+    return { status: "already", run_id: before.runId, at: stopNodes(before) };
   }
+  return undefined;
+}
+
+/** Marks the run; a run already marked is answered as it is, with nothing written. */
+export async function stopRunAfterStep(
+  run: StoppableRun,
+  options: { source?: DecidedVia } = {},
+): Promise<RunStopView> {
+  const before = await run.state();
+  const runId = before.runId;
+  const early = await stopRefusal(run, before);
+  if (early !== undefined) return early;
   const decision = await run.stopAfterStep(
     options.source === undefined ? {} : { source: options.source },
   );
-  if (!decision.ok) return refused(decision.error.code, decision.error.message);
+  if (!decision.ok) {
+    return { status: "refused", code: decision.error.code, reason: decision.error.message };
+  }
   return {
     status: runStands(decision.state) ? "stopped" : "marked",
     run_id: runId,
