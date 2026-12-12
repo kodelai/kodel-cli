@@ -41,6 +41,7 @@ import {
   cannotHoldMessage,
   canonicalPipeline,
   capabilitiesOf,
+  checkIdOf,
   cleanExecutorText,
   clientOf,
   countLines,
@@ -224,6 +225,7 @@ import {
   REVIEW_DIR,
   REVIEWER_ENGINES,
   type ReviewerEngine,
+  readReviewAnswer,
   readRoundReport,
   reviewPrompt,
   reviewReportName,
@@ -1118,7 +1120,7 @@ export class LocalHost {
       const unnamed = this.spec.nodes.flatMap((n) =>
         n.checks.flatMap((c, i) =>
           c.kind === "agent" && typeof c.params.engine !== "string"
-            ? [`${n.slug}/agent#${i + 1}`]
+            ? [checkIdOf(n, i) ?? `${n.slug}/agent#${i + 1}`]
             : [],
         ),
       );
@@ -3818,7 +3820,10 @@ export class LocalRun {
     } catch (error) {
       return broken(`the project config could not be read for the reviewer: ${errorText(error)}`);
     }
-    const profile = found.engines?.[engine];
+    // A profile with no command (`worker: print`, a model and nothing else) says how a worker runs, not how to
+    // review: the built-in command of the engine reviews then.
+    const named = found.engines?.[engine];
+    const profile = named?.command !== undefined && named.command.length > 0 ? named : undefined;
     if (profile !== undefined && found.state !== "committed") {
       return broken(
         `the engine ${engine} of the reviewer is a profile of engines:, ${ENGINES_ONLY_AS_COMMITTED}`,
@@ -3864,8 +3869,22 @@ export class LocalRun {
       let carried: Parameters<typeof reviewPrompt>[0]["carried"];
       const carriedIds = new Set<string>();
       if (params.carry_findings === true && round > 1) {
-        const last = await readRoundReport(reportsDir, effect.node, effect.index, round - 1);
-        const checkId = `${effect.node}/agent#${effect.index + 1}`;
+        const last = await readRoundReport(
+          reportsDir,
+          effect.node,
+          effect.index,
+          round - 1,
+          state?.nodes[effect.node]?.visitId,
+        );
+        const spec =
+          state === undefined
+            ? undefined
+            : (await this.currentSpec(state).catch(() => undefined))?.nodes.find(
+                (n) => n.slug === effect.node,
+              );
+        const checkId =
+          (spec === undefined ? undefined : checkIdOf(spec, effect.index)) ??
+          `${effect.node}/agent#${effect.index + 1}`;
         const journal = await store.readJournal(this.runId);
         const handIn = [...journal]
           .reverse()
@@ -3911,7 +3930,7 @@ export class LocalRun {
       }
       const promptFile = join(copy, REVIEW_DIR, "prompt.md");
       const outFile = join(copy, REVIEW_DIR, "last-message.txt");
-      await writeFile(promptFile, redactText(prompt, this.host.rules));
+      await writeFile(promptFile, redactText(prompt, this.host.rules), { flag: "wx" });
       const model = typeof params.model === "string" ? params.model : undefined;
       const command =
         profile !== undefined
@@ -3946,7 +3965,9 @@ export class LocalRun {
       // file (an error it exits 0 on) is no answer at all, never the echo of the prompt.
       const text =
         profile === undefined && engine === "codex"
-          ? await readFile(outFile, "utf8").catch(() => undefined)
+          ? await readReviewAnswer(outFile, MAX_REVIEW_OUTPUT_BYTES).then((t) =>
+              t === undefined ? undefined : redactText(t, this.host.rules),
+            )
           : output.tail;
       if (text === undefined) {
         return broken(`the reviewer (${engine}) wrote no answer: ${output.tail.slice(-1000)}`);
@@ -3957,12 +3978,13 @@ export class LocalRun {
           `the reviewer (${engine}) printed no JSON report with rows: ${text.slice(-1000)}`,
         );
       }
-      const report = numberRows(found, round, carriedIds);
+      const report = redactDeep(numberRows(found, round, carriedIds), this.host.rules);
       const usage = extractUsage(output.tail);
+      const visit = state?.nodes[effect.node]?.visitId;
       await mkdir(reportsDir, { recursive: true });
       await writeFile(
         join(reportsDir, reviewReportName(effect.node, effect.attempt, effect.index, round)),
-        `${JSON.stringify({ v: 1, round, engine, tree, report, ...(usage === undefined ? {} : { usage }) }, null, 1)}\n`,
+        `${JSON.stringify({ v: 1, round, ...(visit === undefined ? {} : { visit }), engine, tree, report, ...(usage === undefined ? {} : { usage }) }, null, 1)}\n`,
       );
       return { kind: "review", report, ...(usage === undefined ? {} : { usage }) };
     } catch (error) {

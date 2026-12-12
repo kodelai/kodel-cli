@@ -511,6 +511,7 @@ export function formatReport(
         ...(used?.usd === undefined ? [] : [`$${used.usd.toFixed(4)}`]),
         ...(used?.input === undefined ? [] : [`${used.input} in`]),
         ...(used?.output === undefined ? [] : [`${used.output} out`]),
+        ...(used?.total === undefined ? [] : [`${used.total} tokens`]),
       ];
       const person = (["accept", "round", "back"] as const)
         .filter((k) => r.person[k] > 0)
