@@ -444,7 +444,10 @@ describe("t40 the dialog on a run with a fork", () => {
   });
 
   test("t40_paused_dialog_resumes_chosen_node", async () => {
-    const s = await connect((form) => {
+    const s = await connect((form, n) => {
+      // The resumed branch fails at once and may pause again before the answer is written: a second question can
+      // come in the same call. Only the first is answered.
+      if (n > 1) return { action: "cancel" };
       // the question is about one branch and says so, naming the other
       expect(form.message).toContain("paused (consecutive at ");
       expect(form.message).toContain("branch");
@@ -462,14 +465,19 @@ describe("t40 the dialog on a run with a fork", () => {
     expect((await run?.state())?.status).toBe("paused");
     expect((await run?.state())?.pauses).toHaveLength(2);
     const paused = await s.call("pipeline_next_step", { run_id: runId });
-    expect(s.forms).toHaveLength(1);
-    expect(paused.body.dialog).toMatchObject({ answer: "decided", what: "resumed the run" });
-    // one branch was resumed (the one the question named), the other is still paused
+    expect(s.forms.length).toBeGreaterThanOrEqual(1);
+    if (s.forms.length === 1) {
+      expect(paused.body.dialog).toMatchObject({ answer: "decided", what: "resumed the run" });
+    }
+    // one branch was resumed (the one the question named), the other is still paused; the resumed one fails again
+    // and may already be paused anew, so the journal says which was resumed
     const asked = /paused \(consecutive at ([bc])\)/.exec(s.forms[0]?.message ?? "")?.[1];
     expect(asked).toBeDefined();
-    const state = await run?.state();
-    expect(state?.pauses.map((p) => p.node)).toEqual([asked === "b" ? "c" : "b"]);
-    expect(await journalOf(runId)).toContain('"event":"run_resumed"');
+    const other = asked === "b" ? "c" : "b";
+    expect((await run?.state())?.pauses.map((p) => p.node)).toContain(other);
+    const journal = await journalOf(runId);
+    expect(journal).toContain(`"event":"run_resumed","reason":"consecutive","node":"${asked}"`);
+    expect(journal).not.toContain(`"event":"run_resumed","reason":"consecutive","node":"${other}"`);
     await run?.waitForRest(10_000);
     await s.close();
   });
