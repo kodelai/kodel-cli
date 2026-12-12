@@ -425,8 +425,11 @@ describe("the node's commands", () => {
 
 describe("an error nothing caught in the node", () => {
   test("review_node_crash_guard_logs_redacted_and_exits", () => {
-    for (const event of ["uncaughtException", "unhandledRejection"] as const) {
-      const before = new Set(process.listeners(event));
+    // Both events take a listener of one error; the overloads of `process.listeners` say it per event.
+    const listeners = (event: string) =>
+      process.listeners(event as "uncaughtException") as unknown as ((error: unknown) => void)[];
+    for (const event of ["uncaughtException", "unhandledRejection"]) {
+      const before = new Set(listeners(event));
       let err = "";
       const audit: string[] = [];
       const exits: number[] = [];
@@ -437,14 +440,14 @@ describe("an error nothing caught in the node", () => {
         audit: (line) => audit.push(line),
         exit: (code) => exits.push(code),
       });
-      const added = process.listeners(event).filter((l) => !before.has(l));
+      const added = listeners(event).filter((l) => !before.has(l));
       expect(added.length).toBe(1);
       const listener = added[0] as (error: unknown) => void;
       listener(new Error(`the call failed with ${SECRET}`));
       // A second error while it leaves says nothing more and does not exit twice.
       listener(new Error("again"));
       remove();
-      expect(process.listeners(event).filter((l) => !before.has(l))).toEqual([]);
+      expect(listeners(event).filter((l) => !before.has(l))).toEqual([]);
       expect(exits).toEqual([70]);
       expect(err).toContain("the node stops on an error nothing caught (exit 70)");
       expect(err).toContain("the call failed with");

@@ -73,7 +73,7 @@ describe("kodel workspace rm", () => {
       heartbeatMs: 0,
       environment: { KODEL_STATE_DIR: state },
     });
-    const started = await host.start({ pipeline: "one", task: "a task" });
+    const started = await host.start({ pipeline: "one", task: "a task", restart: false });
     writeFileSync(join(dir, ".kodel", "runs", started.run.runId, "state.json"), "{ not json");
     const folder = join(temp("kodel-wsrm-folder-"), "ws");
     mkdirSync(folder, { recursive: true });
