@@ -349,7 +349,7 @@ export function Conversation<V extends ConversationView>(props: {
                       <ManagerOptions
                         pre={pre}
                         engine={{ shown: current.engine ?? "agent" }}
-                        models={current.capabilities.setModel ? models : []}
+                        models={(chat.capabilities ?? current.capabilities).setModel ? models : []}
                         {...(model === undefined ? {} : { model })}
                         onModel={(model) => {
                           setPicked(model);
@@ -361,7 +361,8 @@ export function Conversation<V extends ConversationView>(props: {
                           );
                         }}
                         efforts={
-                          ops.setEffort !== undefined && current.capabilities.setEffort === true
+                          ops.setEffort !== undefined &&
+                          (chat.capabilities ?? current.capabilities).setEffort === true
                             ? (modelOf({ models }, model)?.efforts ?? [])
                             : []
                         }

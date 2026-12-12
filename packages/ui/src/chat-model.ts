@@ -4,7 +4,7 @@
  */
 
 import type { AgentView } from "@kodel-ai/node-client";
-import type { Effort, ModelChoice, SessionEvent } from "@kodel-ai/pipeline-core";
+import type { Effort, ModelChoice, SdkCapabilities, SessionEvent } from "@kodel-ai/pipeline-core";
 
 export interface ChatControls {
   /** The "Interrupt" button: the engine can end a turn, and the page may write. */
@@ -78,6 +78,11 @@ export interface ChatState {
   model?: string;
   /** The effort of the next turns, as the model. */
   effort?: Effort;
+  /**
+   * What the latest session can do, as it said when it started: the view the start answered with was read before the
+   * engine was up and says nothing yet.
+   */
+  capabilities?: SdkCapabilities;
 }
 
 export const EMPTY_CHAT: ChatState = { lines: [], working: false };
@@ -109,6 +114,7 @@ export function chatReduce(state: ChatState, e: SessionEvent): ChatState {
         ...(e.models === undefined ? {} : { models: e.models }),
         ...(e.model === undefined ? {} : { model: e.model }),
         ...(e.effort === undefined ? {} : { effort: e.effort }),
+        capabilities: e.capabilities,
       };
     case "session.model":
       return { ...state, model: e.model };
