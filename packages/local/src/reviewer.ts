@@ -197,6 +197,73 @@ export function extractReport(output: string): unknown {
   return undefined;
 }
 
+/** What one reviewer round used, as far as its engine says: claude's envelope, opencode's step events, codex's log. */
+export interface ReviewUsage {
+  usd?: number;
+  input?: number;
+  output?: number;
+}
+
+/** The usage a reviewer printed, or nothing when its output does not say. */
+export function extractUsage(output: string): ReviewUsage | undefined {
+  let usd: number | undefined;
+  let input: number | undefined;
+  let output_: number | undefined;
+  const add = (value: number | undefined, to: number | undefined) =>
+    value === undefined || !Number.isFinite(value) ? to : (to ?? 0) + value;
+  const num = (value: unknown) => (typeof value === "number" ? value : undefined);
+  const record = (value: unknown) =>
+    typeof value === "object" && value !== null ? (value as Record<string, unknown>) : undefined;
+  const fromEvent = (value: unknown) => {
+    const event = record(value);
+    if (event === undefined) return;
+    // claude: the one result envelope.
+    if (event.type === "result" || "total_cost_usd" in event) {
+      usd = add(num(event.total_cost_usd), usd);
+      const usage = record(event.usage);
+      input = add(
+        (num(usage?.input_tokens) ?? 0) +
+          (num(usage?.cache_read_input_tokens) ?? 0) +
+          (num(usage?.cache_creation_input_tokens) ?? 0),
+        input,
+      );
+      output_ = add(num(usage?.output_tokens), output_);
+      return;
+    }
+    // opencode: one `step_finish` event per model call.
+    const part = record(event.part);
+    if (event.type === "step_finish" || part?.type === "step-finish") {
+      usd = add(num(part?.cost), usd);
+      const tokens = record(part?.tokens);
+      const cache = record(tokens?.cache);
+      input = add((num(tokens?.input) ?? 0) + (num(cache?.read) ?? 0), input);
+      output_ = add((num(tokens?.output) ?? 0) + (num(tokens?.reasoning) ?? 0), output_);
+    }
+  };
+  try {
+    fromEvent(JSON.parse(output));
+  } catch {
+    for (const line of output.split("\n")) {
+      try {
+        fromEvent(JSON.parse(line));
+      } catch {
+        // not a line of JSON
+      }
+    }
+  }
+  // codex: "tokens used" and the number on its log's last lines.
+  const codex = /tokens used\s*:?\s*([\d,]+)/i.exec(output);
+  if (codex?.[1] !== undefined && input === undefined && output_ === undefined) {
+    input = Number(codex[1].replaceAll(",", ""));
+  }
+  const usage: ReviewUsage = {
+    ...(usd === undefined ? {} : { usd: Math.round(usd * 1e6) / 1e6 }),
+    ...(input === undefined ? {} : { input }),
+    ...(output_ === undefined ? {} : { output: output_ }),
+  };
+  return Object.keys(usage).length === 0 ? undefined : usage;
+}
+
 function jsonWithRows(text: string): unknown {
   const candidates: string[] = [];
   for (const match of text.matchAll(/```(?:json)?\s*([\s\S]*?)```/g)) {

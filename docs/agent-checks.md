@@ -212,7 +212,10 @@ The agent is told to name them to the person.
 
 The run report (`kodel report`, `manager_run_report`, `history_run_details`) has, per check judged in rounds,
 `rounds`: how many ran, how many failed, how often the author stopped them, the findings counted, the rejected
-findings with their reasons, and what the person answered (`accept`, `round`, `back`).
+findings with their reasons, what the person answered (`accept`, `round`, `back`), the seconds the reviewer
+ran over all rounds, and what it used (`usage`: USD, tokens in and out, summed over the rounds whose engine said:
+claude's envelope, opencode's step events, the token count of codex's log). Each `check_finished` of such a
+check carries the `usage` of its round, and the kept report of the round has it too.
 
 The journal has one `check_round` per round (the check id, the round, whether it passed, the finding ids) and the
 author's `recheck` and `replies` on `agent_completed`.

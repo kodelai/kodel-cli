@@ -49,7 +49,8 @@ The step goes to the phase `question`. `pipeline_next_step` answers `waiting` wi
 (`kodel answer <run>`, with `--node <slug>` when several steps wait). The agent tells the person what is asked,
 with the options and the recommendation, and ends its turn, as at a gate. It does not answer the question itself.
 
-There is no timeout: the step waits like a gate. Its heartbeat stops, and a waiting question is listed in
+There is no timeout: the step waits like a gate, and the run report counts the time from the question to its
+answer as waiting for a person, not as work of the step (`questions`: how many were asked, and the seconds they waited). Its heartbeat stops, and a waiting question is listed in
 `also_waiting` beside other decisions.
 
 What wakes whoever waits:

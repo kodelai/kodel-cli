@@ -8,6 +8,7 @@ import {
   parsePipeline,
   type RunEvent,
   type RunState,
+  summarizeRun,
 } from "../src";
 
 // TASK-F8Y4: a check judged in rounds (`kind: agent`) and questions to the person.
@@ -508,6 +509,54 @@ edges:
     expect(r2.journal.find((j) => j.event === "question_answered")).toMatchObject({
       reply: "go",
       answers: [{ question: "Q-1", option: "B", by: "person" }],
+    });
+  });
+});
+
+describe("TASK-F8Y4 the report of rounds and questions", () => {
+  test("key_report_counts_a_question_as_waiting_and_the_reviewer_by_round", () => {
+    const spec = pipeline();
+    let state: RunState | undefined;
+    const journal: JournalRecord[] = [];
+    const send = (event: RunEvent, now: number) => {
+      const result = decide(spec, state, event, now);
+      if (!result.ok) throw result.error;
+      state = result.state;
+      journal.push(...result.journal);
+      return result;
+    };
+    send(START, 0);
+    const asked = send({ type: "question_asked", message: "Which way?", questions: [] }, 10_000);
+    const id = asked.state.active[0]?.question?.id as string;
+    send(
+      { type: "question_answered", node: "impl", question: id, answers: [], reply: "A" },
+      70_000,
+    );
+    send({ type: "agent_completed", node: "impl", attempt: 1 }, 80_000);
+    send(
+      {
+        type: "check_finished",
+        node: "impl",
+        attempt: 1,
+        index: 0,
+        passed: true,
+        reason: "",
+        findings: [],
+        duration_ms: 4_000,
+        usage: { usd: 0.0125, input: 1_000, output: 200 },
+      },
+      84_000,
+    );
+    const report = summarizeRun(state as RunState, journal);
+    // the minute the step waited for its answer is the person's, not work
+    expect(report.questions).toEqual({ asked: 1, waiting_s: 60 });
+    expect(report.nodes.find((n) => n.node === "impl")?.seconds).toBe(24);
+    expect(report.waiting_s).toBe(60);
+    expect(report.checks.find((c) => c.kind === "agent")?.rounds).toMatchObject({
+      run: 1,
+      failed: 0,
+      seconds: 4,
+      usage: { usd: 0.0125, input: 1_000, output: 200 },
     });
   });
 });

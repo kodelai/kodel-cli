@@ -15,6 +15,7 @@
  * can move.
  */
 import { type AttachmentClaim, type AttachmentType, attachmentRecordOf } from "./attachments";
+import type { ReviewUsage } from "./backend";
 import { canonicalNode, checkIdOf, type NodeForms, stableJson } from "./canonical";
 import { type ChangesRef, changesField, isTreeId, MAX_CHANGES_ERROR } from "./changes";
 import {
@@ -899,6 +900,8 @@ export type RunEvent =
       findings?: string[];
       /** The check could not judge (its reviewer is missing, timed out or said nothing usable): no round. */
       broken?: boolean;
+      /** For a check judged in rounds: what its reviewer used in this round, as far as its engine says. */
+      usage?: ReviewUsage;
     }
   /**
    * A person accepted another version of the pipeline for this run. The event is decided with the
@@ -2828,6 +2831,7 @@ class Machine {
           ...(event.command === undefined ? {} : { command: event.command }),
           ...(event.output === undefined ? {} : { output: event.output }),
           ...(event.output_error === undefined ? {} : { output_error: event.output_error }),
+          ...(event.usage === undefined ? {} : { usage: event.usage }),
           ...(event.passed ? {} : { reason: event.reason }),
         });
         const rounds = roundsOf(this.registry, check);

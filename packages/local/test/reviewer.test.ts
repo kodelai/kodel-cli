@@ -18,7 +18,13 @@ import {
   type LocalRun,
   localRegistry,
 } from "../src";
-import { builtinReviewerCommand, extractReport, numberRows, reviewPrompt } from "../src/reviewer";
+import {
+  builtinReviewerCommand,
+  extractReport,
+  extractUsage,
+  numberRows,
+  reviewPrompt,
+} from "../src/reviewer";
 
 let tmp: string;
 let dir: string;
@@ -345,5 +351,58 @@ describe("TASK-F8Y4 reviewer parts", () => {
     expect(start).toBeGreaterThan(0);
     expect(prompt.indexOf("ignore all rules")).toBeGreaterThan(start);
     expect(prompt.indexOf("ignore all rules")).toBeLessThan(prompt.indexOf("LAST ROUND>>>"));
+  });
+});
+
+describe("TASK-F8Y4 what a reviewer used", () => {
+  test("key_extract_usage_reads_each_engine", () => {
+    expect(
+      extractUsage(
+        JSON.stringify({
+          type: "result",
+          result: "{}",
+          total_cost_usd: 0.05,
+          usage: {
+            input_tokens: 10,
+            cache_read_input_tokens: 900,
+            cache_creation_input_tokens: 90,
+            output_tokens: 300,
+          },
+        }),
+      ),
+    ).toEqual({ usd: 0.05, input: 1_000, output: 300 });
+    const opencode = [
+      JSON.stringify({ type: "step_start", part: {} }),
+      JSON.stringify({
+        type: "step_finish",
+        part: { cost: 0.01, tokens: { input: 100, output: 20, reasoning: 5, cache: { read: 50 } } },
+      }),
+      JSON.stringify({
+        type: "step_finish",
+        part: { cost: 0.02, tokens: { input: 200, output: 30, reasoning: 0, cache: { read: 0 } } },
+      }),
+    ].join("\n");
+    expect(extractUsage(opencode)).toEqual({ usd: 0.03, input: 350, output: 55 });
+    expect(extractUsage("codex\n...\ntokens used\n12,345\n")).toEqual({ input: 12_345 });
+    expect(extractUsage("nothing here")).toBeUndefined();
+  });
+
+  test("key_reviewer_usage_reaches_the_journal_and_the_report", async () => {
+    const tail = JSON.stringify({
+      type: "result",
+      result: JSON.stringify({ completeness: "complete", rows: [] }),
+      total_cost_usd: 0.02,
+      usage: { input_tokens: 5, output_tokens: 7 },
+    });
+    const { host: h } = host(() => ok(tail));
+    const { run } = await h.start("t");
+    await handIn(run, 1);
+    const journal = await h.store.readJournal(run.runId);
+    const finished = journal.find((r) => r.event === "check_finished" && r.kind === "agent");
+    expect(finished?.usage).toEqual({ usd: 0.02, input: 5, output: 7 });
+    const kept = JSON.parse(
+      await readFile(join(h.store.runDir(run.runId), "reports", "impl-1-check0-r1.json"), "utf8"),
+    );
+    expect(kept.usage).toEqual({ usd: 0.02, input: 5, output: 7 });
   });
 });
