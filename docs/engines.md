@@ -18,6 +18,13 @@ it is taken up again.
 Everything below describes what runs once it is on; the code and its tests come with the change that
 adds engine steps (TASK-NNR3), with the flag off.
 
+The reviewer of a check of kind `agent` (`docs/agent-checks.md`) is started by the host in this build all the
+same. It is not an engine step: it produces no work of the run, only a report that the host reads. What keeps
+engine steps off does not reach it. It runs on a copy of the handed-in tree without `.git` and without the
+project's MCP or agent settings, so it is not a kodel client and cannot change the author's files. The built-in
+engines (`claude`, `codex`, `opencode`) are started read-only with no MCP server, and a profile of `engines:` is
+used only as committed, so the author's shell cannot pick the judge's command.
+
 ## The profile
 
 A profile is a block of `engines:` in the project config (`.kodel/config.yaml`). It is the person's

@@ -8,8 +8,19 @@
 #       command - the engine runs `command`
 #       human   - waits for a human decision, outcome `approved` or `rejected`
 #   * `checks` verify the result of the node. They run in order and stop at the first failure.
-#     Check kinds: diff, command, result. Each may set `on_fail` (an edge label, default `failed`).
+#     Check kinds: diff, command, result, agent. Each but `agent` may set `on_fail` (an edge label,
+#     default `failed`).
 #     `diff` takes `paths` and a `mode` (changed | changed_only | only | unchanged).
+#   * `agent`: the host runs a reviewer on a copy of the step's work and judges its rows in rounds; a
+#     failed round goes back to the same step, and the person decides when the rounds run out
+#     (docs/agent-checks.md). Instead of the `review` node below, `impl` could carry:
+#       - kind: agent
+#         prompt: "Review the change against the plan in docs/plans/{{task.slug}}.md."
+#         engine: codex              # another engine than the run's; absent: the run's own
+#         max_rounds: 3              # less than max_attempts: every round is an attempt
+#         carry_findings: true       # later rounds see the last findings, the replies and the new patch
+#         columns: { severity: { enum: [blocker, major, minor] }, location: location, description: text }
+#         fail_when: { severity: [blocker, major] }
 #   * Edges are taken when `when` equals the node's outcome label (default `passed`).
 #     A failed agent node with no matching edge is re-entered with the failure reason.
 #   * Text fields may use {{task}}, {{task.slug}}, {{run.slug}} (the name the agent gave the run, or one

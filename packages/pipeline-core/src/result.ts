@@ -247,21 +247,22 @@ export const MAX_REVIEW_REASON = 32 * 1024;
 
 /**
  * The verdict of a reviewer (`kind: agent`): judged like `result`, but a failure names every failing row
- * with its id, so the author can reply to each, and lists the ids of every row.
+ * with its id, so the author can reply to each, and lists those ids.
  */
 export function evaluateReview(
   report: ResultReport,
   params: Record<string, unknown>,
 ): CheckVerdict & { findings: string[] } {
-  const findings = report.rows
-    .map((row) => row.id)
-    .filter((id): id is string => typeof id === "string");
   const base = evaluateResult(report, params);
-  if (base.passed || report.completeness !== "complete") return { ...base, findings };
+  if (base.passed || report.completeness !== "complete") return { ...base, findings: [] };
   const failWhen = Object.entries((params.fail_when ?? {}) as Record<string, unknown[]>);
   const blocking = report.rows.filter((row) =>
     failWhen.every(([column, values]) => values.includes(row[column])),
   );
+  // The findings the author answers: the failing rows, the ones it is shown.
+  const findings = blocking
+    .map((row) => row.id)
+    .filter((id): id is string => typeof id === "string");
   let reason = `${blocking.length} blocking finding${blocking.length === 1 ? "" : "s"} (reply to each by its id):`;
   for (const row of blocking) {
     const line = `\n${JSON.stringify(row)}`;

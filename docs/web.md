@@ -393,7 +393,7 @@ without asking again. **Only what I choose** gives groups, in the words of the w
 | Read the code | the files and the git of the working copies (`manager_files`, `manager_git_*`, …) |
 | Create and change tasks | `task_create`, `task_update`, `task_publish` |
 | Propose pipelines and plugins | `pipeline_propose_change`, `manager_propose_plugin`: they wait for you to accept them |
-| Decide gates | `pipeline_decide_gate`, `pipeline_accept_change` |
+| Decide gates | `pipeline_decide_gate`, `pipeline_accept_change`, `pipeline_answer_question` |
 | Start work | `manager_start_task`, `manager_session_start`, `manager_session_send` |
 | Stop work | `manager_stop_agent`, `manager_session_stop` |
 | Run the project's commands | `manager_run_command` |

@@ -218,7 +218,8 @@ describe("TASK-F8Y4 the reviewer on the local host", () => {
     const reason = state.nodes.impl?.lastFailure?.reason ?? "";
     for (const id of ["F1.1", "F1.2", "F1.3", "F1.4"]) expect(reason).toContain(id);
     expect(state.nodes.impl?.lastFindings).toEqual({
-      "impl/agent#1": ["F1.1", "F1.2", "F1.3", "F1.4", "F1.5"],
+      // the failing rows: the minor one is shown nowhere and needs no reply
+      "impl/agent#1": ["F1.1", "F1.2", "F1.3", "F1.4"],
     });
     const reports = await readdir(join(h.store.runDir(run.runId), "reports"));
     expect(reports).toContain("impl-1-check0-r1.json");

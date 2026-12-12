@@ -315,6 +315,33 @@ ${nodeExtra}
     expect(() => h.send(START)).toThrow(/author_can_stop: false/);
   });
 
+  test("a failed round stays in its step even when the node has an edge for failed", () => {
+    const spec = parsePipeline(`
+name: p
+nodes:
+  - slug: impl
+    kind: agent
+    prompt: Do the work.
+    checks:${REVIEW}
+  - slug: fix
+    kind: agent
+    prompt: Fix the build.
+  - slug: gate
+    kind: human
+    prompt: Look at it.
+edges:
+  - { from: impl, to: gate }
+  - { from: impl, to: fix, when: failed }
+  - { from: fix, to: impl }
+  - { from: gate, to: impl, when: rejected }
+`);
+    const h = host(spec, (round) => (round === 1 ? fail1 : pass));
+    h.send(START);
+    expect(h.state.trail).toEqual(["impl", "gate"]);
+    expect(h.state.nodes.impl).toMatchObject({ attempt: 2, status: "passed" });
+    expect(h.state.nodes.fix?.attempt ?? 0).toBe(0);
+  });
+
   test("key_round_counter_lives_per_visit", () => {
     const h = host(pipeline(), (round) => (round < 2 ? fail1 : pass));
     h.send(START);

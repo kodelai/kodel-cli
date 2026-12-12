@@ -357,6 +357,9 @@ export function liveClaim(run: NodeRun | undefined, now: number): StepClaim | un
   return claim !== undefined && now < claim.until ? claim : undefined;
 }
 
+/** The label of an attempt whose check failed a round: it never routes, the step is entered again. */
+export const ROUND_FAILED = "round_failed";
+
 /** The most finding ids a round keeps, and replies an agent hands in at once. */
 export const MAX_FINDING_IDS = 200;
 /** The longest reason of a rejected finding that is kept. */
@@ -1970,12 +1973,7 @@ class Machine {
 
   // outcomes and routing
 
-  private finish(
-    visit: Visit,
-    label: string,
-    failure: Feedback | undefined,
-    countsAsFailure = true,
-  ) {
+  private finish(visit: Visit, label: string, failure: Feedback | undefined) {
     const node = this.node(visit.node);
     const run = this.run(visit.node);
     this.s.active = this.s.active.filter((v) => v !== visit);
@@ -1990,9 +1988,7 @@ class Machine {
       delete run.declared;
     } else {
       run.status = "failed";
-      // A failed round of a check judged in rounds is the work going on, not a step stuck: its rounds,
-      // and the person's question after the last, bound it instead.
-      if (this.handler(node).automaticFailures && countsAsFailure) run.consecutiveFailures += 1;
+      if (this.handler(node).automaticFailures) run.consecutiveFailures += 1;
       run.lastFailure = failure;
     }
     this.log("node_finished", {
@@ -3630,7 +3626,38 @@ class Machine {
       );
       return;
     }
-    this.finish(visit, check.on_fail, failure, false);
+    this.reworkRound(visit, failure);
+  }
+
+  /**
+   * A failed round goes back to the same step, whatever edges the node has: an edge for `failed` (a command
+   * check's) is not the way out of a round. The attempt is journaled as failed, and the step entered again.
+   */
+  private reworkRound(visit: Visit, failure: Feedback) {
+    const node = this.node(visit.node);
+    const run = this.run(visit.node);
+    this.s.active = this.s.active.filter((v) => v !== visit);
+    run.outcome = ROUND_FAILED;
+    run.status = "failed";
+    run.lastFailure = failure;
+    delete visit.heartbeatAt;
+    delete run.gateComments;
+    this.log("node_finished", {
+      node: node.slug,
+      attempt: visit.attempt,
+      outcome: ROUND_FAILED,
+      status: run.status,
+      ...this.forkFields(visit.fork),
+      source: failure.source,
+      reason: failure.reason,
+    });
+    this.proceed({
+      from: node.slug,
+      label: ROUND_FAILED,
+      to: node.slug,
+      rework: true,
+      ...(visit.fork === undefined ? {} : { fork: visit.fork }),
+    });
   }
 
   /** Whether the author's `recheck: false` may stop the rounds of every check that is judged in them. */
@@ -3884,17 +3911,12 @@ class Machine {
     ]
       .filter((part): part is string => part !== undefined)
       .join("\n\n");
-    this.finish(
-      visit,
-      check.on_fail,
-      {
-        source: `check:${check.kind}`,
-        reason,
-        check_id: checkId,
-        ...(failure?.round === undefined ? {} : { round: failure.round }),
-      },
-      false,
-    );
+    this.reworkRound(visit, {
+      source: `check:${check.kind}`,
+      reason,
+      check_id: checkId,
+      ...(failure?.round === undefined ? {} : { round: failure.round }),
+    });
   }
 
   private restart(visit: Visit, ownerGone = false) {

@@ -11,6 +11,7 @@ decisions:
   agent:
     gate: false            # the agent may approve or reject a gate when the person tells it to
     pipeline_change: false # the agent may accept a change of a run's pipeline when told to
+    answer_question: false # the agent may answer a step's question when told to (never accept a check)
     cancel_run: false      # a manager may cancel a run when told to (never a worker or a server with no role)
     start_task: false      # a manager may start a task's run and agent when told to
     stop_agent: false      # a manager may stop the agent of a run when told to
@@ -132,6 +133,7 @@ and in the `tell_the_person` of the matching `waiting` answer:
 | --- | --- | --- |
 | `gate` | `pipeline_decide_gate` | approves or rejects the step a run waits at |
 | `pipeline_change` | `pipeline_accept_change` | accepts the change of the run's pipeline that waits, named by its `change_hash` |
+| `answer_question` | `pipeline_answer_question` | answers the question a step asks the person (`docs/questions.md`) |
 | `cancel_run` | `manager_cancel_run` | ends a run that will not go on as canceled (only on `kodel mcp --role manager`) |
 
 The agent is told to call a tool only when the person has said so in the chat, and to pass their words
@@ -152,6 +154,13 @@ with, the tools answer `waiting` and decide nothing; while the agent is applying
 started for it. The check is for the whole server, not per run: a form open for one run holds the agent's
 decisions on every run until it is answered. A state changed outside kodel is refused for the agent as
 for anyone: only `ack` accepts it, and that stays with the person.
+
+`pipeline_answer_question` takes the `run_id`, the step's `node_slug`, the open `question_id`, the option the
+person chose for each question (a question left out takes its recommendation), their `reply`, and their words as
+`instruction`. It is served on a manager and on a server with no role, never on a worker. When the engine asks
+because a check failed its last round (`docs/agent-checks.md`), `accept` is refused: accepting a check that still
+fails is a decision about trust, so it stays with the person, and the agent may only choose `round` or `back`. On
+the node's MCP access the tool needs the token's right to decide gates (`docs/web.md`).
 
 A decision made this way is written to the journal with `decided_by: agent` and the `instruction`
 (redacted like any other text; at most 1000 characters, and 2000 for the `reason`). `kodel report` lists such decisions, gates and accepted changes of the
