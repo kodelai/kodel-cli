@@ -23,7 +23,7 @@ export interface AnswerRun {
     node: string;
     question: string;
     reply?: string;
-    answers: { question: string; option?: string; comment?: string }[];
+    answers: { question: string; option?: string; other?: string }[];
     source?: DecidedVia;
   }): Promise<Decision>;
 }
@@ -86,14 +86,17 @@ export function createAnswerTools(source: AnswerSource): AnswerTools {
     if ("refused" in found) return { ok: false, message: found.refused };
     const { visit } = found;
     // A page is a person: every answer it gives is the person's, `accept` of the engine's question included.
-    const answers = completeAnswers(visit.question.questions, request.answers, "person").map(
-      (a) => ({
-        question: a.question,
-        option: a.option,
-        by: a.by === "default" ? ("default" as const) : ("person" as const),
-        ...(a.comment === undefined ? {} : { comment: a.comment }),
-      }),
-    );
+    const answers = completeAnswers(
+      visit.question.questions,
+      request.answers,
+      "person",
+      visit.question.from !== "engine",
+    ).map((a) => ({
+      question: a.question,
+      ...(a.option === undefined ? {} : { option: a.option }),
+      ...(a.other === undefined ? {} : { other: a.other }),
+      by: a.by === "default" ? ("default" as const) : ("person" as const),
+    }));
     return { ok: true, run, node: visit.node, check: { ok: true, node: visit.node, answers } };
   };
 

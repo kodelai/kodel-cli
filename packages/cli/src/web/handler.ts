@@ -502,7 +502,7 @@ const answerCheckBody = z.object({
       z.object({
         question: z.string().min(1).max(20),
         option: z.string().min(1).max(40).optional(),
-        comment: z.string().max(QUESTION_LIMITS.comment).optional(),
+        other: z.string().max(QUESTION_LIMITS.other).optional(),
       }),
     )
     .max(QUESTION_LIMITS.questions),
@@ -1643,9 +1643,9 @@ function projectRoutes(
           answers: body.answers.map((a) => ({
             question: a.question,
             ...(a.option === undefined ? {} : { option: a.option }),
-            ...(a.comment === undefined || cleanText(a.comment).trim() === ""
+            ...(a.other === undefined || cleanText(a.other).trim() === ""
               ? {}
-              : { comment: cleanText(a.comment) }),
+              : { other: cleanText(a.other) }),
           })),
           ...(isLocal(device) ? { source: "local" as const } : {}),
         };

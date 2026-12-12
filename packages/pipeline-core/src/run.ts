@@ -860,7 +860,7 @@ export type RunEvent =
       node: string;
       question: string;
       reply?: string;
-      answers: { question: string; option?: string; comment?: string }[];
+      answers: { question: string; option?: string; other?: string }[];
       byAgent?: AgentDecision;
       source?: DecidedVia;
     }
@@ -3886,7 +3886,13 @@ class Machine {
       );
     }
     const by = event.byAgent === undefined ? "person" : "agent";
-    const answers: QuestionAnswer[] = completeAnswers(open.questions, event.answers, by);
+    // The engine's question takes one of its options; the person's words for the author go in the reply.
+    const answers: QuestionAnswer[] = completeAnswers(
+      open.questions,
+      event.answers,
+      by,
+      open.from !== "engine",
+    );
     const reply = typeof event.reply === "string" && event.reply.trim() ? event.reply : undefined;
     const choice = open.from === "engine" ? answers[0]?.option : undefined;
     // Accepting a check that failed its last round is a decision about trust: a person's alone (D-12).
@@ -3949,12 +3955,8 @@ class Machine {
       return;
     }
     run.extraRounds = { ...run.extraRounds, [checkId]: (run.extraRounds?.[checkId] ?? 0) + 1 };
-    const comment = answers[0]?.comment;
     const reason = [
       failure?.reason ?? `the check ${checkId} failed`,
-      choice === ENGINE_OPTIONS.back && comment !== undefined
-        ? `The person: ${comment}`
-        : undefined,
       reply === undefined ? undefined : `The person: ${reply}`,
     ]
       .filter((part): part is string => part !== undefined)

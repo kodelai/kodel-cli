@@ -12,7 +12,7 @@ export const QUESTION_LIMITS = {
   label: 200,
   leads_to: 1_000,
   reply: 4_000,
-  comment: 2_000,
+  other: 2_000,
   questions: 10,
   minOptions: 2,
   maxOptions: 5,
@@ -53,12 +53,17 @@ export const shapeOf = (q: Question): QuestionShape => ({
   recommendation: q.recommendation,
 });
 
+/**
+ * The answer to one question: one of its options, or the person's own words instead (`other`, as "Other" in Claude
+ * Code). Exactly one of the two.
+ */
 export interface QuestionAnswer {
   question: string;
-  option: string;
+  option?: string;
+  /** The person's own answer, in place of every option. */
+  other?: string;
   /** `default`: the person left this question unanswered and the recommendation was taken. */
   by: "person" | "agent" | "default";
-  comment?: string;
 }
 
 /** Who opened a question: the agent of the step, or the engine when a check's rounds ran out. */
@@ -70,7 +75,7 @@ export const ENGINE_OPTIONS = {
   accept: "accept",
   /** One more round: the step goes back to its author with the findings. */
   round: "round",
-  /** One more round, with the person's comment for the author. */
+  /** One more round, with the person's words for the author (the answer's `reply`). */
   back: "back",
 } as const;
 
@@ -96,8 +101,8 @@ export function engineQuestion(checkId: string, round: number): Question {
       },
       {
         id: ENGINE_OPTIONS.back,
-        label: "Back to the step with a comment",
-        leads_to: "as one more round, with your comment for the author",
+        label: "Back to the step with your words",
+        leads_to: "as one more round, with what you write below for the author",
       },
     ],
     recommendation: ENGINE_OPTIONS.round,
@@ -182,15 +187,18 @@ export function validateMessage(raw: unknown): string {
 
 /**
  * The answers to a set of questions: every question gets one, the recommendation where the answer is missing
- * (`by: "default"`). An answer to an unknown question or with an unknown option is refused.
+ * (`by: "default"`). An answer names an option or gives the person's own words (`other`), never both; an answer to an
+ * unknown question or with an unknown option is refused, and so is `other` where it is not allowed (the engine's
+ * question, whose options are all there is).
  */
 export function completeAnswers(
   questions: readonly QuestionShape[],
-  given: readonly { question: string; option?: string; comment?: string }[],
+  given: readonly { question: string; option?: string; other?: string }[],
   by: "person" | "agent",
+  allowOther = true,
 ): QuestionAnswer[] {
   const known = new Map(questions.map((q) => [q.id, q]));
-  const seen = new Map<string, { option?: string; comment?: string }>();
+  const seen = new Map<string, { option?: string; other?: string }>();
   for (const answer of given) {
     const q = known.get(answer.question);
     if (q === undefined) {
@@ -199,25 +207,41 @@ export function completeAnswers(
     if (seen.has(answer.question)) {
       throw new KodelError("INVALID_ARGUMENTS", `question ${answer.question} is answered twice`);
     }
+    const other = answer.other?.trim() ? answer.other : undefined;
+    if (answer.option !== undefined && other !== undefined) {
+      throw new KodelError(
+        "INVALID_ARGUMENTS",
+        `question ${q.id} is answered with an option or with your own words, not both`,
+      );
+    }
     if (answer.option !== undefined && !q.options.includes(answer.option)) {
       throw new KodelError(
         "INVALID_ARGUMENTS",
         `question ${q.id} has no option ${answer.option} (it has ${q.options.join(", ")})`,
       );
     }
-    if (answer.comment !== undefined && answer.comment.length > QUESTION_LIMITS.comment) {
+    if (other !== undefined && !allowOther) {
       throw new KodelError(
         "INVALID_ARGUMENTS",
-        `the comment to ${q.id} is longer than ${QUESTION_LIMITS.comment} characters`,
+        `question ${q.id} takes one of its options (${q.options.join(", ")}); write your words in the reply`,
       );
     }
-    seen.set(answer.question, answer);
+    if (other !== undefined && other.length > QUESTION_LIMITS.other) {
+      throw new KodelError(
+        "INVALID_ARGUMENTS",
+        `the answer to ${q.id} is longer than ${QUESTION_LIMITS.other} characters`,
+      );
+    }
+    seen.set(answer.question, {
+      ...(answer.option === undefined ? {} : { option: answer.option }),
+      ...(other === undefined ? {} : { other }),
+    });
   }
   return questions.map((q) => {
     const given = seen.get(q.id);
-    const comment = given?.comment?.trim() ? { comment: given.comment } : {};
+    if (given?.other !== undefined) return { question: q.id, other: given.other, by };
     return given?.option !== undefined
-      ? { question: q.id, option: given.option, by, ...comment }
-      : { question: q.id, option: q.recommendation, by: "default" as const, ...comment };
+      ? { question: q.id, option: given.option, by }
+      : { question: q.id, option: q.recommendation, by: "default" as const };
   });
 }
