@@ -38,7 +38,11 @@ export interface GitAccess {
   write: string[];
   /** The run's branch, when one is opened: its files are in `write`. */
   branch?: BranchFiles;
-  /** Inside the area, kept read-only: the parts of a clone's `.git` the node made and later trusts. */
+  /**
+   * Kept read-only inside what is opened: the parts of a clone's `.git` the node made and later trusts, and the files
+   * that tell git where a worktree's repository is (the area's `.git` pointer, the worktree folder's `commondir`,
+   * `gitdir` and `config.worktree`).
+   */
   readOnly?: string[];
   /**
    * The area itself is read only, and only `write` is written: a workspace of clones (TASK-WS), whose root holds one
@@ -93,8 +97,25 @@ export function gitAccessOf(area: string): GitAccess {
   const write = [within(join(commonDir, "objects")), gitdir];
   const ref = /^ref:\s*(\S+)\s*$/m.exec(read(join(gitdir, "HEAD")) ?? "")?.[1];
   const branch = ref === undefined ? undefined : branchFilesOf(commonDir, ref);
-  return withBranch({ checkout: dirname(commonDir), write: existing(write) }, branch);
+  return withBranch(
+    {
+      checkout: dirname(commonDir),
+      write: existing(write),
+      readOnly: worktreePointers(dotGit, gitdir),
+    },
+    branch,
+  );
 }
+
+/**
+ * The files that say where a linked worktree's repository and configuration are: the area's `.git` pointer, and in
+ * the worktree's own folder `commondir`, `gitdir` and `config.worktree`. No commit writes them; the node and the
+ * person's own git read them later, so one the agent rewrote would point their git at the agent's configuration.
+ */
+const worktreePointers = (dotGit: string, gitdir: string): string[] => [
+  dotGit,
+  ...["commondir", "gitdir", "config.worktree"].map((name) => join(gitdir, name)),
+];
 
 const existing = (paths: (string | undefined)[]): string[] => [
   ...new Set(paths.filter((p): p is string => p !== undefined && existsSync(p))),
@@ -176,8 +197,11 @@ export function gitGrantFor(
 
 /**
  * A main checkout (its own `.git` folder, not a linked worktree): its hooks and config would run the agent's code later
- * as the person, so both stay read-only in every mode. A missing `hooks` folder is made first: a mount of a missing
- * path opens nothing, and the agent could then make the folder itself.
+ * as the person, so both stay read-only in every mode, and so do `commondir` and `config.worktree`, which would send
+ * the person's git to a configuration the agent wrote. The same holds for the git folders of its submodules
+ * (`.git/modules/...`). A missing `hooks` folder is made first: a mount of a missing path opens nothing, and the agent
+ * could then make the folder itself. A missing `commondir` or `config.worktree` cannot be made (git reads an empty one
+ * as broken): Seatbelt closes its path all the same, a mount cannot (`docs/sandbox.md`).
  */
 export function mainCheckoutReadOnly(area: string, access: GitAccess): string[] {
   if (access.checkout !== undefined || access.write.length > 0 || access.areaReadOnly === true) {
@@ -189,13 +213,44 @@ export function mainCheckoutReadOnly(area: string, access: GitAccess): string[] 
   } catch {
     return [];
   }
-  const hooks = join(ownGit, "hooks");
+  const out: string[] = [];
+  gitFolderReadOnly(ownGit, out, 0);
+  return out;
+}
+
+/** The most git folders of submodules kept read-only: a bound on what a planted tree of folders costs a start. */
+const MAX_MODULES = 64;
+const MODULE_DEPTH = 4;
+
+function gitFolderReadOnly(gitDir: string, out: string[], depth: number): void {
+  const hooks = join(gitDir, "hooks");
   try {
     mkdirSync(hooks, { recursive: true });
   } catch {
     // a file in its place: kept read-only as it is
   }
-  return [hooks, join(ownGit, "config")];
+  out.push(hooks, ...["config", "commondir", "config.worktree"].map((n) => join(gitDir, n)));
+  if (depth >= MODULE_DEPTH) return;
+  // A submodule's name may hold slashes (`modules/libs/a`): a folder with a `HEAD` is a git folder, else looked into.
+  const walk = (dir: string, level: number): void => {
+    let names: string[] = [];
+    try {
+      names = readdirSync(dir);
+    } catch {
+      return;
+    }
+    for (const name of names) {
+      if (out.length >= MAX_MODULES * 4) return;
+      const path = join(dir, name);
+      if (!lstatSync(path, { throwIfNoEntry: false })?.isDirectory()) continue;
+      if (lstatSync(join(path, "HEAD"), { throwIfNoEntry: false })?.isFile()) {
+        gitFolderReadOnly(path, out, depth + 1);
+      } else if (level < MODULE_DEPTH) {
+        walk(path, level + 1);
+      }
+    }
+  };
+  walk(join(gitDir, "modules"), 0);
 }
 
 /** A folder whose `.git` is not the pointer the node made: nothing is started in it. */
@@ -211,6 +266,7 @@ export function gitAccessOfRecord(record: WorkspaceRecord): GitAccess {
   const write: (string | undefined)[] = [];
   let checkout: string | undefined;
   let branch: BranchFiles | undefined;
+  const pointers: string[] = [];
   for (const repo of record.repos) {
     const dir = repo.clone_path === "." ? record.path : join(record.path, repo.clone_path);
     const dotGit = join(dir, ".git");
@@ -233,6 +289,7 @@ export function gitAccessOfRecord(record: WorkspaceRecord): GitAccess {
       return isSameOrInside(commonDir, canonical) ? canonical : undefined;
     };
     write.push(within(join(commonDir, "objects")), repo.gitdir);
+    pointers.push(...worktreePointers(dotGit, repo.gitdir));
     const files = branchFilesOf(commonDir, repo.branch);
     if (files !== undefined) {
       branch = {
@@ -243,7 +300,11 @@ export function gitAccessOfRecord(record: WorkspaceRecord): GitAccess {
     checkout ??= dirname(commonDir);
   }
   return withBranch(
-    { ...(checkout === undefined ? {} : { checkout }), write: existing(write) },
+    {
+      ...(checkout === undefined ? {} : { checkout }),
+      write: existing(write),
+      readOnly: pointers,
+    },
     branch,
   );
 }
@@ -272,6 +333,8 @@ function cloneAccessOf(record: WorkspaceRecord): GitAccess {
       const path = join(dotGit, sub);
       if (existsSync(path)) readOnly.push(canonicalPath(path));
     }
+    // Not there in a clone, and git reads them when they are: Seatbelt closes the path, a mount cannot.
+    readOnly.push(...["commondir", "config.worktree"].map((n) => join(canonicalPath(dotGit), n)));
   }
   return { write, readOnly, areaReadOnly: true };
 }

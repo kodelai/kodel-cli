@@ -193,7 +193,9 @@ console.log(r.path);`,
     // Of every clone of the workspace: the area of a session is the workspace's folder.
     expect(access.readOnly).toEqual(
       ["api", "web"].flatMap((name) =>
-        ["config", "hooks", "info", "objects/info"].map((p) => join(record.path, name, ".git", p)),
+        ["config", "hooks", "info", "objects/info", "commondir", "config.worktree"].map((p) =>
+          join(record.path, name, ".git", p),
+        ),
       ),
     );
     // A `.git` swapped for a link (to another clone, or anywhere) refuses the start.

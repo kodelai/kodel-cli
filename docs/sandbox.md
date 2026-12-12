@@ -69,9 +69,10 @@ bubblewrap or without user namespaces, Docker that does not answer, an image tha
 |---|---|---|
 | The working copy (the area): the run's worktree, a session's, or the main checkout of a run that has none | yes | yes |
 | A private home, `<state base>/sandbox/homes/<area>-<hash>` (`HOME`, `TMPDIR`, the XDG folders, and `CLAUDE_CODE_TMPDIR`: claude keeps its own temp files in `/tmp/claude-<uid>` otherwise, which is closed, and its Bash tool fails) | yes | yes |
-| The main checkout of a worktree | yes | no; of its `.git` only what a commit from the worktree writes: the objects, the worktree's own folder, the folder of the run's branch and its log |
-| `.git/hooks` and `.git/config` of a main checkout that is the area | yes | no |
-| A workspace of clones (`docs/workspaces.md`): its own folder | yes | no; each clone of its record is written, but for the `config`, `hooks`, `info` and `objects/info` of the clone's `.git` |
+| The main checkout of a worktree | yes | no; of its `.git` only what a commit from the worktree writes: the objects, the worktree's own folder (but for its `commondir`, `gitdir` and `config.worktree`), and the run's branch (below) |
+| The area's `.git` file, when the area is a linked worktree | yes | no |
+| `.git/hooks`, `.git/config`, `.git/commondir` and `.git/config.worktree` of a main checkout that is the area, and the same of the git folders of its submodules (`.git/modules/…`) | yes | no (on Linux a missing `commondir` or `config.worktree` stays open, below) |
+| A workspace of clones (`docs/workspaces.md`): its own folder | yes | no; each clone of its record is written, but for the `config`, `hooks`, `info`, `objects/info`, `commondir` and `config.worktree` of the clone's `.git` |
 | The folders of the programs on `PATH` that lie in the home folder, and what their links point to (`~/.local/bin/claude` → `~/.local/share/claude/versions/…`) | yes | no |
 | `read_paths`, `write_paths` | yes | `write_paths` |
 | The engine's own sign-in folder in the state base (below), for its engine only | yes | yes |
@@ -81,9 +82,41 @@ bubblewrap or without user namespaces, Docker that does not answer, an image tha
 | Every other unix socket (an SSH agent, `/var/run/docker.sock`), but name resolution and syslog | no | no |
 | Anything else of the machine (system folders, `/tmp` on macOS) | yes | no |
 
-On macOS the profile also closes `lsopen` (starting an app through LaunchServices, which runs outside the sandbox), Apple
+On macOS the profile also closes `lsopen` (starting an app through LaunchServices, which runs outside the sandbox),
+launchd jobs (`launchctl submit` or `bootstrap` would make a job that launchd starts outside the sandbox), Apple
 Events, the pasteboard and the terminals of the person (`/dev/ttys*`). On Linux the sandbox holds only the system
-folders and the opened ones: the rest of the file system is not there at all.
+folders and the opened ones: the rest of the file system is not there at all. It also has a PID namespace of its own
+with a fresh `/proc` (the host's `/proc` is never mounted: through `/proc/<pid>/root`, `cwd` and `environ` of another
+process of the user it would open every folder the mounts close), an IPC and a UTS namespace of its own, and a new
+session, so it has no controlling terminal to push keystrokes into (`TIOCSTI`). A host where bubblewrap cannot make a
+PID namespace with its own `/proc` is refused for `disk`.
+
+**A read-only path stays where it is.** Closing `.git/config` is not enough if the folder that holds it can be moved:
+`mv .git .git-old; mkdir .git; echo … > .git/config` would put the agent's configuration where the node and the
+person's git read it. So every folder between a writable folder and a read-only path in it, that writable folder
+included (the area, a clone, its `.git`, `.git/objects`), keeps its own entry: it cannot be renamed, removed or
+replaced, while what is inside stays writable. Seatbelt closes the entry itself (a `literal` rule); bubblewrap and
+docker mount each such folder on itself, and a mount point cannot be renamed. (Across mounts `mv` copies and removes
+instead: the agent may remove what is not a mount point, as it may anyway, but nothing it plants is read.) On Linux a
+read-only path that is a link is not mounted at all: the mount would follow it to whatever it names.
+
+**What a mount cannot close.** A mount needs a file to mount: a `commondir` or `config.worktree` that is not there
+cannot be kept from being made on Linux and under `docker` (git reads an empty or unreadable one as an error, so the
+node cannot put one there either). Seatbelt closes the path whether it exists or not. So on Linux an agent working in
+the main checkout (no worktree) or in a clone can still make `.git/commondir` and send the person's own git, later, to
+a configuration it wrote; the node's own reads of a workspace are pinned to the record's folders (`docs/workspaces.md`).
+
+**The run's branch.** Seatbelt opens the files of the run's branch one by one: its ref, the ref's lock and its log. A
+bind mount cannot (git renames the lock onto the ref, and a file mounted on its own cannot be replaced), so on Linux and
+under `docker` the folders of the branch are opened (`refs/heads/kodel`, `logs/refs/heads/kodel`) and every other entry
+in them is mounted read-only again: the branches of the other runs stay closed. A branch made after the start is not:
+mounts are fixed when the sandbox starts, so it stays writable to that sandbox, and an agent there can make new
+branches in that folder. One of the branch's files that the agent replaced with a link or a folder closes the branch at
+the next start rather than open what the link names.
+
+**Files the agent writes are read with care.** The area's `.git` file, the worktree's `HEAD`, `gitdir` and the marker of
+a private home are read without following a link and without waiting: a link in their place is read as nothing, and a
+FIFO would otherwise hold the node's thread forever.
 
 The folders of git are found from what an agent of the area can write (the area's `.git` file, the worktree's own
 folder in the main checkout), so none of it is trusted to name a folder: the worktree's folder must be
@@ -160,8 +193,16 @@ person's command: it refuses inside an agent's session.
 - **The network.** `disk` and `docker` leave it open: an agent reaches the internet and every port of the loopback,
   the node's own port 4317 included (it answers only a paired device or a token). Its own MCP endpoint answers its own
   token only.
-- **Processes.** Under `disk` an agent sees and may signal the processes of the user; under `docker` only its
-  container's.
+- **Processes.** Under `disk` on macOS an agent sees and may signal the processes of the user; on Linux only its own
+  (a PID namespace of its own); under `docker` only its container's.
+- **A stop's grace period on Linux.** The node stops a start with `SIGTERM` to its process group, then `SIGKILL`. Under
+  bubblewrap the sandboxed processes are in a session of their own, so only `bwrap` receives the `SIGTERM`; it dies, and
+  `--die-with-parent` kills the whole PID namespace. The tree still ends, but an engine or a check gets no `SIGTERM` to
+  clean up first.
+- **Docker and the engines of one area.** The container of an area mounts the sign-in folder of the engine that
+  started it and no other engine's. A command with no engine (a check, a manager's command) runs in the container its
+  area's engine made, and so reaches that engine's sign-in. A second engine in the same area is refused while another
+  process's session holds the container: replacing the container would stop the first engine.
 - **Its own sign-in.** The engine and the agent inside it share a process environment and a folder: an agent can read
   the token or the sign-in file of its own engine, and every agent of that engine on the machine uses the same one.
 - **Other working copies of the same project** are readable under `disk` (they lie in the main checkout, which is
@@ -173,6 +214,15 @@ person's command: it refuses inside an agent's session.
 - **A stop under `docker`** reaches the processes of a start by a mark in their environment; one that wiped its
   environment escapes it, and ends with the container.
 
+## Pushing with the node's token
+
+A run's commit is pushed with the node's token (`docs/code-host.md`) without reading anything of the run's repository but
+its objects: its config, the worktree's `commondir` and `config.worktree`, even its `.git` pointer, are the agent's to
+write, and a proxy, a CA, a TLS switch or a rewrite of the address there would hand the token over. So the commit is
+pushed from an empty bare repository of the node's that borrows the run's objects (`objects/info/alternates`), with the
+person's own git setup and hooks, submodules and `ext::` turned off. A push without a token still runs git in the
+worktree with that hardening, and so still takes `core.sshCommand` or a credential helper from the worktree's config.
+
 ## What the person sees
 
 `kodel agent doctor` says the mode, its backend or why it does not work, and for each engine whether it is signed in for
@@ -183,7 +233,8 @@ the sandbox. A start that the sandbox refuses says why in the agent's failure, a
 `m4ca_*` tests (decision TASK-M4CA): the policy, the Seatbelt profile and the bubblewrap argv, the registry block
 (`packages/local/test/sandbox-policy.test.ts`); the attack suite of Kodel Server on the real backend, each attack with a
 positive control (`packages/local/test/sandbox-attacks.test.ts`: the home's keys, the registry, `node.sock`, another
-project, writes outside, links, unix sockets, a planted `.git` pointer, a moved `HEAD` (`tws_*`); the loopback stays open by design); the docker argv and a real container
+project, writes outside, links, unix sockets, a planted `.git` pointer, a moved `HEAD` (`tws_*`), another run's branch and the links that would open one, a swapped
+`.git` folder and the pointers of a worktree (`review_left_*`); the loopback stays open by design); the docker argv and a real container
 (`packages/local/test/sandbox-docker.test.ts`); the leases of an area (`packages/local/test/sandbox-leases.test.ts`); the MCP endpoint of the holder (`packages/cli/test/mcp-bridge.test.ts`);
 the launcher (`packages/cli/test/sdk-launcher.test.ts`); `kodel agent login` (`packages/cli/test/agent-login.test.ts`);
 an sdk worker under `disk` on the built binary (`tests/e2e/sandbox-worker.test.ts`); and the working folder of a plugin

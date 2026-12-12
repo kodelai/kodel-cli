@@ -6,7 +6,8 @@
  *   1. `allow default` (network, processes and resources are not isolated: that is the mode);
  *   2. writing is closed everywhere;
  *   3. reading is closed in the trees of `denyRead` (the person's home, the state base);
- *   4. after that, the area, the private home and the opened folders are opened again;
+ *   4. after that, the area, the private home and the opened folders are opened again, and the read-only paths in
+ *      them and the folders that hold those (`fixed`, the entry itself) closed again;
  *   5. every unix socket is closed but name resolution and syslog: a socket such as `/var/run/docker.sock` lies in
  *      a readable system folder, and only this rule closes it (one in a closed tree, `node.sock` in the state base,
  *      is closed by the reading rule too).
@@ -49,6 +50,10 @@ export function buildSeatbeltProfile(policy: DiskPolicy): string {
   }
   if (policy.readOnly.length > 0) {
     lines.push(`(deny file-write* ${subpaths(policy.readOnly).join(" ")})`);
+  }
+  if (policy.fixed.length > 0) {
+    // The entry only, not what is inside: a rename of `.git` would carry its read-only `config` away with it.
+    lines.push(`(deny file-write* ${literals(policy.fixed).join(" ")})`);
   }
   if (policy.ancestors.length > 0) {
     lines.push(`(allow file-read-metadata ${literals(policy.ancestors).join(" ")})`);

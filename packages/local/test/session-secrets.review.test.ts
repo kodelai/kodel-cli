@@ -70,8 +70,7 @@ describe("review project secrets of a session", () => {
     expect(env.KODEL_STATE_DIR).toBeUndefined();
   });
 
-  // Bug (review 2026-12-11): the root test is a string prefix of an unnormalized cwd, so `<root>/../other` gets the root's secrets; enable with the fix
-  test.skip("review_session_secrets_a_folder_that_climbs_out_of_the_root_gets_nothing", () => {
+  test("review_session_secrets_a_folder_that_climbs_out_of_the_root_gets_nothing", () => {
     setSuppliedVariables([{ name: "TOKEN", root: "/work/p1", value: "secret-value-123456" }]);
     setWithheldVariables([{ name: "ACME", passUnder: ["/work/p1"] }]);
     expect(suppliedIn("/work/p1/../p2")).toEqual({});

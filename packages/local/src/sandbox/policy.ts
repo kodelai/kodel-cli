@@ -16,6 +16,7 @@ import {
   constants,
   existsSync,
   fstatSync,
+  lstatSync,
   openSync,
   readSync,
   realpathSync,
@@ -234,6 +235,13 @@ export interface DiskPolicy {
   allowRead: string[];
   /** Inside the opened folders, closed to writing again (last). */
   readOnly: string[];
+  /**
+   * The entries that hold a read-only path inside a writable folder, that folder included: they may not be renamed,
+   * removed or replaced, or the agent would move the read-only path aside with its folder and put its own in its place
+   * (`mv .git .git-old; mkdir .git; echo ... > .git/config`). What is inside them stays writable. Seatbelt closes the
+   * entry itself (`literal`); bubblewrap and docker mount each on itself, and a mount point cannot be renamed.
+   */
+  fixed: string[];
   /** The parents of the opened folders: metadata only (`getcwd`, `realpath`), no listing. */
   ancestors: string[];
   /**
@@ -342,6 +350,7 @@ export function buildDiskPolicy(input: DiskPolicyInput): DiskPolicy {
   const ancestors = [...new Set(opened.flatMap(ancestorsOf))].filter((p) => !opened.includes(p));
   const listable =
     input.platform === "darwin" ? [...new Set([dirname(area), dirname(privateHome)])] : [];
+  const readOnly = readOnlyPaths(input.platform, input.readOnly);
   return {
     platform: input.platform,
     stateBase,
@@ -351,7 +360,8 @@ export function buildDiskPolicy(input: DiskPolicyInput): DiskPolicy {
     denyRead,
     allowReadWrite,
     allowRead,
-    readOnly: canonical(input.readOnly, "read-only path"),
+    readOnly,
+    fixed: fixedEntries(readOnly, allowReadWrite),
     ancestors,
     listable,
     systemRead: input.platform === "linux" ? [...LINUX_SYSTEM_READ_PATHS] : [],
@@ -361,6 +371,39 @@ export function buildDiskPolicy(input: DiskPolicyInput): DiskPolicy {
         : [],
     engine,
   };
+}
+
+/**
+ * The read-only paths, canonical. On Linux a path whose last part is a link is dropped: a mount follows it, and the
+ * agent may have made `.git/config` a link to a file of the person, which the next start would then mount for it to
+ * read. Seatbelt only closes paths, so there a link is closed where it leads, as before.
+ */
+function readOnlyPaths(platform: DiskPlatform, paths: readonly string[] | undefined): string[] {
+  const out = (paths ?? []).map((p) => {
+    const path = assertSafePath(p, "read-only path");
+    if (platform === "darwin") return canonicalPath(path);
+    const parentOnly = canonicalParentPath(path);
+    try {
+      return lstatSync(parentOnly).isSymbolicLink() ? undefined : parentOnly;
+    } catch {
+      return parentOnly;
+    }
+  });
+  return [...new Set(out.filter((p): p is string => p !== undefined))];
+}
+
+/** Every folder from a read-only path's parent up to the top of the writable folders that hold it. */
+function fixedEntries(readOnly: readonly string[], writable: readonly string[]): string[] {
+  const covered = (dir: string) => writable.some((w) => isSameOrInside(w, dir));
+  const out = new Set<string>();
+  for (const path of readOnly) {
+    let dir = dirname(path);
+    while (covered(dir) && dir !== dirname(dir)) {
+      out.add(dir);
+      dir = dirname(dir);
+    }
+  }
+  return [...out];
 }
 
 /** `HOME`, `TMPDIR` and the XDG folders of a sandboxed process: all in its private home. */
