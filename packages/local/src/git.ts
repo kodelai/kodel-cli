@@ -243,9 +243,12 @@ export class GitSnapshotter implements Snapshotter {
       if (left <= 0) return Promise.reject(new DeadlineError());
       return git(full, this.root, env, input, left);
     };
+    if (deadline !== undefined && deadline.remainingMs() <= 0) throw new DeadlineError();
     if (
       !(await this.isRepo(deadline === undefined ? undefined : Math.max(deadline.remainingMs(), 1)))
     ) {
+      // A look cut short by the deadline is not an answer that this is no repository.
+      if (deadline !== undefined && deadline.remainingMs() <= 0) throw new DeadlineError();
       throw new Error(`the diff check needs a git repository, and ${this.root} is not inside one`);
     }
     // The listing is relative to the directory we are in; the index wants paths from the top of the
