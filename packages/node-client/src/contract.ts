@@ -1724,6 +1724,8 @@ export interface PipelineCheckSpec {
 export interface PipelineNodeSpec {
   slug: string;
   name?: string;
+  /** One line on what the step does, as the pipeline says it; absent when it says none. */
+  description?: string;
   kind: PipelineNodeKind;
   /** Kind-specific: `prompt`, `command`, `instructions`, `model`, `engine`, `fresh_context`, `outcomes`, `results`. */
   params: Record<string, unknown>;

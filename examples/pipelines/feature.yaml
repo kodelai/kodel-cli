@@ -7,6 +7,8 @@
 #       agent   - the coding agent works (needs `prompt`)
 #       command - the engine runs `command`
 #       human   - waits for a human decision, outcome `approved` or `rejected`
+#     Any node may also set `name` (a title for people) and `description` (one line, at most 200
+#     characters, on what the step does). Both are words for people: changing them redoes no work.
 #   * `checks` verify the result of the node. They run in order and stop at the first failure.
 #     Check kinds: diff, command, result, agent. Each but `agent` may set `on_fail` (an edge label,
 #     default `failed`).
@@ -45,6 +47,7 @@ defaults:
 
 nodes:
   - slug: plan
+    description: Writes the implementation plan the person approves before any code.
     kind: agent
     prompt: |
       Task: {{task}}

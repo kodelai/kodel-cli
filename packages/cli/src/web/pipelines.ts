@@ -88,6 +88,7 @@ export function specView(
       return {
         slug: node.slug,
         ...(node.name === undefined ? {} : { name: node.name }),
+        ...(node.description === undefined ? {} : { description: node.description }),
         kind: node.kind,
         params: node.params,
         checks: node.checks.map((c) => ({ kind: c.kind, on_fail: c.on_fail, params: c.params })),
