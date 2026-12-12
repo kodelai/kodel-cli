@@ -5217,7 +5217,8 @@ body:has(.ws) {
 .ws .tf-deep a:hover {
   color: var(--ws-ink);
 }
-.tf-flash {
+.tf-flash,
+[data-flash] {
   animation: tf-flash 1.2s ease;
 }
 @keyframes tf-flash {

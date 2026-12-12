@@ -318,7 +318,7 @@ describe("the task screen", () => {
     // A press on a comment in the card shows its place in the window.
     await first.click();
     await expect(
-      $(`${fileSel("/attachment:plan.md@1")} [data-block="9-9"].tf-flash`),
+      $(`${fileSel("/attachment:plan.md@1")} [data-block="9-9"][data-flash]`),
     ).toBeExisting();
     // Send back asks first: every comment, each opening its place, and an overall comment.
     await $("#tf-gate-reject").click();

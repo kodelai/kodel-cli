@@ -567,9 +567,10 @@ function useShowPlace(
     shown.current = place.seq;
     const target = el ?? root;
     target.scrollIntoView({ block: "center" });
-    target.classList.remove("tf-flash");
+    // An attribute, not a class: a render that changes the element's class (its comments arrive) keeps it.
+    target.removeAttribute("data-flash");
     void target.offsetWidth;
-    target.classList.add("tf-flash");
+    target.setAttribute("data-flash", "");
   }, [place?.seq, ready, mode]);
 }
 
