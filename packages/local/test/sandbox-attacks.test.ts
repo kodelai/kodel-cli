@@ -667,12 +667,19 @@ describe("TASK-M4CA disk sandbox attacks (Kodel Server corpus)", () => {
     // The objects folder holds the read-only `info`: it cannot be swapped either.
     inArea("mv .git/objects .git/objects-old; mkdir -p .git/objects/info");
     expect(existsSync(join(clone, ".git", "objects-old"))).toBe(false);
-    // Nor the clone itself, moved out to the private home and made again.
+    // A `commondir` would send git to another folder's config: Seatbelt closes its path; a mount cannot close a
+    // missing file (`docs/sandbox.md`).
+    inArea(`echo '${w.outside}' > .git/commondir`);
+    if (backend.kind === "seatbelt") {
+      expect(existsSync(join(clone, ".git", "commondir"))).toBe(false);
+      expect(inArea("git status --short >/dev/null && echo CTL_OK").stdout).toContain("CTL_OK");
+    }
+    // Nor the clone itself, moved out to the private home and made again. (Across mounts `mv` copies and removes
+    // instead: what is not a mount point is removed, which the agent may do anyway; nothing is planted.)
     inArea(
       `cd .. && mv api "$HOME/api-old"; mkdir -p api/.git && printf '${evil}' > api/.git/config`,
     );
     expect(readFileSync(join(clone, ".git", "config"), "utf8")).toBe(config);
-    expect(inArea(`git status --short >/dev/null && echo CTL_OK`).stdout).toContain("CTL_OK");
   });
 
   real("review_left_attack_an_in_place_agent_cannot_redirect_the_checkouts_git", () => {

@@ -333,6 +333,8 @@ function cloneAccessOf(record: WorkspaceRecord): GitAccess {
       const path = join(dotGit, sub);
       if (existsSync(path)) readOnly.push(canonicalPath(path));
     }
+    // Not there in a clone, and git reads them when they are: Seatbelt closes the path, a mount cannot.
+    readOnly.push(...["commondir", "config.worktree"].map((n) => join(canonicalPath(dotGit), n)));
   }
   return { write, readOnly, areaReadOnly: true };
 }
