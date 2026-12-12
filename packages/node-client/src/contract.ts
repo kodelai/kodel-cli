@@ -1855,12 +1855,14 @@ export interface PipelineNodeChange {
 
 /**
  * A change the form makes to the text: a value set or removed at a path (`["nodes", 2, "prompt"]`), a step added
- * after another, a step removed. The node applies it to the text, its comments kept, and checks the result.
+ * after another, a step removed or duplicated. The node applies it to the text, its comments kept, and checks the result.
  */
 export type PipelineEdit =
   | { op: "set"; path: (string | number)[]; value?: unknown }
   | { op: "add_step"; after: string; slug: string; kind: string }
-  | { op: "remove_step"; slug: string };
+  | { op: "remove_step"; slug: string }
+  /** A copy of a step right after it, under `as` or the first free `<slug>-copy`. */
+  | { op: "duplicate_step"; slug: string; as?: string };
 
 /** The engine's reading of a text the person edits: what is wrong, or the steps it makes. */
 export interface PipelineCheckView {

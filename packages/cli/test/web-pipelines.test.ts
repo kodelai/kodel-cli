@@ -137,6 +137,19 @@ describe("pe1 the pipelines through the node's API", () => {
     expect(changed).toMatchObject({ ok: true, changes: [{ slug: "write", changes: ["work"] }] });
   });
 
+  test("pscr_e_the_check_duplicates_a_step_from_the_form", async () => {
+    const { call } = await paired(await withPipelines());
+    const check = json(
+      await call("POST", "/pipelines/check", {
+        yaml: pipeline("review"),
+        edits: [{ op: "duplicate_step", slug: "write", as: "write-again" }],
+      }),
+    ).check;
+    expect(check.ok).toBe(true);
+    expect(check.yaml).toContain("  - slug: write-again\n    kind: agent\n    prompt: write it\n");
+    expect(check.yaml).toContain("{ from: write-again, to: look }");
+  });
+
   test("pe1_a_save_over_a_text_that_changed_is_refused_and_a_secret_is_never_written", async () => {
     const { call } = await paired(await withPipelines());
     await call("POST", "/pipelines", { yaml: pipeline("review") });

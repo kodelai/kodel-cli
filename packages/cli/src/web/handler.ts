@@ -408,6 +408,13 @@ const pipelineEdit = z.discriminatedUnion("op", [
     })
     .strict(),
   z.object({ op: z.literal("remove_step"), slug: z.string().regex(PIPELINE_NAME) }).strict(),
+  z
+    .object({
+      op: z.literal("duplicate_step"),
+      slug: z.string().regex(PIPELINE_NAME),
+      as: z.string().max(63).optional(),
+    })
+    .strict(),
 ]);
 const pipelineCheckBody = z
   .object({

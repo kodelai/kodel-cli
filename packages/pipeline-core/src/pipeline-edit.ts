@@ -27,7 +27,12 @@ export type PipelineEdit =
   /** A new step after `after`: the ways on from `after` that the step's success took now go through it. */
   | { op: "add_step"; after: string; slug: string; kind: string }
   /** Remove a step and every way to or from it; a step that led to it now leads where it led. */
-  | { op: "remove_step"; slug: string };
+  | { op: "remove_step"; slug: string }
+  /**
+   * A copy of a step right after it, under `as` or the first free `<slug>-copy`, `<slug>-copy-2`, ...: its lines as
+   * they are written, comments included, and the ways on from it go through the copy, as for `add_step`.
+   */
+  | { op: "duplicate_step"; slug: string; as?: string };
 
 const MAX_EDITS = 64;
 const SLUG = /^[a-z0-9][a-z0-9-]{0,62}$/;
@@ -182,37 +187,48 @@ function applyOne(text: string, edit: PipelineEdit): string {
     return { from: r[0], to: r[1], text: inline(to) };
   };
 
-  if (edit.op === "add_step") {
-    if (!SLUG.test(edit.slug)) {
-      throw refuse(`"${edit.slug}" cannot be a step's slug: lowercase letters, digits and dashes`);
+  if (edit.op === "add_step" || edit.op === "duplicate_step") {
+    const after = edit.op === "add_step" ? edit.after : edit.slug;
+    const at = nodes.items.findIndex((item) => slugOf(item) === after);
+    if (at < 0) throw refuse(`there is no step "${after}"`);
+    const taken = new Set(nodes.items.map(slugOf));
+    const slug =
+      edit.op === "add_step" ? edit.slug : (edit.as ?? freeSlug(`${edit.slug}-copy`, taken));
+    if (!SLUG.test(slug)) {
+      throw refuse(`"${slug}" cannot be a step's slug: lowercase letters, digits and dashes`);
     }
-    const at = nodes.items.findIndex((item) => slugOf(item) === edit.after);
-    if (at < 0) throw refuse(`there is no step "${edit.after}"`);
-    if (nodes.items.some((item) => slugOf(item) === edit.slug)) {
-      throw refuse(`a step "${edit.slug}" is already there`);
-    }
+    if (taken.has(slug)) throw refuse(`a step "${slug}" is already there`);
     if (nodes.flow) throw refuse("the nodes are written as a flow list; add the step in YAML");
     const item = nodes.items[at];
     const r = range(item);
     if (!r) throw refuse("the step has no place in the text; add the step in YAML");
-    const dash = " ".repeat(Math.max(0, columnOf(text, r[0]) - 2));
-    const fields = stepOf(edit.slug, edit.kind);
-    const block = fields
-      .map(([k, v], i) => `${dash}${i === 0 ? "- " : "  "}${k}: ${inline(v)}\n`)
-      .join("");
-    const after = endOfLine(text, r[2]);
-    const spaced = text.slice(after).startsWith("\n") || text.slice(after).startsWith("\r\n");
-    const changes: Splice[] = [{ from: after, to: after, text: spaced ? `\n${block}` : block }];
+    const block =
+      edit.op === "add_step" ? newStep(text, r, slug, edit.kind) : copiedStep(text, item, r, slug);
+    const end = endOfLine(text, r[2]);
+    const spaced = text.slice(end).startsWith("\n") || text.slice(end).startsWith("\r\n");
+    const changes: Splice[] = [{ from: end, to: end, text: spaced ? `\n${block}` : block }];
     // The ways on from `after` on its success now go through the new step.
-    const onward = edgeItems.filter((e) => field(e, "from") === edit.after && onSuccess(e));
+    const onward = edgeItems.filter((e) => field(e, "from") === after && onSuccess(e));
     const added = onward
       .map((e) => field(e, "to"))
       .filter((to): to is string => to !== undefined)
-      .map((to) => ({ from: edit.slug, to }));
-    for (const e of onward) changes.push(retarget(e, edit.slug));
-    if (onward.length === 0) added.push({ from: edit.after, to: edit.slug });
+      .map((to) => ({ from: slug, to }));
+    for (const e of onward) changes.push(retarget(e, slug));
+    if (onward.length === 0) added.push({ from: after, to: slug });
+    // A copy goes where its original goes on every other outcome (a failure, a rejection).
+    if (edit.op === "duplicate_step") {
+      for (const e of edgeItems) {
+        const to = field(e, "to");
+        const when = field(e, "when");
+        if (field(e, "from") === after && !onSuccess(e) && to !== undefined && when !== undefined) {
+          added.push({ from: slug, to, when });
+        }
+      }
+    }
     changes.push(...appendEdges(text, doc, edgeItems, added));
-    return splice(text, changes);
+    const out = splice(text, changes);
+    if (edit.op === "duplicate_step") checkCopy(out, item, slug);
+    return out;
   }
 
   // remove_step
@@ -235,6 +251,51 @@ function applyOne(text: string, edit: PipelineEdit): string {
   return splice(text, changes);
 }
 
+/** The first of `base`, `base-2`, `base-3`, ... that no step has. */
+function freeSlug(base: string, taken: Set<string | undefined>): string {
+  if (!taken.has(base)) return base;
+  for (let n = 2; ; n++) if (!taken.has(`${base}-${n}`)) return `${base}-${n}`;
+}
+
+/** A new step's lines, at the indentation of the step at `r`. */
+function newStep(text: string, r: [number, number, number], slug: string, kind: string): string {
+  const dash = " ".repeat(Math.max(0, columnOf(text, r[0]) - 2));
+  return stepOf(slug, kind)
+    .map(([k, v], i) => `${dash}${i === 0 ? "- " : "  "}${k}: ${inline(v)}\n`)
+    .join("");
+}
+
+/** The lines of the step at `r` as they are written, its slug changed. */
+function copiedStep(
+  text: string,
+  item: unknown,
+  r: [number, number, number],
+  slug: string,
+): string {
+  const from = lineStart(text, r[0]);
+  const to = endOfLine(text, r[2]);
+  const value = isMap(item) ? (pairOf(item, "slug")?.value as Node | undefined) : undefined;
+  const v = range(value);
+  if (!v || v[0] < from || v[1] > to)
+    throw refuse("the step's slug has no place in the text; copy it in YAML");
+  let lines = text.slice(from, v[0]) + inline(slug) + text.slice(v[1], to);
+  if (!lines.endsWith("\n")) lines += "\n";
+  return lines;
+}
+
+/** The copy must read as the step it was made from, with only its slug changed. */
+function checkCopy(out: string, item: unknown, slug: string): void {
+  const doc = parseDocument(out);
+  const nodes = doc.errors.length === 0 ? (doc.toJS() as { nodes?: unknown }).nodes : undefined;
+  const original = isMap(item) ? (item.toJSON() as Record<string, unknown>) : undefined;
+  const copy = Array.isArray(nodes)
+    ? nodes.find((n) => (n as { slug?: unknown } | null)?.slug === slug)
+    : undefined;
+  if (original === undefined || !sameValue(copy, { ...original, slug })) {
+    throw refuse("the step cannot be copied in the text as it is written; copy it in YAML");
+  }
+}
+
 /** The lines of a list item, and one blank line after it when the items are spaced out. */
 function removeItem(text: string, item: unknown): Splice {
   const r = range(item);
@@ -251,13 +312,15 @@ function appendEdges(
   text: string,
   doc: Document,
   items: Node[],
-  edges: { from: string; to: string }[],
+  edges: { from: string; to: string; when?: string }[],
 ): Splice[] {
   if (edges.length === 0) return [];
   const last = items.at(-1);
   const r = range(last);
   if (last === undefined || r === undefined) {
-    const lines = edges.map((e) => `  - { from: ${e.from}, to: ${e.to} }\n`).join("");
+    const lines = edges
+      .map((e) => `  - { from: ${e.from}, to: ${e.to}${e.when ? `, when: ${e.when}` : ""} }\n`)
+      .join("");
     const end = text.endsWith("\n") ? text.length : text.length;
     const head = doc.has("edges") ? "" : `${text.endsWith("\n") ? "" : "\n"}\nedges:\n`;
     if (doc.has("edges")) {
@@ -274,10 +337,13 @@ function appendEdges(
   const toAt = lastText.indexOf("to:");
   const lines = edges
     .map((e) => {
-      if (!flow) return `${dash}- from: ${e.from}\n${dash}  to: ${e.to}\n`;
+      if (!flow) {
+        const when = e.when ? `${dash}  when: ${e.when}\n` : "";
+        return `${dash}- from: ${e.from}\n${dash}  to: ${e.to}\n${when}`;
+      }
       const start = `{ from: ${e.from},`;
       const pad = toAt > start.length ? " ".repeat(toAt - start.length) : " ";
-      return `${dash}- ${start}${pad}to: ${e.to} }\n`;
+      return `${dash}- ${start}${pad}to: ${e.to}${e.when ? `, when: ${e.when}` : ""} }\n`;
     })
     .join("");
   const at = endOfLine(text, r[2]);
