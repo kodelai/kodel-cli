@@ -317,7 +317,9 @@ describe("the task screen", () => {
     await expect(review.$("#tf-gate-comments")).toHaveAttribute("data-count", "2");
     // A press on a comment in the card shows its place in the window.
     await first.click();
-    await expect(plan.$('[data-block="9-9"]')).toHaveElementClass("tf-flash");
+    await expect(
+      $(`${fileSel("/attachment:plan.md@1")} [data-block="9-9"].tf-flash`),
+    ).toBeExisting();
     // Send back asks first: every comment, each opening its place, and an overall comment.
     await $("#tf-gate-reject").click();
     const panel = $("#tf-gate-confirm-panel");

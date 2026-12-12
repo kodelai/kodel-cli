@@ -93,6 +93,12 @@ function fakeRealtime() {
 /** The usage of an answer that costs about two dollars with gpt-realtime-2.1. */
 const COSTLY = { output_token_details: { audio_tokens: 100_000 } };
 
+/** A method of the real file handle, bound to it: its private fields are not reached through a proxy. */
+const own = (target: FileHandle, key: string | symbol) => {
+  const value: unknown = Reflect.get(target, key);
+  return typeof value === "function" ? value.bind(target) : value;
+};
+
 describe("a talk paused at its limit, with the OpenAI adapter", () => {
   async function talk(tools: VoiceTool[]) {
     const page = fakeWs();
@@ -519,8 +525,8 @@ describe("the debug record of a talk", () => {
       const openFile: OpenFile = async (path, flags, mode) => {
         const file = await open(path, flags, mode);
         return new Proxy(file, {
-          get(target, key, receiver) {
-            if (key !== "write") return Reflect.get(target, key, receiver);
+          get(target, key) {
+            if (key !== "write") return own(target, key);
             return async (...args: Parameters<FileHandle["write"]>) => {
               writes += 1;
               if (writes > 2)
@@ -561,8 +567,8 @@ describe("the debug record of a talk", () => {
       const file = await open(path, flags, mode);
       opened.push(path);
       return new Proxy(file, {
-        get(target, key, receiver) {
-          if (key !== "close") return Reflect.get(target, key, receiver);
+        get(target, key) {
+          if (key !== "close") return own(target, key);
           return async () => {
             closed.push(path);
             return target.close();
