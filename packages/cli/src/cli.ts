@@ -4101,8 +4101,16 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
           env.out("\n");
         }
         let reply = opts.reply;
-        if (reply === undefined && !flagsOnly && ask !== undefined) {
-          const typed = (await ask("Your answer to the message (Enter to skip): ")).trim();
+        // A free answer is for the agent's own message; the engine's question about rounds has none, and its
+        // `back` option already takes the comment for the author.
+        if (reply === undefined && !flagsOnly && ask !== undefined && asked?.from !== "engine") {
+          const typed = (
+            await ask(
+              questions.length === 0
+                ? "Your answer: "
+                : "Anything else for the agent, in your words (Enter to skip): ",
+            )
+          ).trim();
           if (typed !== "") reply = typed;
         }
         const answers = questions.map((q) => ({
