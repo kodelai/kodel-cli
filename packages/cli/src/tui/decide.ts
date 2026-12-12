@@ -38,6 +38,8 @@ export interface DecisionRequest {
   source?: DecidedVia;
   /** The commit the person was shown at the gate (40 hex digits); an approval records it. */
   head?: string;
+  /** Set by the node for a page (`web/handler.ts`): an approval a `merge` stands on must name `head`. */
+  headRequired?: boolean;
 }
 
 /** A run as the loop needs it: the checks and the writes, and the wait for the work they start. */
@@ -115,6 +117,7 @@ export function createDecisionTools(
         ...(request.ref.attempt === undefined ? {} : { expectAttempt: request.ref.attempt }),
         ...(request.comments === undefined ? {} : { comments: request.comments }),
         ...(request.head === undefined ? {} : { head: request.head }),
+        ...(request.headRequired === true ? { headRequired: true } : {}),
       });
       remember(request.flow, { kind: "gate", run, prepared });
       const [first = "", ...rest] = prepared.questions;

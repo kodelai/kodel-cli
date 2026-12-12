@@ -161,6 +161,37 @@ describe("pe1 the pipelines through the node's API", () => {
     ).toEqual(["review"]);
   });
 
+  test("review_a_proposal_shown_redacted_is_not_accepted_through_the_node", async () => {
+    const real = webPipelines(host);
+    const accepted: string[] = [];
+    const leaky = pipeline("leaky", `use AKIA${"C".repeat(16)}`);
+    const api: WebApi = {
+      ...(await demoApi(Date.now())),
+      pipelines: {
+        ...real,
+        proposal: async (name) =>
+          ({
+            name,
+            kind: "new",
+            summary: "",
+            yaml: leaky,
+            hash: "h",
+          }) as unknown as Awaited<ReturnType<typeof real.proposal>>,
+        accept: async (name) => {
+          accepted.push(name);
+          return { ok: true };
+        },
+      },
+    };
+    const { call } = await paired(api);
+    expect(json(await call("GET", "/proposals/leaky")).proposal.redacted).toBe(true);
+    const refused = await call("POST", "/proposals/leaky/accept", { hash: "h" });
+    expect(refused.status).toBe(409);
+    expect(json(refused).code).toBe("redacted");
+    expect(json(refused).message).toContain("kodel pipeline proposals apply leaky");
+    expect(accepted).toEqual([]);
+  });
+
   test("pe1_the_person_accepts_an_agents_proposal_from_the_window", async () => {
     const { call, audit } = await paired(await withPipelines());
     await host.proposePipeline({ yaml: pipeline("review"), summary: "a review pipeline" });

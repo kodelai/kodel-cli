@@ -3,7 +3,7 @@
  * resume that lifts a stop after the step (prepare and the UI's recheck), on a run that is faked so each branch shows.
  */
 import { describe, expect, test } from "bun:test";
-import type { Decision, RunState } from "@kodel-ai/pipeline-core";
+import type { Decision, PipelineSpec, RunState } from "@kodel-ai/pipeline-core";
 import {
   commitGateDecision,
   commitResume,
@@ -173,6 +173,66 @@ describe("review: the commit an approval records", () => {
     fail = true;
     await refusal(commitGateDecision(run, prepared, undefined, { recheck: true }));
     expect(run.calls).not.toContain("decide");
+  });
+});
+
+describe("review: a page's approval of a gate a merge stands on", () => {
+  const withSpec = (run: Fake, merge: boolean | "unreadable"): Fake => {
+    run.specFor = async () => {
+      if (merge === "unreadable") throw new Error("the kept copy is gone");
+      return {
+        nodes: [
+          { slug: "g", kind: "human", params: {} },
+          ...(merge ? [{ slug: "m", kind: "merge", params: { approval: "g" } }] : []),
+        ],
+      } as unknown as PipelineSpec;
+    };
+    return run;
+  };
+
+  test("review_page_approval_before_a_merge_needs_the_shown_head", async () => {
+    const run = withSpec(fake({ head: async () => OTHER }), true);
+    const error = await refusal(
+      prepareGateDecision(run, { decision: "approve", node: "g", headRequired: true }),
+    );
+    expect(error.message).toContain("a merge stands on the approval");
+    expect(run.calls).not.toContain("decide");
+    // with the commit the page showed it goes through
+    const shown = withSpec(fake({ head: async () => SHOWN }), true);
+    const prepared = await prepareGateDecision(shown, {
+      decision: "approve",
+      node: "g",
+      head: SHOWN,
+      headRequired: true,
+    });
+    expect(prepared.head).toBe(SHOWN);
+  });
+
+  test("review_page_approval_needs_no_head_where_no_merge_stands_on_the_gate", async () => {
+    const run = withSpec(fake({ head: async () => OTHER }), false);
+    const prepared = await prepareGateDecision(run, {
+      decision: "approve",
+      node: "g",
+      headRequired: true,
+    });
+    expect(prepared.head).toBe(OTHER);
+    // a rejection never needs one
+    const merge = withSpec(fake({ head: async () => OTHER }), true);
+    await prepareGateDecision(merge, {
+      decision: "reject",
+      node: "g",
+      reason: "no",
+      headRequired: true,
+    });
+  });
+
+  test("review_page_approval_is_refused_when_the_pipeline_cannot_be_read", async () => {
+    const run = withSpec(fake({ head: async () => OTHER }), "unreadable");
+    await refusal(prepareGateDecision(run, { decision: "approve", node: "g", headRequired: true }));
+    // the terminal, which approves the commit the run is at, is not asked for one
+    const terminal = withSpec(fake({ head: async () => OTHER }), true);
+    const prepared = await prepareGateDecision(terminal, { decision: "approve", node: "g" });
+    expect(prepared.head).toBe(OTHER);
   });
 });
 
