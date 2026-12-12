@@ -24,8 +24,8 @@
  * - A sandboxed command runs in a terminal session of its own: the holder lists those groups before it signals.
  */
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { existsSync, mkdirSync } from "node:fs";
+import { join } from "node:path";
 import {
   type EngineAdapter,
   type EngineEvent,
@@ -33,8 +33,11 @@ import {
   type EngineReady,
   type EngineSession,
   type EngineStart,
+  gitAccessFor,
+  gitGrantFor,
   MCP_TOKEN_ENV,
   type PermissionRequest,
+  resolveBase,
   spawnEngine,
   WORKER_ENGINES,
 } from "@kodel-ai/local";
@@ -275,45 +278,31 @@ export function codexEnv(base: Record<string, string | undefined>): Record<strin
 }
 
 /**
- * The folders of the main checkout's `.git` that a commit from a worktree writes (codex spike, sandbox writes): its objects, the
- * worktree's own folder, and the folder of the run's branch and of its log (`refs/heads/kodel`). `.git/hooks`,
- * `.git/config`, `HEAD` and the other branches outside that folder stay closed. A folder that is not a worktree gets
- * none: a branch at the top of `refs/heads` is not opened either, so such a commit fails rather than open `main`.
+ * The folders of the main checkout's `.git` that a commit from a worktree writes (codex spike, sandbox writes), as the
+ * node's own sandbox grants them on Linux (`gitAccessFor`, `gitGrantFor`): its objects, the worktree's own folder, and
+ * the folder of the run's branch and of its log (`refs/heads/kodel`). The worktree's pointer must lead to
+ * `<common>/.git/worktrees/<name>` and back, `commondir` is not read, and a workspace the node recorded is opened by its
+ * record; anything else opens nothing. Folders, not files: codex's own sandbox opens a root as a tree, and git renames
+ * the ref's lock onto the ref. What the grant keeps read-only inside those folders codex cannot be told.
  */
-export function codexWritableRoots(cwd: string): string[] {
-  const read = (path: string): string | undefined => {
-    try {
-      return readFileSync(path, "utf8");
-    } catch {
-      return undefined;
-    }
-  };
-  const dotGit = join(cwd, ".git");
-  let isFile = false;
+export function codexWritableRoots(cwd: string, stateBase?: string): string[] {
   try {
-    isFile = statSync(dotGit).isFile();
+    return gitGrantFor(gitAccessFor(stateBase, cwd), "linux").write.filter((root) =>
+      existsSync(root),
+    );
   } catch {
+    // a pointer that is not the one of the record: nothing of git is opened, and a commit fails
     return [];
   }
-  if (!isFile) return [];
-  const pointer = /^gitdir:\s*(.+)$/m.exec(read(dotGit) ?? "")?.[1]?.trim();
-  if (pointer === undefined) return [];
-  const gitdir = isAbsolute(pointer) ? pointer : resolve(cwd, pointer);
-  const common = read(join(gitdir, "commondir"))?.trim();
-  const commonDir = common === undefined || common === "" ? gitdir : resolve(gitdir, common);
-  const roots = [join(commonDir, "objects"), gitdir];
-  const ref = /^ref:\s*(refs\/heads\/\S+)\s*$/m.exec(read(join(gitdir, "HEAD")) ?? "")?.[1];
-  const branchDir = ref === undefined ? "" : dirname(ref);
-  if (branchDir.startsWith("refs/heads/")) {
-    const logs = join(commonDir, "logs", branchDir);
-    try {
-      mkdirSync(logs, { recursive: true });
-    } catch {
-      // git makes it at the first commit; the sandbox then refuses that commit's log
-    }
-    roots.push(join(commonDir, branchDir), logs);
+}
+
+/** The node's state base, for the records of workspaces; none when it cannot be told. */
+function stateBaseOrNone(): string | undefined {
+  try {
+    return resolveBase();
+  } catch {
+    return undefined;
   }
-  return roots.filter((root) => existsSync(root));
 }
 
 /**
@@ -958,10 +947,10 @@ export function codexApproval(permissions: EngineStart["permissions"]): Json {
 }
 
 /** The sandbox of every turn (codex spike, sandbox writes): the worktree, the `.git` paths of a commit, the network; `/tmp` closed. */
-export function codexSandboxPolicy(cwd: string): Json {
+export function codexSandboxPolicy(cwd: string, stateBase = stateBaseOrNone()): Json {
   return {
     type: "workspaceWrite",
-    writableRoots: codexWritableRoots(cwd),
+    writableRoots: codexWritableRoots(cwd, stateBase),
     networkAccess: true,
     excludeTmpdirEnvVar: false,
     excludeSlashTmp: true,

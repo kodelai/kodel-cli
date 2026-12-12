@@ -5,11 +5,25 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { EngineEvent, EngineListener, EngineSession } from "@kodel-ai/local";
+import {
+  type EngineEvent,
+  type EngineListener,
+  type EngineSession,
+  gitAccessFor,
+  gitGrantFor,
+} from "@kodel-ai/local";
 import { type FakeCodexTurn, writeFakeCodexServer } from "../../testkit/src/fake-codex-server";
 import { AGENT_PROFILES, agentProfile, workerEngines } from "../src/agent-profiles";
 import {
@@ -166,7 +180,7 @@ describe("fhxb the codex profile", () => {
       join(git, "refs", "heads", "kodel"),
       join(git, "logs", "refs", "heads", "kodel"),
     ]);
-    expect(codexSandboxPolicy(worktree)).toEqual({
+    expect(codexSandboxPolicy(worktree, undefined)).toEqual({
       type: "workspaceWrite",
       writableRoots: codexWritableRoots(worktree),
       networkAccess: true,
@@ -175,6 +189,16 @@ describe("fhxb the codex profile", () => {
     });
     // The main checkout itself (worktree mode off) opens nothing of .git.
     expect(codexWritableRoots(root)).toEqual([]);
+    // The grant is the node's own (`gitAccessFor`, `gitGrantFor`), so what the agent writes names nothing to open:
+    // `commondir` is not read, and a pointer that does not lead back to this worktree opens nothing.
+    expect(codexWritableRoots(worktree)).toEqual(
+      gitGrantFor(gitAccessFor(undefined, worktree), "linux").write,
+    );
+    const elsewhere = temp("kodel-codex-elsewhere-");
+    writeFileSync(join(git, "worktrees", "r_x", "commondir"), `${elsewhere}\n`);
+    expect(codexWritableRoots(worktree).some((p) => p.startsWith(elsewhere))).toBe(false);
+    writeFileSync(join(worktree, ".git"), `gitdir: ${elsewhere}\n`);
+    expect(codexWritableRoots(worktree)).toEqual([]);
 
     // A clean environment: no other program's tokens, no kodel variables.
     const env = codexEnv({
