@@ -368,7 +368,7 @@ async function sdkPart() {
   const token = ["ghp_", "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"].join("");
   const script = {
     engineVersion: "1.0.0",
-    capabilities: { usageLimits: true, setModel: true },
+    capabilities: { usageLimits: true, setModel: true, setEffort: true },
     turns: [
       {
         steps: [
@@ -437,6 +437,11 @@ async function sdkPart() {
     // A person picks another model between the turns: the feed says so.
     await adapter.setModel(live.id, "sonnet");
     for (let i = 0; i < 200 && !feedOf(live.id).some((e) => e.type === "session.model"); i++) {
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    // And how hard it reasons.
+    await adapter.setEffort(live.id, "high");
+    for (let i = 0; i < 200 && !feedOf(live.id).some((e) => e.type === "session.effort"); i++) {
       await new Promise((r) => setTimeout(r, 50));
     }
     await adapter.send(live.id, "go on");
