@@ -26,6 +26,6 @@
     "@kodel-ai/node-client": "workspace:*",
     "@kodel-ai/pipeline-core": "workspace:*",
     "@kodel-ai/run-feed": "workspace:*",
-    "preact": "10"
+    "preact": "11"
   }
 }
