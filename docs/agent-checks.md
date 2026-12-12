@@ -106,7 +106,9 @@ When the step's other checks before it have passed, the host:
 3. writes into `.kodel-review/` of the copy the patch of the run so far (`change.patch`, at most 2 MB), the latest
    version of each text attachment of the run (`attachment-<name>`, so a reviewer of a plan kept as an attachment
    sees the plan; `docs/attachments.md`) and the prompt (`prompt.md`). The prompt has the task, the check's prompt, the rule to only read and not to run tests
-   or builds, and the shape of the JSON report it must answer with. Every text is redacted first.
+   or builds, the questions the step's agent asked the person (`pipeline_ask`, `docs/questions.md`) with the person's
+   answers, as data between markers (at most 16 KB, the newest kept), so that a reviewer does not count a choice the
+   person made against the author, and the shape of the JSON report it must answer with. Every text is redacted first.
 4. starts the reviewer in the copy, read-only and without the project's MCP servers or hooks:
 
 | engine | started as |

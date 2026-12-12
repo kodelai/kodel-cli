@@ -22,7 +22,9 @@ import {
   builtinReviewerCommand,
   extractReport,
   extractUsage,
+  MAX_REVIEW_ANSWERS_BYTES,
   numberRows,
+  personAnswersOf,
   reviewPrompt,
 } from "../src/reviewer";
 
@@ -404,5 +406,74 @@ describe("TASK-F8Y4 what a reviewer used", () => {
       await readFile(join(h.store.runDir(run.runId), "reports", "impl-1-check0-r1.json"), "utf8"),
     );
     expect(kept.usage).toEqual({ usd: 0.02, input: 5, output: 7 });
+  });
+});
+
+describe("TASK-F8Y4 the reviewer knows the person's answers", () => {
+  test("key_reviewer_prompt_carries_the_persons_answers", async () => {
+    // Found on a real run: the reviewer blamed the author for a choice the person had made in a question.
+    const { host: h, seen } = host(() => ok(report([])));
+    const { run } = await h.start("t");
+    const asked = await run.ask({
+      node: "impl",
+      message: "What for an even length?",
+      questions: [
+        {
+          id: "Q-1",
+          question: "Which middle?",
+          options: [
+            { id: "A", label: "Mean of the two" },
+            { id: "B", label: "Lower one" },
+          ],
+          recommendation: "A",
+        },
+      ],
+    });
+    if (!asked.ok) throw asked.error;
+    const id = (await run.state())?.active[0]?.question?.id as string;
+    const answered = await run.answerQuestion({
+      node: "impl",
+      question: id,
+      reply: "and throw on empty",
+      answers: [{ question: "Q-1", option: "B" }],
+    });
+    if (!answered.ok) throw answered.error;
+    await handIn(run, 1);
+    const prompt = seen[0]?.prompt ?? "";
+    expect(prompt).toContain("<<<PERSON ANSWERS");
+    expect(prompt).toContain('"option": "B"');
+    expect(prompt).toContain("and throw on empty");
+    expect(prompt).toContain("What for an even length?");
+  });
+
+  test("key_person_answers_keep_the_newest_when_too_many", () => {
+    const journal = Array.from({ length: 40 }, (_, i) => [
+      {
+        event: "question_opened",
+        node: "impl",
+        from: "agent",
+        question: `q${i}`,
+        message: "x".repeat(1000),
+      },
+      { event: "question_answered", node: "impl", from: "agent", question: `q${i}`, answers: [] },
+    ]).flat();
+    const answers = personAnswersOf(journal, "impl");
+    expect(answers.length).toBeLessThan(40);
+    expect(answers.length).toBeGreaterThan(0);
+    expect(Buffer.byteLength(JSON.stringify(answers))).toBeLessThanOrEqual(
+      MAX_REVIEW_ANSWERS_BYTES,
+    );
+    // engine questions and other steps are not the step's decisions
+    expect(
+      personAnswersOf(
+        [
+          { event: "question_opened", node: "impl", from: "engine", question: "e" },
+          { event: "question_answered", node: "impl", from: "engine", question: "e", answers: [] },
+          { event: "question_opened", node: "plan", from: "agent", question: "p" },
+          { event: "question_answered", node: "plan", from: "agent", question: "p", answers: [] },
+        ],
+        "impl",
+      ),
+    ).toEqual([]);
   });
 });

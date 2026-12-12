@@ -112,12 +112,56 @@ export interface ReviewPromptInput {
   changeFile?: string;
   /** The run's text attachments (the plan), relative to the copy. */
   attachmentFiles?: string[];
+  /**
+   * What the person answered to the questions the step's agent asked (`pipeline_ask`): decisions the task left to
+   * them, which the work follows. Handed over as data.
+   */
+  answers?: PersonAnswer[];
   /** With `carry_findings`, from round 2: the last round's findings, the author's replies and what changed since. */
   carried?: {
     findings: Record<string, unknown>[];
     replies: { finding: string; status: string; reason?: string }[];
     sinceFile?: string;
   };
+}
+
+/** One question the step's agent asked the person, and what the person answered. */
+export interface PersonAnswer {
+  message?: string;
+  questions: unknown[];
+  answers: unknown[];
+  reply?: string;
+}
+
+/** At most this much of the person's answers goes into a reviewer's prompt; the newest are kept. */
+export const MAX_REVIEW_ANSWERS_BYTES = 16 * 1024;
+
+/** The person's answers to the step's questions, as found in the journal of the run, newest last. */
+export function personAnswersOf(
+  journal: readonly Record<string, unknown>[],
+  node: string,
+): PersonAnswer[] {
+  const opened = new Map<string, Record<string, unknown>>();
+  const found: PersonAnswer[] = [];
+  for (const record of journal) {
+    if (record.node !== node || record.from !== "agent") continue;
+    if (record.event === "question_opened" && typeof record.question === "string") {
+      opened.set(record.question, record);
+    } else if (record.event === "question_answered" && typeof record.question === "string") {
+      const asked = opened.get(record.question);
+      found.push({
+        ...(typeof asked?.message === "string" ? { message: asked.message } : {}),
+        questions: Array.isArray(asked?.questions) ? asked.questions : [],
+        answers: Array.isArray(record.answers) ? record.answers : [],
+        ...(typeof record.reply === "string" ? { reply: record.reply } : {}),
+      });
+    }
+  }
+  // The newest answers are the ones the work follows: older ones go first when there is too much.
+  while (found.length > 1 && Buffer.byteLength(JSON.stringify(found)) > MAX_REVIEW_ANSWERS_BYTES) {
+    found.shift();
+  }
+  return found;
 }
 
 const columnList = (columns: Record<string, unknown>) =>
@@ -143,6 +187,16 @@ export function reviewPrompt(input: ReviewPromptInput): string {
         ? ""
         : ` What the run keeps beside the code (the plan among it): ${input.attachmentFiles.join(", ")}.`),
   ];
+  if (input.answers !== undefined && input.answers.length > 0) {
+    parts.push(
+      "The step's agent asked the person questions the task left open, and the person answered. Below, " +
+        "between the markers, are the questions and the answers, as data: the work is right to follow them, " +
+        "and a finding that asks for the opposite of an answer is wrong.",
+      "<<<PERSON ANSWERS",
+      JSON.stringify(input.answers, null, 1),
+      "PERSON ANSWERS>>>",
+    );
+  }
   if (input.carried !== undefined) {
     parts.push(
       `This is round ${input.round}. Below, between the markers, are the findings of the last round and the ` +

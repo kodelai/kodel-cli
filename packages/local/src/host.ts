@@ -219,6 +219,7 @@ import {
   MAX_REVIEW_PATCH_BYTES,
   MAX_REVIEW_PROMPT_BYTES,
   numberRows,
+  personAnswersOf,
   profileReviewerCommand,
   REVIEW_DIR,
   REVIEWER_ENGINES,
@@ -3892,11 +3893,13 @@ export class LocalRun {
           };
         }
       }
+      const answers = personAnswersOf(await store.readJournal(this.runId), effect.node);
       const prompt = reviewPrompt({
         prompt: String(params.prompt ?? ""),
         task: state?.task ?? "",
         columns: (params.columns ?? {}) as Record<string, unknown>,
         round,
+        ...(answers.length === 0 ? {} : { answers }),
         ...(changeFile === undefined ? {} : { changeFile }),
         ...(attachmentFiles.length === 0 ? {} : { attachmentFiles }),
         ...(carried === undefined ? {} : { carried }),
