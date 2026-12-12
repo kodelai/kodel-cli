@@ -47,7 +47,23 @@ jobs:
       platforms: ${{ steps.plan.outputs.platforms }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      # A channel is released from its own branch, as release-local.ts holds it: an alpha from `alpha`, a beta or a
+      # stable release from `main`. The run is started from that branch, and its commit is on it.
+      - name: The channel's branch
+        env:
+          INPUT_CHANNEL: ${{ inputs.channel }}
+        run: |
+          if [ "$INPUT_CHANNEL" = alpha ]; then branch=alpha; else branch=main; fi
+          if [ "$GITHUB_REF" != "refs/heads/$branch" ]; then
+            echo "a $INPUT_CHANNEL is released from $branch: start the run from $branch (it was started from $GITHUB_REF)"; exit 1
+          fi
+          git fetch --quiet origin "$branch"
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" "origin/$branch"; then
+            echo "$GITHUB_SHA is not on origin/$branch: a $INPUT_CHANNEL is released from $branch"; exit 1
+          fi
       - name: The version, the channel and the platforms
         id: plan
         env:
@@ -224,6 +240,9 @@ jobs:
           app=src-tauri/target/release/bundle/macos/Kodel.app
           codesign --verify --deep --strict --verbose=2 "$app"
           codesign -d --entitlements - "$app/Contents/Resources/kodel/bin/node" | grep -q allow-jit
+          if ! codesign -d --entitlements - "$app" | grep -q com.apple.security.device.audio-input; then
+            echo "the app lacks the audio-input entitlement: its voice would get no microphone"; exit 1
+          fi
           spctl --assess --type execute --verbose "$app"
           xcrun stapler validate "$app"
       - name: Gather the assets

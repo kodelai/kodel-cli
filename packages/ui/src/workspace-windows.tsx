@@ -449,6 +449,7 @@ export function WorkspaceFileView(props: { project: string; file: WorkspaceFileR
   return (
     <Viewer
       runId={file.ws}
+      project={props.project}
       file={{ path: file.path, artifact: true }}
       since={undefined}
       diff={diff}

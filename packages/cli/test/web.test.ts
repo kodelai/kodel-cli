@@ -270,6 +270,26 @@ describe("handler", () => {
     expect(answer.status).toBe(403);
   });
 
+  test("review_a_pages_decision_asks_for_the_shown_head_before_a_merge", async () => {
+    const seen: unknown[] = [];
+    const api = {
+      ...(await demoApi(Date.now())),
+      check: async (_run: string, request: unknown) => {
+        seen.push(request);
+        return { ok: true as const, questions: [] };
+      },
+    };
+    const { handler, pair } = await setup(api);
+    const cookie = await pair();
+    await handler.handle(
+      request("POST", at("demo", "/runs/r_x/decisions/check"), {
+        cookie,
+        body: { ref: { kind: "gate", node: "n" }, decision: "approve" },
+      }),
+    );
+    expect(seen).toMatchObject([{ decision: "approve", headRequired: true }]);
+  });
+
   test("t44_diff_sent_out_is_redacted", () => {
     const key = `AKIA${"A".repeat(16)}`;
     const diff = diffRows("a.ts", {

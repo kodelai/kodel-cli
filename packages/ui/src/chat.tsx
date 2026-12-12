@@ -17,6 +17,8 @@ const MAX_TEXT = 16_000;
 
 export function ChatPanel(props: {
   runId: string;
+  /** The project of the run; the client's open project when absent. */
+  project?: string | undefined;
   canChat: boolean;
   /** Changes when the run's row changes: the agent is looked up again (a new session after a decision). */
   runKey: string;
@@ -32,7 +34,7 @@ export function ChatPanel(props: {
   useEffect(() => {
     let live = true;
     api
-      .agentSession(props.runId)
+      .agentSession(props.runId, props.project)
       .then((a) => live && setAgent(a))
       .catch((e: unknown) => {
         if (!live) return;
@@ -44,34 +46,39 @@ export function ChatPanel(props: {
     return () => {
       live = false;
     };
-  }, [props.runId, props.runKey]);
+  }, [props.runId, props.runKey, props.project]);
 
   useEffect(() => {
     if (agent === undefined || !api.canStream) return;
     setChat(EMPTY_CHAT);
-    const stream = api.agentEvents(props.runId, {
-      events: {
-        agent: (data) => {
-          try {
-            setAgent(JSON.parse(data) as AgentView);
-          } catch {
-            // a line that is not JSON changes nothing
-          }
+    const stream = api.agentEvents(
+      props.runId,
+      {
+        events: {
+          agent: (data) => {
+            try {
+              setAgent(JSON.parse(data) as AgentView);
+            } catch {
+              // a line that is not JSON changes nothing
+            }
+          },
+          message: (data) => {
+            try {
+              const event = JSON.parse(data) as SessionEvent;
+              setChat((c) => chatReduce(c, event));
+            } catch {
+              // a line that is not JSON changes nothing
+            }
+          },
+          // A session that is over sends what it kept and ends: the page does not ask again.
+          end: () => stream.close(),
         },
-        message: (data) => {
-          try {
-            const event = JSON.parse(data) as SessionEvent;
-            setChat((c) => chatReduce(c, event));
-          } catch {
-            // a line that is not JSON changes nothing
-          }
-        },
-        // A session that is over sends what it kept and ends: the page does not ask again.
-        end: () => stream.close(),
       },
-    });
+      false,
+      props.project,
+    );
     return () => stream.close();
-  }, [agent?.id, props.runId]);
+  }, [agent?.id, props.runId, props.project]);
 
   useEffect(() => {
     const b = body.current;
@@ -86,7 +93,7 @@ export function ChatPanel(props: {
     if (message === "" || busy) return;
     setBusy(true);
     try {
-      await api.agentSend(props.runId, text);
+      await api.agentSend(props.runId, text, props.project);
       setText("");
     } catch (e) {
       props.notify((e as Error).message, false);
@@ -97,7 +104,7 @@ export function ChatPanel(props: {
   const interrupt = async () => {
     setBusy(true);
     try {
-      await api.agentInterrupt(props.runId);
+      await api.agentInterrupt(props.runId, props.project);
     } catch (e) {
       props.notify((e as Error).message, false);
     } finally {

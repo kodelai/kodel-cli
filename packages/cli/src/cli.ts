@@ -5,7 +5,7 @@
  * type them; the deny rules in the agent's settings are a second line, not the only one.
  */
 
-import { appendFile, mkdir, stat } from "node:fs/promises";
+import { stat } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import {
   type AddedProject,
@@ -171,7 +171,7 @@ import { NODE_DRAIN_MS, NODE_EXIT_REFUSED } from "./node/daemon";
 import type { InProcessExecutor } from "./node/executor";
 import { plain, UNSAFE_CODES } from "./plain";
 import { registerPluginCommands } from "./plugin-commands";
-import { stopRunAfterStep } from "./stop-run";
+import { stopRefusal, stopRunAfterStep } from "./stop-run";
 import { formatTable } from "./table";
 import {
   formatFailure,
@@ -2789,12 +2789,10 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         const { runNode } = await import("./daemon-command");
         const { openProjectRuntime } = await import("./node/runtime");
         const webs = new Map<string, import("./web/node-web").NodeWebProject>();
-        const auditFile = join(base, "web", "audit.log");
+        const { auditAppender } = await import("./audit-log");
+        const appendAudit = auditAppender(join(base, "web", "audit.log"), env.err);
         const audit = (line: string) => {
-          const stamped = `${new Date().toISOString()} ${plain(line)}`;
-          void mkdir(join(base, "web"), { recursive: true, mode: 0o700 })
-            .then(() => appendFile(auditFile, `${stamped}\n`, { mode: 0o600 }))
-            .catch(() => undefined);
+          void appendAudit(`${new Date().toISOString()} ${plain(line)}`);
         };
         const started = Date.now();
         const build = `${BUILD.version}+${BUILD.commit}`;
@@ -3565,12 +3563,27 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
         },
         platform: env.platform ?? process.platform,
       });
-      const liveUsers = async (r: WorkspaceRecord) => liveUsersAmong(r, await occupants());
+      // Who works there that cannot be told is not "nobody": refused, unless the person removes it anyway (--force),
+      // as the window's removal does.
+      let unreadable: string | undefined;
+      const liveUsers = async (r: WorkspaceRecord) => {
+        try {
+          return liveUsersAmong(r, await occupants());
+        } catch (error) {
+          unreadable = error instanceof Error ? error.message : String(error);
+          if (opts.force === true) return [];
+          throw new UserError(
+            `who works in workspace ${plain(id)} cannot be told (${plain(unreadable)}): end them first, or remove it anyway (--force)`,
+          );
+        }
+      };
       const live = await liveUsers(record);
       const branches = record.repos.map((r) => plain(r.branch.replace(/^refs\/heads\//, "")));
       await mustConfirm(
         `Remove workspace ${plain(id)} (${plain(record.path)})?${
           live.length > 0 ? ` ${live.map(workspaceUserLabel).join(", ")} still work there.` : ""
+        }${
+          unreadable === undefined ? "" : ` Who works there cannot be told (${plain(unreadable)}).`
         } ${
           opts.deleteBranch === true
             ? `Its branch ${branches.join(", ")} is deleted too, with commits not pushed.`
@@ -4600,28 +4613,24 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     .action(async (runId: string) => {
       requireHuman();
       const run = await openRun(await host(), runId);
-      const owner = await run.foreignRoot().catch(() => undefined);
-      if (owner !== undefined) {
-        throw new UserError(
-          `run ${plain(runId)} belongs to the checkout at ${plain(owner)}; it is stopped from there`,
+      // The checks and the write are the page's (`stopRunAfterStep`); the command asks the person in between.
+      const said = async (view: Awaited<ReturnType<typeof stopRunAfterStep>>): Promise<void> => {
+        if (view.status === "refused") {
+          throw new UserError(`run ${plain(runId)}: ${plain(view.reason)} (${plain(view.code)})`);
+        }
+        const now = await run.state();
+        env.out(
+          `${runId}: ${view.status === "already" ? `already marked to stop after its step; ${describeRun(now)}` : stopLine(now)}\n`,
         );
-      }
+      };
       const seen = await run.state();
-      if (seen.status !== "running" && seen.status !== "paused") {
-        throw new UserError(`run ${plain(runId)} is over (${plain(seen.status)}); nothing to stop`);
-      }
-      if (seen.stopAfterStep !== undefined) {
-        env.out(`${runId}: already marked to stop after its step; ${describeRun(seen)}\n`);
-        return;
-      }
+      const early = await stopRefusal(run, seen);
+      if (early !== undefined) return said(early);
       const named = seen.slug === undefined ? "" : ` (${plain(seen.slug)})`;
       await mustConfirm(
         `Stop run ${plain(runId)}${named} after its current step? The agent finishes the step it is on and stops; a gate or a pause that waits stays. kodel resume ${plain(runId)} lets it go on.`,
       );
-      const decision = await run.stopAfterStep();
-      if (!decision.ok)
-        throw new UserError(`${decision.error.code}: ${plain(decision.error.message)}`);
-      env.out(`${runId}: ${stopLine(decision.state)}\n`);
+      await said(await stopRunAfterStep(run));
     });
 
   runGroup
@@ -4864,6 +4873,7 @@ Examples:
   registerConnectorCommands(program, {
     out: env.out,
     environment: env.environment ?? {},
+    cwd: env.cwd,
     root: async () => (await project()).root,
     fail: (message: string): never => {
       throw new UserError(message);

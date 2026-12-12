@@ -4,7 +4,7 @@
  * The node owns the projects (their runtimes, their redaction, what waits in each); this file only
  * serves what `NodeWebSource` hands it, under `/v1` (`scope.ts`).
  */
-import { appendFile, mkdir } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import type { ProcessProbe } from "@kodel-ai/local";
 import { bindNodeSocket } from "@kodel-ai/local";
@@ -21,6 +21,7 @@ import {
   redactText,
 } from "@kodel-ai/pipeline-core";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { auditAppender } from "../audit-log";
 import type { ManagerNodeToken } from "../manager-node-server";
 import type { ManagerService } from "../manager-service";
 import { plain } from "../plain";
@@ -290,11 +291,11 @@ export async function startNodeWeb(io: WebIo, options: NodeWebOptions): Promise<
   if (publicUrl && publicUrl.protocol !== "https:" && publicUrl.protocol !== "http:") {
     throw new Error(`--url must be an http(s) address (got ${options.url})`);
   }
-  const auditFile = join(dir, "audit.log");
+  const appendAudit = auditAppender(join(dir, "audit.log"), io.err);
   const audit = (line: string, project?: string) => {
     const stamped = `${new Date().toISOString()} ${project === undefined ? "" : `[${plain(project)}] `}${plain(line)}`;
     io.out(`${stamped}\n`);
-    void appendFile(auditFile, `${stamped}\n`, { mode: 0o600 }).catch(() => undefined);
+    void appendAudit(stamped);
   };
   const { source } = options;
   const tokens = new TokenStore(dir);

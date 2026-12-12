@@ -1559,6 +1559,8 @@ function projectRoutes(
           ...(body.reason === undefined || body.reason === "" ? {} : { reason: body.reason }),
           ...(body.comments === undefined ? {} : { comments: body.comments }),
           ...(body.head === undefined ? {} : { head: body.head }),
+          // A page approves the commit it showed: a gate a merge stands on is not approved without it.
+          headRequired: true,
           ...(isLocal(device) ? { source: "local" as const } : {}),
         };
         const result = await api.check(runId, decision);
@@ -2117,6 +2119,18 @@ function projectRoutes(
         if (!api.pipelines) return noPipelines();
         const body = parse(proposalAcceptBody, request.body);
         if (!body) return fail(400, "bad_request", "Say which version of the proposal you accept.");
+        // A proposal shown redacted is not what would be written: it is accepted where its text is seen whole.
+        const found = await api.pipelines.proposal(params.name ?? "");
+        if (found !== undefined) {
+          const shown = redactDeep(found, redact);
+          if (shown.yaml !== found.yaml || shown.base_yaml !== found.base_yaml) {
+            return fail(
+              409,
+              "redacted",
+              `This proposal holds text that is shown redacted here: look at it and accept it at the node's machine with "kodel pipeline proposals apply ${params.name ?? ""}".`,
+            );
+          }
+        }
         const done = await api.pipelines.accept(params.name ?? "", body.hash);
         if (!done.ok) return fail(409, "refused", redact(done.message));
         audit(`${whoOf(device)} accepted the proposed pipeline ${params.name ?? ""}`);

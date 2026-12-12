@@ -840,12 +840,15 @@ export function createNodeClient(options: NodeClientOptions) {
     diff: (
       id: string,
       path: string,
-      options: { since?: { node: string; attempt: number }; full?: boolean } = {},
+      options: { since?: { node: string; attempt: number }; full?: boolean; project?: string } = {},
     ) => {
       const q = new URLSearchParams({ path });
       if (options.since) q.set("since", `${options.since.node}:${options.since.attempt}`);
       if (options.full) q.set("full", "1");
-      return call<{ diff: WebDiff }>("GET", `${run(id)}/diff?${q.toString()}`).then((r) => r.diff);
+      return call<{ diff: WebDiff }>(
+        "GET",
+        `${run(id, options.project)}/diff?${q.toString()}`,
+      ).then((r) => r.diff);
     },
     addComment: (id: string, node: string, attempt: number, c: Comment, project?: string) =>
       call<{ ok: true }>("POST", `${run(id, project)}/comments`, { node, attempt, ...c }),
@@ -930,11 +933,11 @@ export function createNodeClient(options: NodeClientOptions) {
         flow === undefined ? {} : { flow },
       ),
     /** A task drafted from the run's history, for the person to edit before "Create task from this". */
-    runTaskDraft: (id: string) =>
-      call<{ draft: TaskDraftView }>("GET", `${run(id)}/task/draft`).then((r) => r.draft),
+    runTaskDraft: (id: string, project?: string) =>
+      call<{ draft: TaskDraftView }>("GET", `${run(id, project)}/task/draft`).then((r) => r.draft),
     /** Ties a run made without a task to one: an existing key, or a task made from the edited draft (TS5). */
-    linkRunTask: (id: string, link: TaskLinkInput) =>
-      call<{ result: RunLinkView; created?: string }>("POST", `${run(id)}/task`, link),
+    linkRunTask: (id: string, link: TaskLinkInput, project?: string) =>
+      call<{ result: RunLinkView; created?: string }>("POST", `${run(id, project)}/task`, link),
     /** As `runTaskDraft`, for a session started by hand. */
     workerTaskDraft: (wid: string, project?: string) =>
       call<{ draft: TaskDraftView }>("GET", `${worker(wid, project)}/task/draft`).then(
