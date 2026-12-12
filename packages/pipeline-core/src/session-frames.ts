@@ -5,10 +5,20 @@
  * (fail closed).
  */
 import {
+  type CardCheck,
+  type CardNote,
+  type CardShow,
+  checkCardNote,
+  checkCardShow,
+} from "./cards";
+import {
   type DecodeEventResult,
   decodeEvent,
+  EFFORTS,
+  type Effort,
   encodeEvent,
   type SdkCapabilities,
+  SESSION_EVENT_VERSION,
   type SessionEvent,
 } from "./sessions/events";
 
@@ -26,6 +36,14 @@ export const FRAME = {
   INTERRUPT: 0x05,
   /** sdk: how a person's own program of the engine joins the session (an engine whose `nativeAttach` is live). */
   NATIVE_ASK: 0x06,
+  /** sdk: the model of the next turns (an engine whose `setModel` is declared). */
+  SET_MODEL: 0x07,
+  /** sdk: a card a manager's server shows the person (`ui.show`); the holder checks it and keeps it in the feed. */
+  UI_SHOW: 0x08,
+  /** sdk: what the person did through a card of this session (the node's facts); the holder tells its agent. */
+  CARD_NOTE: 0x09,
+  /** sdk: the effort of the next turns (an engine whose `setEffort` is declared). */
+  SET_EFFORT: 0x0a,
   WELCOME: 0x11,
   OUTPUT: 0x12,
   SENT: 0x13,
@@ -33,6 +51,10 @@ export const FRAME = {
   EVENT: 0x14,
   /** sdk: the answer to `NATIVE_ASK`. */
   NATIVE: 0x15,
+  /** sdk: the answer to `UI_SHOW`: the `seq` the card took in the feed. */
+  UI_SHOWN: 0x16,
+  /** sdk: the answer to `CARD_NOTE`: the holder took it. */
+  NOTED: 0x17,
   BYE: 0x1f,
 } as const;
 export type FrameType = (typeof FRAME)[keyof typeof FRAME];
@@ -46,6 +68,10 @@ export const CLIENT_FRAMES: ReadonlySet<number> = new Set([
   FRAME.SEND,
   FRAME.INTERRUPT,
   FRAME.NATIVE_ASK,
+  FRAME.SET_MODEL,
+  FRAME.SET_EFFORT,
+  FRAME.UI_SHOW,
+  FRAME.CARD_NOTE,
 ]);
 export const HOLDER_FRAMES: ReadonlySet<number> = new Set([
   FRAME.WELCOME,
@@ -53,6 +79,8 @@ export const HOLDER_FRAMES: ReadonlySet<number> = new Set([
   FRAME.SENT,
   FRAME.EVENT,
   FRAME.NATIVE,
+  FRAME.UI_SHOWN,
+  FRAME.NOTED,
   FRAME.BYE,
 ]);
 
@@ -236,6 +264,13 @@ export interface ByeMessage {
 export interface SendMessage {
   text: string;
   submit?: boolean;
+  /** The host's turn to an sdk session it drives: begun only when the session is idle (`SENT` with 0 bytes when not). */
+  host?: boolean;
+  /**
+   * What the feed shows of a person's message when the engine gets more than their words (a question at a gate is
+   * wrapped in what the agent may and may not do): the `message.person` of the turn is this.
+   */
+  shown?: string;
 }
 
 const json = (value: unknown): Uint8Array => encoder.encode(JSON.stringify(value));
@@ -306,10 +341,17 @@ export const parseBye = (payload: Uint8Array): ByeMessage | undefined => {
 export const parseSend = (payload: Uint8Array): SendMessage | undefined => {
   const value = parse(payload);
   if (typeof value !== "object" || value === null) return undefined;
-  const { text, submit } = value as Record<string, unknown>;
+  const { text, submit, host, shown } = value as Record<string, unknown>;
   if (typeof text !== "string") return undefined;
   if (submit !== undefined && typeof submit !== "boolean") return undefined;
-  return { text, ...(submit !== undefined ? { submit } : {}) };
+  if (host !== undefined && host !== true) return undefined;
+  if (shown !== undefined && typeof shown !== "string") return undefined;
+  return {
+    text,
+    ...(submit !== undefined ? { submit } : {}),
+    ...(host === true ? { host } : {}),
+    ...(typeof shown === "string" ? { shown } : {}),
+  };
 };
 
 export const parseSent = (payload: Uint8Array): { bytes: number } | undefined => {
@@ -352,6 +394,9 @@ export const encodeSdkWelcome = (opts: {
     }),
   );
 
+/** The id of the event the capabilities of a welcome are read through; it is never stored. */
+const PROBE_ID = "00000000-0000-7000-8000-000000000000";
+
 /** `undefined` for a welcome that is not an sdk holder's. Capabilities are read as a `session.started` reads them. */
 export const parseSdkWelcome = (payload: Uint8Array): SdkWelcome | undefined => {
   const value = parse(payload);
@@ -360,7 +405,8 @@ export const parseSdkWelcome = (payload: Uint8Array): SdkWelcome | undefined => 
   if (typeof v !== "number" || !Number.isInteger(v) || mode !== "sdk") return undefined;
   if (typeof seq !== "number" || !Number.isInteger(seq) || seq < 0) return undefined;
   const started = decodeEvent({
-    v: 1,
+    v: SESSION_EVENT_VERSION,
+    id: PROBE_ID,
     seq: 1,
     ts: 0,
     type: "session.started",
@@ -374,6 +420,28 @@ export const parseSdkWelcome = (payload: Uint8Array): SdkWelcome | undefined => 
 };
 
 export const encodeInterrupt = (): Uint8Array => encodeFrame(FRAME.INTERRUPT, json({}));
+
+/** What a model is named by: an engine's own id or alias (`sonnet`, `claude-opus-5-5`, `openai/gpt-5`), never more. */
+export const MODEL_NAME = /^[A-Za-z0-9][A-Za-z0-9._:/@+[\]-]{0,127}$/;
+
+export const encodeSetModel = (model: string): Uint8Array =>
+  encodeFrame(FRAME.SET_MODEL, json({ model }));
+
+/** The model a `SET_MODEL` names, or `undefined` for a payload that does not name one. */
+export const parseSetModel = (payload: Uint8Array): string | undefined => {
+  const value = parse(payload);
+  const model = (value as { model?: unknown } | null | undefined)?.model;
+  return typeof model === "string" && MODEL_NAME.test(model) ? model : undefined;
+};
+
+export const encodeSetEffort = (effort: Effort): Uint8Array =>
+  encodeFrame(FRAME.SET_EFFORT, json({ effort }));
+
+/** The effort a `SET_EFFORT` names, or `undefined` for a payload that does not name one kodel knows. */
+export const parseSetEffort = (payload: Uint8Array): Effort | undefined => {
+  const effort = (parse(payload) as { effort?: unknown } | null | undefined)?.effort;
+  return (EFFORTS as readonly unknown[]).includes(effort) ? (effort as Effort) : undefined;
+};
 
 /**
  * How a person's own program of the engine joins a live session beside the holder (`kodel agent attach` on an engine
@@ -412,6 +480,40 @@ export const parseEventFrame = (payload: Uint8Array): DecodeEventResult => {
   const value = parse(payload);
   return value === undefined ? { ok: false, code: "SKIP", why: "not JSON" } : decodeEvent(value);
 };
+
+/** A card for the holder to keep. Throws for one that does not fit a frame (the snapshot is bounded far below). */
+export const encodeUiShow = (show: CardShow): Uint8Array => encodeFrame(FRAME.UI_SHOW, json(show));
+
+/** The card a `UI_SHOW` carries, checked against the schemas of its tool; a refusal says why. */
+export const parseUiShow = (payload: Uint8Array): CardCheck<CardShow> => {
+  const value = parse(payload);
+  if (value === undefined) {
+    return { ok: false, message: "not JSON", issues: [{ path: [], message: "not JSON" }] };
+  }
+  return checkCardShow(value);
+};
+
+export const encodeUiShown = (seq: number): Uint8Array =>
+  encodeFrame(FRAME.UI_SHOWN, json({ seq }));
+
+export const parseUiShown = (payload: Uint8Array): { seq: number } | undefined => {
+  const seq = (parse(payload) as { seq?: unknown } | null | undefined)?.seq;
+  return typeof seq === "number" && Number.isInteger(seq) && seq > 0 ? { seq } : undefined;
+};
+
+export const encodeCardNote = (note: CardNote): Uint8Array =>
+  encodeFrame(FRAME.CARD_NOTE, json(note));
+
+/** The note a `CARD_NOTE` carries, checked: ids, an outcome and counts only. */
+export const parseCardNote = (payload: Uint8Array): CardCheck<CardNote> => {
+  const value = parse(payload);
+  if (value === undefined) {
+    return { ok: false, message: "not JSON", issues: [{ path: [], message: "not JSON" }] };
+  }
+  return checkCardNote(value);
+};
+
+export const encodeNoted = (): Uint8Array => encodeFrame(FRAME.NOTED, json({}));
 
 /** What an sdk holder answers a terminal's hello with. */
 export const SDK_TERMINAL_HELLO_BYE: ByeMessage = {

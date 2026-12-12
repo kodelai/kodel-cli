@@ -1,0 +1,565 @@
+# The pipeline Kodel is developed with, as an example and as a fixture of the tests that run a real pipeline
+# (packages/local/test/changes-dev-yaml.test.ts, tests/agents/dev-pipeline.test.ts). The pipeline in use is kept on
+# the node that serves this project (`pipelines.store: home`, docs/pipelines.md), not here. Syntax: feature.yaml.
+# The plan is kept with the run, as its attachment `plan.md` (docs/attachments.md), not in the repository.
+# The full test suite runs in CI on the pull request, which is opened before the person's final look.
+name: dev
+description: Plan, implement and verify a change to Kodel, with a human gate on the plan and on the result.
+
+defaults:
+  timeout: 900
+  max_consecutive_failures: 3
+  max_attempts: 10
+
+nodes:
+  - slug: plan
+    kind: agent
+    # Another way for the step to end: the task needs no change. A person has to confirm that.
+    outcomes: [nothing_to_change]
+    prompt: |
+      Task: {{task}}
+      Read AGENTS.md first. Explore the repository and write an implementation plan. Keep it with
+      the run, not in the repository: write it with `pipeline_attachment_write` as the attachment
+      `plan.md`, and change no file of the project. If you can choose the model of a subagent, do
+      the exploring and the writing on the most capable one (fable).
+
+      If you were sent back (the feedback holds a person's rejection, their comments or answers, or
+      the findings of the plan critique), read the latest version of `plan.md` with
+      `pipeline_attachment_read` and write a new version with every point answered: fix the plan,
+      or say in "Rejected review findings" why a point does not hold. An answer of the person to a
+      question Q-n moves to "Decisions" as D-n, and the question leaves "Open questions".
+
+      Who reads it: the person decides at the gate from the top of the plan and has little time;
+      the one who implements reads to the end. So the plan goes from what matters to the details,
+      and the part above the line `---` fits on two screens.
+
+      Where to write what:
+      - Above the line (TL;DR, Open questions, Decisions, Behaviour change, Acceptance criteria):
+        the words of a user of Kodel: what changes and for whom. No file paths, function names or
+        line numbers there.
+      - Contracts: exact, as their consumer sees them: fields, types, an example.
+      - Below the line: the code: paths with lines, steps, the variants you rejected.
+
+      The plan, in this order. Do not reorder or rename the sections; a section that does not apply
+      is one line "none" with the reason.
+
+      ```
+      # <title>
+
+      - Task: <its key and title, or "none">
+      - Code: main@<sha7> the plan was written against
+      - Terms: every label the plan uses, in a few words each: AC (an acceptance criterion),
+        TC (a test case), Q (an open question), D (a decision of the person), STEP, R (a rejected
+        finding), X (deferred), and each task key, decision id (T-45) or step name you mention
+
+      ## TL;DR
+      Three to five lines: what is done, what it costs, what is risky.
+
+      ## Open questions
+      ### Q-1. <the question, as one sentence>
+      Context: what part of Kodel this is about and where the question comes from, so that it can be
+      understood without opening the code.
+      Why it matters: what goes differently for a user depending on the answer.
+      - A: ... -> what follows
+      - B: ... -> what follows
+      Recommendation: A, because ...
+      If you approve without answering: A.
+
+      ## Decisions
+      | ID | Decision | Was | Source |
+      Only the person's explicit answers (D-1 ... ; Was: Q-n; Source: the gate and the date).
+
+      ## Behaviour change
+      What changes for a user of Kodel, and what stays as it was.
+
+      ## Acceptance criteria
+      - AC-1: <a condition that can be checked> (source: the task / D-n)
+
+      ## Test cases
+      | ID | Scenario | AC | Level | Test name | Expected |
+      Level: unit / e2e / pty / agent / manual. Every AC has at least one TC. The test name carries
+      the decision id where one applies (t45_...). Expected says "red before the change" where the
+      test is written first.
+
+      ## Contracts
+      Only the subsections that apply, each with its compatibility with older runs, files and
+      clients: MCP tools (name, parameters, answer, error codes, what the model sees); stored
+      formats (`v`, codec, fixture, what a run in flight does); project config and pipeline file;
+      CLI and TUI output (the exact text).
+
+      ## Risks and invariants
+      | Risk | Impact | What we do |
+      Go through the Principles and "Stored data and compatibility" in AGENTS.md: a row for each that
+      applies (does a stored format change? does pipeline-core get I/O? is anything a person
+      decides now open to the agent?).
+
+      ---
+
+      ## Steps
+      - [ ] STEP-1: the tests TC-.., red on the current code
+      - [ ] STEP-2: <an atomic part that can be checked> (TC-..)
+
+      ## Change points
+      | Where (`path:line`) | Now | After |
+
+      ## Rejected review findings
+      - R-1: <the finding, with its role> -> why it does not hold. Empty on the first pass.
+
+      ## Deferred
+      | ID | What | When to come back |
+      Found along the way and out of scope, or set aside by the person (X-n).
+
+      ## Findings in the code
+      What you found and the plan rests on, with paths.
+      ```
+
+      IDs (AC, TC, Q, D, STEP, R, X) run through the whole plan and are never reused: an item taken
+      out stays as a line "AC-6: removed (D-4)".
+
+      If you split the task or cut it down, ask it as a question. If, after looking, the task needs no
+      change (it is already done, or already true), write `plan.md` with only the header, the TL;DR
+      and the evidence, and complete the step with the outcome nothing_to_change instead of the usual
+      one. Do not use it to skip work that is needed.
+    checks:
+      - { kind: attachment, name: plan.md, min_lines: 10 }
+
+  # Several independent looks at the plan before the person reads it. The engine cannot see how many
+  # subagents were run or on which model; the node asks for it and checks only the findings.
+  - slug: plan-critique
+    kind: agent
+    fresh_context: true
+    prompt: |
+      Critique the plan of this run, the attachment `plan.md` (read its latest version with
+      `pipeline_attachment_read`), against the task and AGENTS.md. Do not write the plan or any file.
+
+      Run one subagent per role below, in parallel, each on the model named for it if you can choose
+      it. Give each one only: the task ({{task}}), the text of the plan with its version, AGENTS.md and
+      its own role text, not the other roles and not your own opinion of the plan.
+
+      - invariants (opus): check the plan against the Principles and the rules of "Stored data and
+        compatibility" in AGENTS.md, and its "Contracts". What does it break or leave open?
+      - tests (sonnet): every AC has a TC, every STEP names its TCs, every TC has a test name with
+        the decision id where one applies and a way to show the decision wrong. What cannot be
+        shown by a test?
+      - gaps (fable): suppose the plan was approved and the change failed in use or in a neighbouring
+        package (local, cli, the server contract, Windows and Node). What was not considered?
+      - scope (sonnet): what in the plan is not needed for the task, what is missing for it, and
+        should the task be split? Can every open question be understood without the code: does it
+        say what it is about, why it matters and what each option gives a user?
+
+      Take what the subagents find as it is; do not soften it, merge it away or drop a finding that
+      you disagree with. Send one row per finding, and start its description with the role in
+      brackets, for example `[gaps]`. Its location is `attachment:plan.md@<version>:<line>`, or a
+      project path when the finding is about the code. A finding is a real problem or a question
+      the plan does not answer. If a role finds nothing, send no row for it.
+
+      Severity: blocker or critical only if building the plan as written would break an invariant of
+      AGENTS.md, lose or change stored data, or run something twice or without a person's decision.
+      A missing test, a thinner argument, a residual risk or a question of scope is major or lower.
+    checks:
+      - kind: result
+        columns:
+          severity:    { enum: [blocker, critical, major, minor, info] }
+          location:    location
+          description: text
+        fail_when: { severity: [blocker, critical] }
+        on_fail: blocking_findings
+
+  # One rework after the first critique, then one narrow second look. Whatever it finds goes to the
+  # person at the gate, so the critique never loops until the run pauses.
+  - slug: plan-fix
+    kind: agent
+    prompt: |
+      The critique of the plan (the run's attachment `plan.md`) found blocking problems (the feedback
+      lists the findings). Read its latest version with `pipeline_attachment_read` and write a new
+      version with `pipeline_attachment_write`; change no file of the project. For every finding
+      either fix the plan, or add a line R-n to "Rejected review findings": what the finding was and
+      why it does not hold, in one or two lines. Never drop a finding silently.
+
+      A finding that needs the person's call becomes a question Q-n in "Open questions", in the form
+      the plan uses: Context (what part of Kodel and where the question comes from, understood
+      without the code), Why it matters (what goes differently for a user), the options each with
+      what follows, Recommendation, and "If you approve without answering". Prefer the simplest
+      design that meets the task: if a finding shows a piece is only nice to have, cut it and ask it
+      as a question. Keep the sections, their order and the IDs; keep the part above `---` to two
+      screens.
+    checks:
+      - { kind: attachment, name: plan.md }
+
+  - slug: plan-recheck
+    kind: agent
+    fresh_context: true
+    prompt: |
+      Second look at the plan (the run's attachment `plan.md`; read its latest version with
+      `pipeline_attachment_read`) after it was reworked. The task is {{task}}. Do not write the plan
+      or any file. The feedback lists the findings of the first critique; the plan's "Rejected review
+      findings" says what was answered and why.
+
+      Run one subagent per role (invariants: opus, tests: sonnet, gaps: fable, scope: sonnet), in
+      parallel. Give each one: the task, the text of the plan with its version, AGENTS.md, the earlier
+      findings, and its role text (the same roles as the first critique). Each checks only two things:
+      1. Is every earlier finding of its role answered: fixed in the plan, or rejected with a reason
+         that holds?
+      2. Does the rework itself introduce a problem?
+      It does not open the plan from scratch, and it does not report a new angle on text that did not
+      change.
+
+      Take what the subagents find as it is. Send one row per finding, start its description with
+      the role in brackets, and give its location as `attachment:plan.md@<version>:<line>` or a
+      project path. If a role finds nothing, send no row for it.
+
+      Severity: blocker or critical only if building the plan as written would break an invariant of
+      AGENTS.md, lose or change stored data, or run something twice or without a person's decision.
+      A missing test, a thinner argument, a residual risk or a question of scope is major or lower.
+      Whatever you find, the person reads it at the gate next.
+    checks:
+      - kind: result
+        columns:
+          severity:    { enum: [blocker, critical, major, minor, info] }
+          location:    location
+          description: text
+        fail_when: { severity: [blocker, critical] }
+        on_fail: blocking_findings
+
+  - slug: plan-revise
+    kind: agent
+    prompt: |
+      Answer the critique of the plan (the run's attachment `plan.md`; the findings are in the
+      feedback of the previous step). Read its latest version with `pipeline_attachment_read` and
+      write a new version with `pipeline_attachment_write`; change no file of the project. For every
+      finding either fix the plan, or add a line R-n to "Rejected review findings": what the finding
+      was and why it does not hold, in one or two lines. Never drop a finding silently.
+
+      A finding that needs the person's call becomes a question Q-n in "Open questions", in the form
+      the plan uses: Context (what part of Kodel and where the question comes from, understood
+      without the code), Why it matters (what goes differently for a user), the options each with
+      what follows, Recommendation, and "If you approve without answering". Read every open question
+      once more as the person would, without the code, and add the context where it is missing.
+      Keep the sections, their order and the IDs; keep the part above `---` to two screens: the
+      TL;DR must say what the critique changed.
+
+      Then, in your final message to the person, put:
+      1. That the plan is the run's attachment `plan.md`, its version, and the command to read it:
+         `kodel attachment show <run id> plan.md`.
+      2. The "Open questions", copied whole: each with its context, options, recommendation and
+         what is taken without an answer.
+      3. A summary of five lines at most: what is done, the main risks, what the critique found and
+         what became of it, and what you rejected.
+    checks:
+      - { kind: attachment, name: plan.md }
+
+  - slug: plan-approval
+    kind: human
+    prompt: "Review the plan. Approve to start implementation, or reject with a reason and your answers to the open questions."
+    instructions: |
+      The plan is the run's attachment `plan.md` (the gate lists it beside the changed files). Does it
+      solve the task, and are its steps and tests concrete enough to implement?
+      The message to the person at this gate must contain:
+      1. That the plan is the attachment `plan.md`, its version, and the command to read it:
+         `kodel attachment show <run id> plan.md`.
+      2. The "Open questions", copied whole: each with its context, options, the recommendation and
+         what is taken if the person approves without answering.
+      3. A summary of five lines at most: what is done, the main risks, what the plan critique found and
+         what became of it, and the findings that were rejected.
+      The person reads the message first and goes into the plan only where in doubt.
+    results:
+      columns:
+        severity:    { enum: [blocker, critical, major, minor, info] }
+        location:    location
+        description: text
+
+  - slug: confirm-nothing-to-do
+    kind: human
+    prompt: |
+      The plan says the task needs no change. Read it and check the evidence. Approve to end the
+      run, or reject with what was missed, and the plan is made again.
+    instructions: |
+      The plan is the run's attachment `plan.md` (`kodel attachment show <run id> plan.md`). Check
+      that its evidence shows the task really needs no change, and give the person the command to read it.
+    results:
+      columns:
+        severity:    { enum: [blocker, critical, major, minor, info] }
+        location:    location
+        description: text
+
+  - slug: impl
+    kind: agent
+    prompt: |
+      Implement the approved plan: the run's attachment `plan.md` (read its latest version with
+      `pipeline_attachment_read`). An open question the person did not answer takes the answer the
+      plan gives for "If you approve without answering".
+      Keep changes within the plan. Add or update tests for the changed behavior.
+      Follow the conventions in AGENTS.md (English only, no `any`, Biome style).
+
+      After this step the engine runs `verify` (typecheck and lint), then `review` (an independent
+      look at the change), then `build`; then `test-changed` runs the tests of what you changed, and
+      the full suite runs in CI on the pull request. Do not run the full test suite, lint or build
+      yourself, and do not let a subagent do it: run only the tests of the files you touched, and
+      typecheck. If you hand work to a subagent, put this rule into its brief. If you were sent back
+      by failing tests or by CI, the feedback names them: rerun only those files.
+
+      If you were sent back because of conflicts with main (the feedback lists the conflicting files,
+      from the pull request): commit your work on the run's branch (`git add -A && git commit -s`),
+      then `git fetch origin main && git merge --signoff origin/main` and resolve the conflicts so
+      that both sides' changes stay (what main added is not yours to remove). Where the plan and main
+      disagree, follow main and note it in a new version of `plan.md`, at its end. Then the checks
+      run again. If the pull request already exists, the `pr` step only pushes to it.
+    checks:
+      # since: run, so that a return to impl with nothing left to change (a flaky test) can finish again.
+      - { kind: diff, since: run, paths: ["packages/**", "scripts/**", "examples/**", "skills/**", "adapters/**", "tests/**"] }
+
+  - slug: verify
+    kind: command
+    command: "bun run typecheck && bun run lint"
+    expected_duration: 20
+    timeout: 300
+
+  # Before the slow steps: review sends the run back to impl in more than half of the attempts.
+  - slug: review
+    kind: agent
+    fresh_context: true     # an independent look: not by the one who wrote the change
+    prompt: |
+      Review the changes against the plan (the run's attachment `plan.md`; read its latest version
+      with `pipeline_attachment_read`) and against AGENTS.md. Check that every AC has its test and
+      every STEP is done. Report every problem as a finding.
+    checks:
+      - kind: result
+        columns:
+          severity:    { enum: [blocker, critical, major, minor, info] }
+          location:    location
+          description: text
+        fail_when: { severity: [blocker, critical, major] }
+        on_fail: blocking_findings
+
+  - slug: build
+    kind: command
+    command: "bun run build && bun run check:artifact"
+    expected_duration: 30
+    timeout: 300
+
+  # The full suite takes about 18 minutes; it runs in CI on the pull request. Here only the tests of
+  # what the run changed: the agent picks them, and the engine itself runs every test file the run
+  # changed, so a step cannot pass on the agent's word alone.
+  - slug: test-changed
+    kind: agent
+    prompt: |
+      Run the tests of what this run changed, not the full suite:
+      - every test file you wrote or changed in this run;
+      - the tests of the modules you changed: for each changed source file, the test files of its
+        package that import it or are named after it.
+      Leave out `tests/agents` (they start real agents). Do not change any file in this step: if a
+      test fails, report it and the run goes back to impl with your rows.
+
+      Report one row per test file you ran: its path, `passed` or `failed`, and for a failure the
+      failing test names and the first line of the error.
+    checks:
+      - kind: result
+        columns:
+          file:        location
+          outcome:     { enum: [passed, failed] }
+          description: text
+        fail_when: { outcome: [failed] }
+        on_fail: tests_failed
+      - kind: command
+        on_fail: tests_failed
+        timeout: 900
+        command: |
+          set -e
+          git fetch -q origin main
+          base="$(git merge-base HEAD origin/main)"
+          files="$( { git diff --name-only "$base"; git ls-files --others --exclude-standard; } \
+            | grep -E '\.test\.ts$' | grep -v '^tests/agents/' | sort -u \
+            | while read -r f; do [ -f "$f" ] && echo "$f"; done )"
+          if [ -z "$files" ]; then echo "no test file changed in this run"; exit 0; fi
+          echo "$files"
+          bun test $files
+
+  - slug: pr
+    kind: agent
+    prompt: |
+      Open the pull request of this run (or update it), from the run's worktree. The full test suite
+      runs in CI on it while the person tries the change.
+      1. Run `git status` and look at what changed. Commit everything the run changed: the code, and
+         the pipeline files in `.kodel/pipelines/` and `AGENTS.md` if they changed. The plan stays
+         with the run and is not committed. A file that does not belong to the task (a stray file,
+         local settings, a secret) is not committed: name it in your final message.
+      2. Commit with `git commit -s`. The message is in English: a short imperative subject and a body
+         that says what changed and why, and ends with the attribution lines your instructions give.
+      3. Push the branch of the run with `git push -u origin HEAD`. Never push to main.
+      4. Open a draft pull request into main with `gh pr create --draft --base main`. Title and
+         description are in English: what changed, how it was tested, what is left out. End the
+         description with the attribution lines your instructions give. If a pull request for this
+         branch already exists (`gh pr view`), do not open another: the push above updated it. Do not
+         mark it ready: that is done after the person approves.
+      5. In your final message give the link to the pull request.
+      After this step `ci` (CI on the pull request) and `final-approval` (the person) are open at the
+      same time. While `ci` or `ci-fix` is open, do not start `kodel wait`, even when an answer offers
+      it: it wakes only on the person's decision, not when `ci-fix` opens. Keep calling
+      `pipeline_next_step` with `wait_s` (and do `ci-fix` when it comes) until CI is green; only when
+      nothing but the person's decisions is left, tell the person and wait as the answer says.
+    checks:
+      - { kind: command, command: "test \"$(git branch --show-current)\" != main" }
+      - { kind: command, command: "test -z \"$(git status --porcelain)\"" }
+      - { kind: command, command: "git log -1 --format=%B | grep -q '^Signed-off-by: '" }
+      - { kind: command, command: "git fetch -q origin && test \"$(git rev-parse HEAD)\" = \"$(git rev-parse '@{upstream}')\"", timeout: 120 }
+      - { kind: command, command: "gh pr view --json baseRefName -q .baseRefName | grep -qx main", timeout: 120 }
+      # GitHub works the answer out after the pull request is made: UNKNOWN is waited for.
+      - kind: command
+        timeout: 120
+        on_fail: conflicts
+        command: |
+          for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+            state="$(gh pr view --json mergeable -q .mergeable)"
+            [ "$state" = UNKNOWN ] || break
+            sleep 5
+          done
+          echo "mergeable: $state"
+          test "$state" != CONFLICTING
+
+  # Branch 1 of the fork: CI on the pull request. A red check is repaired by the agent and pushed,
+  # and CI is waited for again, without the person.
+  - slug: ci
+    kind: command
+    expected_duration: 720
+    timeout: 2700
+    command: |
+      set -e
+      sha="$(git rev-parse HEAD)"
+      # GitHub needs a moment after a push: wait until the pull request is on this commit and has
+      # checks, so that the checks of an older commit are never read as this one's.
+      for i in $(seq 1 60); do
+        head="$(gh pr view --json headRefOid -q .headRefOid)"
+        n="$(gh pr checks --json name -q 'length' 2>/dev/null || echo 0)"
+        [ "$head" = "$sha" ] && [ "$n" -gt 0 ] && break
+        sleep 10
+      done
+      [ "$head" = "$sha" ] || { echo "the pull request is not on $sha"; exit 1; }
+      gh pr checks --watch --fail-fast --interval 30
+
+  - slug: ci-fix
+    kind: agent
+    prompt: |
+      The CI checks of the pull request failed (the feedback holds the output). The person may be
+      trying the change in this worktree right now, so keep the fix small and to the point.
+      1. Find the cause: `gh pr checks`, then `gh run view <run id> --log-failed` for a failed job.
+      2. If the failure is not caused by the change (a flaky test, a runner or network problem),
+         change no code: rerun the failed jobs with `gh run rerun <run id> --failed` once the whole
+         run has finished, and say so.
+      3. Otherwise fix it in the run's worktree. Run the failing test files and typecheck; do not run
+         the full suite. Commit with `git commit -s` and a subject that starts with "Fix CI:", with the
+         attribution lines your instructions give, and push (`git push`). Never push to main.
+      4. In your final message say what failed, why, and what you changed, so that the person knows
+         what moved under their trial.
+    checks:
+      - { kind: command, command: "test -z \"$(git status --porcelain)\"" }
+      - { kind: command, command: "git fetch -q origin && test \"$(git rev-parse HEAD)\" = \"$(git rev-parse '@{upstream}')\"", timeout: 120 }
+      - { kind: command, command: "bun run typecheck && bun run lint", timeout: 300 }
+      - { kind: command, command: "bun run build && bun run check:artifact", timeout: 300 }
+
+  # Branch 2 of the fork: the person's own look, open as soon as the pull request is.
+  - slug: final-approval
+    kind: human
+    prompt: |
+      Try the change. CI runs on the pull request meanwhile and the agent repairs it if it fails.
+      Approve to finish, or reject with what is wrong.
+    instructions: |
+      The person tries the change by hand while CI runs. The message to them at this gate must contain:
+      1. The link to the pull request, and that CI runs on it now: if it fails, the agent repairs it in
+         the same worktree and rebuilds, so a trial may meet a newer build; the run finishes only when
+         CI is green.
+      2. The full absolute path of the run's worktree and its branch, and the command to run the built
+         binary from there (the binary is not in PATH).
+      3. A numbered, step-by-step set of manual test scenarios, each with a command that can be pasted and
+         the result to expect. Only scenarios that need the person's own check: real prompts at a terminal,
+         the wording of questions and output, and a check on the real agent. Leave out what the automated
+         tests already cover.
+      4. A note to try the change in a fresh temporary directory, not in the repository or in the run's
+         worktree, so that the trial leaves nothing behind.
+      After writing this message, do not end your turn while `ci` or `ci-fix` is open and do not start
+      `kodel wait` then: keep calling `pipeline_next_step` with `wait_s` and do `ci-fix` when it comes.
+      When CI is green, say so to the person in one line, and only then wait for their decision.
+    results:
+      columns:
+        severity:    { enum: [blocker, critical, major, minor, info] }
+        location:    location
+        description: text
+
+  # Where the two branches meet: CI is green, and the person has decided.
+  - slug: settle
+    kind: agent
+    join: all
+    outcomes: [rework, changed_after_approval]
+    prompt: |
+      CI on the pull request is green and the person decided at the final gate (the feedback says how
+      each branch ended, with the person's comments). Change no file in this step.
+      - The person rejected: finish with the outcome `rework`, and put their comments in your final
+        message; the run goes back to impl.
+      - The person approved, and there are "Fix CI:" commits after the last other commit of the branch
+        (`git log --format='%h %s' origin/main..HEAD`): the code changed under the person's trial.
+        Finish with the outcome `changed_after_approval` and list those commits.
+      - Otherwise finish as usual.
+    checks:
+      - { kind: command, command: "test -z \"$(git status --porcelain)\"" }
+
+  - slug: approve-ci-fixes
+    kind: human
+    prompt: |
+      CI was repaired after you approved: look at the "Fix CI:" commits. Approve to finish, or reject
+      with what is wrong.
+    instructions: |
+      The message to the person at this gate lists the "Fix CI:" commits (hash, subject, one line on
+      why), the link to the pull request, and the command to see them: `git log -p origin/main..HEAD`
+      in the run's worktree, with its full absolute path.
+    results:
+      columns:
+        severity:    { enum: [blocker, critical, major, minor, info] }
+        location:    location
+        description: text
+
+  - slug: finish
+    kind: agent
+    prompt: |
+      The person approved and CI is green. Mark the pull request ready for review with `gh pr ready`.
+      In your final message to the person give the link to the pull request and, as commands to copy,
+      how to remove this worktree and its branch once the pull request is merged or closed:
+      `git worktree remove <the absolute path of the worktree>` and `git branch -D <the branch>`, to
+      run from the main checkout of the repository, with the real path and branch. Do not run them
+      yourself.
+    checks:
+      - { kind: command, command: "gh pr view --json isDraft -q .isDraft | grep -qx false", timeout: 120 }
+
+edges:
+  - { from: plan,           to: plan-critique }
+  - { from: plan,           to: confirm-nothing-to-do, when: nothing_to_change }
+  - { from: confirm-nothing-to-do, to: plan,  when: rejected }
+  - { from: plan-critique,  to: plan-revise }
+  - { from: plan-critique,  to: plan-fix,     when: blocking_findings }
+  - { from: plan-fix,       to: plan-recheck }
+  - { from: plan-recheck,   to: plan-revise }
+  - { from: plan-recheck,   to: plan-revise,  when: blocking_findings }
+  - { from: plan-revise,    to: plan-approval }
+  - { from: plan-approval,  to: impl,         when: approved }
+  - { from: plan-approval,  to: plan,         when: rejected }
+  - { from: impl,           to: verify }
+  - { from: verify,         to: review }
+  - { from: verify,         to: impl,         when: failed }
+  - { from: review,         to: build }
+  - { from: review,         to: impl,         when: blocking_findings }
+  - { from: build,          to: test-changed }
+  - { from: build,          to: impl,         when: failed }
+  - { from: test-changed,   to: pr }
+  - { from: test-changed,   to: impl,         when: tests_failed }
+  - { from: pr,             to: impl,         when: conflicts }
+  # The fork: CI and the person's look start together and meet at settle.
+  - { from: pr,             to: ci }
+  - { from: pr,             to: final-approval }
+  - { from: ci,             to: settle }
+  - { from: ci,             to: ci-fix,       when: failed }
+  - { from: ci-fix,         to: ci }
+  - { from: final-approval, to: settle,       when: approved }
+  - { from: final-approval, to: settle,       when: rejected }
+  - { from: settle,         to: finish }
+  - { from: settle,         to: impl,         when: rework }
+  - { from: settle,         to: approve-ci-fixes, when: changed_after_approval }
+  - { from: approve-ci-fixes, to: finish,     when: approved }
+  - { from: approve-ci-fixes, to: impl,       when: rejected }

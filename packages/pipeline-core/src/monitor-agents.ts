@@ -11,6 +11,7 @@ import {
   type MonitorOff,
   monitorKey,
 } from "./monitor";
+import { agentStoppedAt } from "./serve/agent-stopped";
 import {
   noFirstCall,
   notMovingSince,
@@ -218,6 +219,18 @@ export function agentFacts(views: readonly AgentRunView[], options: AgentFactsOp
     if (decision !== undefined) notMoving("since_decision", decision.seq, decision.ts, attach);
     // The worker ended at the wait, the person decided, and a daemon that lives and has a place for it
     // has not resumed it: only then is it a thing to tell.
+    // A live sdk agent whose turn ended at a step open for it, and that nobody woke: the person writes to it.
+    if (run.agentStep === true && isOpen(run)) {
+      const stoppedAt = agentStoppedAt({
+        live: worker.state === "running",
+        idleSince: worker.idleSince,
+        enteredAt: run.enteredAt,
+        now,
+      });
+      if (stoppedAt !== undefined) {
+        notMoving("agent_stopped", stoppedAt, stoppedAt, `kodel agent logs ${worker.id}`);
+      }
+    }
     const verdict = serveVerdict(run);
     if (
       verdict.kind === "resume" &&

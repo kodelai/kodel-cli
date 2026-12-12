@@ -15,27 +15,40 @@ import {
   type Attachable,
   type AttachStream,
   type ByeMessage,
+  type CardNote,
+  type CardShow,
+  checkCardNote,
+  checkCardShow,
   createFrameDecoder,
   DEFAULT_START_GRACE_MS,
   decodeEvents,
   deriveStatus,
+  EFFORTS,
+  type Effort,
+  encodeCardNote,
   encodeHello,
   encodeInterrupt,
   encodeNativeAsk,
   encodeRecord,
   encodeSdkHello,
   encodeSend,
+  encodeSetEffort,
+  encodeSetModel,
+  encodeUiShow,
+  FIRST_EPOCH,
   FRAME,
   type Frame,
   foldSessionName,
   isLocalSessionId,
   isTerminalState,
   leftoverInstruction,
+  MODEL_NAME,
   parseBye,
   parseEventFrame,
   parseNative,
   parseSdkWelcome,
   parseSent,
+  parseUiShown,
   planSend,
   type RedactRule,
   redactText,
@@ -48,6 +61,7 @@ import {
   type SessionListEntry,
   type SessionSpec,
   type SessionStatus,
+  type SessionWorker,
   type StartResult,
   type StopAsker,
   type StopVia,
@@ -56,6 +70,7 @@ import {
   validateSpec,
 } from "@kodel-ai/pipeline-core";
 import { KILL_GRACE_MS } from "./command";
+import { literalRules, secretsOf } from "./engines";
 import {
   descendantsOf,
   groupMembers,
@@ -69,7 +84,8 @@ import {
   sameProcess,
   systemProcesses,
 } from "./process-table";
-import { sessionEnv } from "./session-env";
+import { ensureProjectIdentity } from "./project-identity";
+import { sessionEnv, suppliedIn } from "./session-env";
 import {
   BOOT_FILE,
   frameInput,
@@ -96,11 +112,13 @@ import {
   readStatus,
   readWorker,
   removeDir,
+  replaceRecord,
   type SessionRecord,
   type SessionWorkerRecord,
   STATUS_FILE,
   type StatusRecord,
   snapshotOf,
+  WORKER_FILE,
   writeStop,
 } from "./session-records";
 import { FEED_FILE } from "./session-sdk";
@@ -116,6 +134,11 @@ import {
 export interface PipesAdapterOptions {
   base: string;
   root: string;
+  /**
+   * The project the sessions work in and the epoch this host holds. By default read from the project's settings
+   * under `base` (made there the first time); a root no settings can be placed for names no project, epoch 1.
+   */
+  project?: { uuid?: string; epoch: number };
   uid?: number;
   /** How to run the holder entry: `exec args... holder`; the intermediate gets this as JSON. */
   holder: { exec: string; args: string[] };
@@ -177,6 +200,21 @@ const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
 
 export class PipesSessionAdapter implements SessionAdapter {
   readonly place: SessionPlace;
+  private heldProject: Promise<{ uuid?: string; epoch: number }> | undefined;
+
+  /** The project of the sessions and the epoch held, read once (`PipesAdapterOptions.project`). */
+  private held(): Promise<{ uuid?: string; epoch: number }> {
+    const given = this.opts.project;
+    if (given !== undefined) return Promise.resolve(given);
+    this.heldProject ??= ensureProjectIdentity(this.opts.root, {
+      ...process.env,
+      KODEL_STATE_DIR: this.opts.base,
+    }).then(
+      (identity) => ({ uuid: identity.uuid, epoch: identity.epoch }),
+      () => ({ epoch: FIRST_EPOCH }),
+    );
+    return this.heldProject;
+  }
   private readonly now: () => number;
   private readonly graceMs: number;
   private readonly poll: number;
@@ -355,6 +393,7 @@ export class PipesSessionAdapter implements SessionAdapter {
     ensurePrivateDir(this.place.dir);
     ensurePrivateDir(this.place.namesDir);
 
+    const held = await this.held();
     const started = this.now();
     let id = newSessionId(started);
     while (existsSync(sessionDirOf(this.place, id))) id = newSessionId(started);
@@ -439,7 +478,7 @@ export class PipesSessionAdapter implements SessionAdapter {
     // `env` holds secrets, and the size is the attached terminal's from the first resize on: neither is stored.
     // The agent goes into a record of its own, written before `session.json`. What drives an sdk session (its
     // prompt, its watcher and the watcher's environment) goes to the holder only.
-    const { env: _env, size, command, agent, startedBy, sdk, worker, ...safeSpec } = spec;
+    const { env: _env, size, command, agent, startedBy, sdk, worker, sandbox, ...safeSpec } = spec;
     const workerRecord: SessionWorkerRecord | undefined =
       worker === undefined ? undefined : { v: SESSION_FORMAT_VERSION, ...worker };
     const agentRecord: AgentRecord | undefined =
@@ -452,6 +491,7 @@ export class PipesSessionAdapter implements SessionAdapter {
               ? { session: agent.session, source: "chosen" as const }
               : {}),
             ...(agent.resumes !== undefined ? { resumes: agent.resumes } : {}),
+            ...(agent.driver === "host" ? { driver: "host" as const } : {}),
           };
     const record: SessionRecord = {
       v: SESSION_FORMAT_VERSION,
@@ -470,6 +510,8 @@ export class PipesSessionAdapter implements SessionAdapter {
       ...(startedBy === undefined ? {} : { startedBy }),
       root: this.opts.root,
       ...(machineId() ? { machine: machineId() as string } : {}),
+      ...(held.uuid === undefined ? {} : { project: held.uuid }),
+      epoch: held.epoch,
     };
     try {
       publishSession(dir, record, agentRecord, workerRecord);
@@ -492,7 +534,11 @@ export class PipesSessionAdapter implements SessionAdapter {
       this.fault("take_moved");
     }
 
-    const rules = this.opts.rules ?? [];
+    // A value passed on from a plugin's secret store is redacted from what the session writes (TASK-PSBC).
+    const rules = [
+      ...(this.opts.rules ?? []),
+      ...literalRules(secretsOf(Object.values(suppliedIn(spec.cwd)))),
+    ];
     const wire: WireRule[] = rules
       .filter((r) => r.replace === undefined)
       .map((r) => ({ name: r.name, source: r.pattern.source, flags: r.pattern.flags }));
@@ -502,7 +548,7 @@ export class PipesSessionAdapter implements SessionAdapter {
       ...(spec.command !== undefined ? { command: spec.command } : {}),
       ...(spec.argv !== undefined ? { argv: spec.argv } : {}),
       cwd: spec.cwd,
-      env: sessionEnv(spec.env, spec.inheritEnv ?? true, this.opts.baseEnv),
+      env: sessionEnv(spec.env, spec.inheritEnv ?? true, this.opts.baseEnv, spec.cwd),
       ...(spec.timeoutMs !== undefined ? { timeoutMs: spec.timeoutMs } : {}),
       ...(spec.input ? { input: true } : {}),
       ...(spec.mode === "pty" || spec.mode === "sdk"
@@ -510,6 +556,7 @@ export class PipesSessionAdapter implements SessionAdapter {
             mode: spec.mode,
             ...(size !== undefined ? { size } : {}),
             ...(sdk !== undefined ? { sdk } : {}),
+            ...(sandbox !== undefined ? { sandbox } : {}),
             socket: {
               runDir: this.place.runDir,
               uid: this.place.uid,
@@ -742,7 +789,7 @@ export class PipesSessionAdapter implements SessionAdapter {
       // A manager's stop of an agent that already ended at a wait (a print worker has exited by then) is still
       // the person's word that nothing resumes it: the record is left, and `writeStop` keeps an earlier one.
       if (via !== undefined && isTerminalState(before.state)) {
-        writeStop(dir, by, this.now(), undefined, via);
+        writeStop(dir, by, this.now(), undefined, via, (await this.held()).epoch);
         return this.settle(id);
       }
       return before;
@@ -767,7 +814,7 @@ export class PipesSessionAdapter implements SessionAdapter {
     }
     // Another process has the pid now: the session's child is gone (the group rule then finds a stranger).
     if (!same) return this.stopGroup(id, child, by, via);
-    writeStop(dir, by, this.now(), now, via);
+    writeStop(dir, by, this.now(), now, via, (await this.held()).epoch);
     // The group as it is while its leader is known to live: its members are the session's.
     const group = (this.processes.rows() ?? []).filter(
       (row) => row.pgid === child.pid && row.pid !== child.pid && !row.state.startsWith("Z"),
@@ -868,7 +915,7 @@ export class PipesSessionAdapter implements SessionAdapter {
     if (typeof record === "string") return status;
     const answer = groupMembers(child.pid, record.started, child.identity, this.processes);
     if (!answer.known || answer.stranger || answer.members.length === 0) return this.settle(id);
-    writeStop(dir, by, this.now(), undefined, via);
+    writeStop(dir, by, this.now(), undefined, via, (await this.held()).epoch);
     const after = this.settle(id);
     if (after.leftover !== undefined) {
       after.leftover = after.leftover.map((left) => {
@@ -887,7 +934,7 @@ export class PipesSessionAdapter implements SessionAdapter {
   async send(
     id: string,
     text: string,
-    opts: { submit?: boolean } = {},
+    opts: { submit?: boolean; host?: boolean; shown?: string } = {},
   ): Promise<{ bytes: number }> {
     const dir = sessionDirOf(this.place, id);
     const status = this.settle(id);
@@ -897,7 +944,15 @@ export class PipesSessionAdapter implements SessionAdapter {
     if (typeof record !== "string" && record.mode === "pty") {
       return this.sendToTerminal(id, text, opts.submit !== false);
     }
-    if (typeof record !== "string" && record.mode === "sdk") return this.sendToSdk(id, text);
+    if (typeof record !== "string" && record.mode === "sdk") {
+      return this.sendToSdk(id, text, opts.host === true, opts.shown);
+    }
+    if (opts.host === true) {
+      throw new SessionError(
+        "UNSUPPORTED",
+        `session ${id} is not driven over its engine's protocol`,
+      );
+    }
     if (typeof record === "string" || !record.spec.input) {
       throw new SessionError("UNSUPPORTED", `session ${id} was not started with input`);
     }
@@ -954,11 +1009,23 @@ export class PipesSessionAdapter implements SessionAdapter {
     );
   }
 
-  /** A person's message to an sdk session: the holder queues it while a turn runs (`SENT` says it took it). */
-  private async sendToSdk(id: string, text: string): Promise<{ bytes: number }> {
+  /**
+   * A person's message to an sdk session: the holder queues it while a turn runs (`SENT` says it took it). The host's
+   * turn (`host`) is taken only by an idle session: `SENT` with 0 bytes says it was not.
+   */
+  private async sendToSdk(
+    id: string,
+    text: string,
+    host = false,
+    shown?: string,
+  ): Promise<{ bytes: number }> {
     let frame: Uint8Array;
     try {
-      frame = encodeSend({ text });
+      frame = encodeSend({
+        text,
+        ...(host ? { host: true } : {}),
+        ...(shown === undefined ? {} : { shown }),
+      });
     } catch {
       throw new SessionError("SPEC_INVALID", "the text is longer than one frame holds");
     }
@@ -985,6 +1052,92 @@ export class PipesSessionAdapter implements SessionAdapter {
         if (answer.type !== FRAME.WELCOME) return undefined;
         write(encodeInterrupt());
         return true;
+      },
+    );
+  }
+
+  /** The model of the next turns of an sdk session that runs; the holder says it in the feed (`session.model`). */
+  async setModel(id: string, model: string): Promise<void> {
+    if (!MODEL_NAME.test(model))
+      throw new SessionError("SPEC_INVALID", "that is not the name of a model");
+    this.sdkRecord(id);
+    await this.exchange(
+      id,
+      "sdk",
+      encodeSdkHello({ from: Number.MAX_SAFE_INTEGER }),
+      [],
+      (answer, write) => {
+        if (answer.type !== FRAME.WELCOME) return undefined;
+        write(encodeSetModel(model));
+        return true;
+      },
+    );
+  }
+
+  /** The effort of the next turns of an sdk session that runs; the holder says it in the feed (`session.effort`). */
+  async setEffort(id: string, effort: Effort): Promise<void> {
+    if (!(EFFORTS as readonly string[]).includes(effort))
+      throw new SessionError("SPEC_INVALID", "that is not an effort");
+    this.sdkRecord(id);
+    await this.exchange(
+      id,
+      "sdk",
+      encodeSdkHello({ from: Number.MAX_SAFE_INTEGER }),
+      [],
+      (answer, write) => {
+        if (answer.type !== FRAME.WELCOME) return undefined;
+        write(encodeSetEffort(effort));
+        return true;
+      },
+    );
+  }
+
+  /**
+   * A card for an sdk session that runs to keep in its feed (`ui.show`): the server of a manager hands it to its own
+   * holder. Checked here and again by the holder; a refusal is `NOT_RUNNING` with the holder's words, and nothing is
+   * kept. Resolves to the `seq` the card took.
+   */
+  async showCard(id: string, card: CardShow): Promise<number> {
+    const checked = checkCardShow(card);
+    if (!checked.ok)
+      throw new SessionError("SPEC_INVALID", `the card is refused: ${checked.message}`);
+    this.sdkRecord(id);
+    return this.exchange(
+      id,
+      "sdk",
+      encodeSdkHello({ from: Number.MAX_SAFE_INTEGER }),
+      [],
+      (answer, write) => {
+        if (answer.type === FRAME.WELCOME) {
+          write(encodeUiShow(checked.value));
+          return undefined;
+        }
+        return answer.type === FRAME.UI_SHOWN ? parseUiShown(answer.payload)?.seq : undefined;
+      },
+    );
+  }
+
+  /**
+   * What the person did through a card of an sdk session that runs (the node's facts): its holder gathers the notes
+   * and tells its agent (`docs/plans/agent_cards.md`). Checked here and again by the holder; `NOT_RUNNING` when no
+   * holder took it.
+   */
+  async noteCard(id: string, note: CardNote): Promise<void> {
+    const checked = checkCardNote(note);
+    if (!checked.ok)
+      throw new SessionError("SPEC_INVALID", `the note is refused: ${checked.message}`);
+    this.sdkRecord(id);
+    await this.exchange(
+      id,
+      "sdk",
+      encodeSdkHello({ from: Number.MAX_SAFE_INTEGER }),
+      [],
+      (answer, write) => {
+        if (answer.type === FRAME.WELCOME) {
+          write(encodeCardNote(checked.value));
+          return undefined;
+        }
+        return answer.type === FRAME.NOTED ? true : undefined;
       },
     );
   }
@@ -1109,6 +1262,34 @@ export class PipesSessionAdapter implements SessionAdapter {
     const read = decodeEvents(text);
     if (!read.ok) throw new SessionError("NEWER_FORMAT", `session ${id}: ${read.why}`);
     return read.events.filter((event) => event.seq > from);
+  }
+
+  async linkTask(id: string, task: string, by: "person" | "agent"): Promise<SessionWorker> {
+    const dir = sessionDirOf(this.place, id);
+    if (!isLocalSessionId(id) || !existsSync(dir)) {
+      throw new SessionError("NOT_FOUND", `no session ${id}`);
+    }
+    const stored = readWorker(dir);
+    if (typeof stored === "string") {
+      throw new SessionError(
+        stored === "newer" ? "NEWER_FORMAT" : "NOT_FOUND",
+        `session ${id} is not one started by hand`,
+      );
+    }
+    if (stored.task === task) {
+      const { v: _v, ...same } = stored;
+      return same;
+    }
+    if (stored.task !== undefined) {
+      throw new SessionError(
+        "UNSUPPORTED",
+        `session ${id} is already tied to task ${stored.task}; a session belongs to one task`,
+      );
+    }
+    const next: SessionWorkerRecord = { ...stored, task, linked: { by, at: this.now() } };
+    replaceRecord(join(dir, WORKER_FILE), encodeRecord("worker", next));
+    const { v: _v, ...worker } = next;
+    return worker;
   }
 
   /** The folder of an sdk session; refuses any other. */

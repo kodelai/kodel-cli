@@ -94,10 +94,67 @@ if (flags !== "--stdio --port 0 --hostname 127.0.0.1" || !password) {
 }
 const kodelEntry = given?.mcp?.servers?.kodel;
 
+// kodel's server served by the holder (TASK-M4CA): Streamable HTTP, a session id kept from the first answer.
+const httpMcp = (url, headers) => {
+  let sessionId;
+  let next = 0;
+  const post = async (message) => {
+    const response = await fetch(url, {
+      method: "POST",
+      headers: {
+        ...headers,
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        ...(sessionId ? { "mcp-session-id": sessionId } : {}),
+      },
+      body: JSON.stringify(message),
+    });
+    sessionId = response.headers.get("mcp-session-id") ?? sessionId;
+    const text = await response.text();
+    if (message.id === undefined) return undefined;
+    if ((response.headers.get("content-type") ?? "").includes("text/event-stream")) {
+      for (const line of text.split("\n")) {
+        if (!line.startsWith("data:")) continue;
+        try {
+          const data = JSON.parse(line.slice(5));
+          if (data.id === message.id) return data;
+        } catch {}
+      }
+      return { error: { message: "no answer in the stream" } };
+    }
+    try {
+      return JSON.parse(text);
+    } catch {
+      return { error: { message: `HTTP ${response.status}: ${text.slice(0, 200)}` } };
+    }
+  };
+  return {
+    request: (method, params) => post({ jsonrpc: "2.0", id: ++next, method, params }),
+    notify: (method) => post({ jsonrpc: "2.0", method }),
+  };
+};
+
 // ── the kodel server, as opencode starts a local MCP server: its command, its environment and `environment`
 let server;
 const callKodel = async (name, args) => {
   if (!config.mcp) return {};
+  if (server === undefined && kodelEntry?.type === "remote") {
+    const headers = {};
+    for (const [k, v] of Object.entries(kodelEntry.headers ?? {})) {
+      headers[k] = String(v).replace(
+        /\{env:([A-Za-z_][A-Za-z0-9_]*)\}/g,
+        (_, n) => process.env[n] ?? "",
+      );
+    }
+    const http = httpMcp(kodelEntry.url, headers);
+    server = { child: undefined, request: http.request };
+    await http.request("initialize", {
+      protocolVersion: "2025-06-18",
+      capabilities: {},
+      clientInfo: { name: "fake-opencode", version: config.version },
+    });
+    await http.notify("notifications/initialized");
+  }
   if (server === undefined) {
     if (!kodelEntry || !Array.isArray(kodelEntry.command)) throw new Error("no kodel server");
     const [command, ...rest] = kodelEntry.command;
@@ -550,7 +607,7 @@ http.listen(0, "127.0.0.1", () => {
 });
 const finish = (code) => {
   log({ event: "end", code });
-  if (server) server.child.kill();
+  if (server?.child) server.child.kill();
   process.exit(code);
 };
 process.stdin.on("end", () => finish(0));

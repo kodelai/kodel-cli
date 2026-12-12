@@ -18,7 +18,7 @@ import { MANAGER_TOOL_NAMES } from "./tool-roles";
 
 /**
  * Every tool whose name starts with `pipeline_` that a host may register (the tool registry's, the decision tools, and
- * the attachment tools of a host that keeps attachments), by name: a test keeps every registered name in this list,
+ * the attachment tools of a host that keeps attachments, the CI tools of one that reaches a code host), by name: a test keeps every registered name in this list,
  * and a host with everything on registering all of it. The `task_*` tools are not in it.
  */
 export const PIPELINE_TOOL_NAMES: readonly string[] = [
@@ -31,13 +31,18 @@ export const PIPELINE_TOOL_NAMES: readonly string[] = [
   "pipeline_take_step",
   "pipeline_report_result",
   "pipeline_complete_step",
+  "pipeline_ask",
   "pipeline_feedback",
   "pipeline_propose_change",
+  "pipeline_propose_plugin",
   "pipeline_decide_gate",
   "pipeline_accept_change",
+  "pipeline_answer_question",
   "pipeline_attachment_write",
   "pipeline_attachment_read",
   "pipeline_attachment_list",
+  "pipeline_ci_logs",
+  "pipeline_ci_rerun",
 ];
 
 /**

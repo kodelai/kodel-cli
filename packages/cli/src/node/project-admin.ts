@@ -1,52 +1,86 @@
 /**
  * The projects of this machine as the node's page and the desktop window change them (`docs/web.md`,
- * "Projects of this machine"): `kodel project add|rm|serve` and `kodel agent doctor` as calls, an add that
+ * "Projects of this machine"): `kodel project add|rm|pause|resume` and `kodel agent doctor` as calls, an add that
  * prepares an empty folder (`git init`, the basic config of `kodel init --yes`), a check that writes
- * nothing, and the one edit of a person's config the node makes, `tasks.enabled` (`docs/daemon.md`).
+ * nothing, and the person's settings of a project, which the node keeps under its state base, not in the
+ * project (`docs/tasks.md`).
  * Who may call is the handler's business; this module answers with the status and code it refuses with.
  */
 import { execFile } from "node:child_process";
-import { chmod, lstat, readdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  lstat,
+  mkdir,
+  readdir,
+  readFile,
+  rename,
+  rm,
+  stat,
+  unlink,
+  writeFile,
+} from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, join, posix, win32 } from "node:path";
 import {
+  type AddedProject,
   addProject,
+  bringPipelines,
   CONFIG_FILE,
   canonicalRoot,
+  createTaskRegistry,
   DATA_DIR,
-  editTasksEnabled as editTasksEnabledReal,
   hasMarker,
-  loadConfig,
   localRegistry,
   locateProject,
-  type ProjectConfig,
-  parseConfigText,
+  pipelinePlace,
+  projectHome,
+  readProjectSettings,
   readRegistry,
+  readSourcePolicies,
   realPath,
   removeProject,
   resolveBase,
   SAFE_CONFIG,
-  setProjectServe,
-  type TasksEdit,
+  setProjectsFolder,
+  taskStoreRoot,
+  writeProjectSettings,
 } from "@kodel-ai/local";
-import type {
-  EngineView,
-  ProjectCheck,
-  ProjectSettings,
-  ProjectView,
-  SettingsWarning,
-} from "@kodel-ai/node-client";
-import { KodelError, parsePipeline, redactText } from "@kodel-ai/pipeline-core";
 import {
+  type EngineView,
+  type NodeSettingsView,
+  type ProjectCheck,
+  type ProjectSettingsView,
+  type ProjectView,
+  repositoryHost,
+  sshAsHttps,
+  tokenSecretName,
+} from "@kodel-ai/node-client";
+import {
+  isTerminalState,
+  KodelError,
+  parsePipeline,
+  redactText,
+  type SessionListEntry,
+} from "@kodel-ai/pipeline-core";
+import {
+  AGENT_LIMIT_MAX,
   defaultProjectId,
+  PIPELINE_STORES,
   PROJECT_ID_PATTERN,
+  type ProjectSettings,
+  parseProjectSettings,
+  projectsFolderOf,
+  projectsFolderProblem,
   type Registry,
   type RegistryEntry,
+  SYNC_INTERVAL_MAX_S,
+  SYNC_INTERVAL_MIN_S,
+  TASK_STORES,
 } from "@kodel-ai/pipeline-core/node";
 import { z } from "zod";
 import { type ProbeOptions, probeEngines as probeEnginesReal } from "../engine-probe";
-import { type BasicConfigOptions, writeBasicConfig as writeBasicConfigReal } from "../init/basic";
-import type { AdminFailure, NodeAdmin } from "../web/admin";
+import type { AdminFailure, FilesPlan, NodeAdmin } from "../web/admin";
+import type { GitHubAccount } from "./github";
 
 /** What git answered: its exit, or that it could not be started or did not answer in time. */
 export type GitAnswer =
@@ -55,8 +89,16 @@ export type GitAnswer =
   | { kind: "timeout" }
   | { kind: "error"; message: string };
 
-/** Runs git in `cwd` in a clean environment (no `GIT_DIR` and the like, `LC_ALL=C`), killed after `timeoutMs`. */
-export type GitRun = (args: string[], cwd: string, timeoutMs: number) => Promise<GitAnswer>;
+/**
+ * Runs git in `cwd` in a clean environment (no `GIT_DIR` and the like, `LC_ALL=C`), killed after `timeoutMs`;
+ * `env` adds variables to that environment.
+ */
+export type GitRun = (
+  args: string[],
+  cwd: string,
+  timeoutMs: number,
+  env?: Record<string, string>,
+) => Promise<GitAnswer>;
 
 /** What `lstat` and `stat` give that this module looks at. */
 export interface FileInfo {
@@ -74,11 +116,37 @@ export interface AdminFs {
   lstat(path: string): Promise<FileInfo>;
   readdir(path: string): Promise<string[]>;
   readFile(path: string): Promise<Uint8Array>;
+  /** Makes the folder and the ones above it that are missing. */
+  mkdirs(path: string): Promise<void>;
   /** Creates the file exclusively (`wx`). */
   writeNew(path: string, data: Uint8Array, mode: number): Promise<void>;
   chmod(path: string, mode: number): Promise<void>;
   rename(from: string, to: string): Promise<void>;
   unlink(path: string): Promise<void>;
+  /** Deletes a folder and everything in it. */
+  removeTree(path: string): Promise<void>;
+}
+
+/** The agents of a project that are at work (their records' names), and the records that cannot be read. */
+export interface AgentsAtWork {
+  names: string[];
+  unreadable: number;
+}
+
+/**
+ * The agents at work among the session records of a project (`kodel agent ls`): a record that has not ended, or whose
+ * process still runs. A record that cannot be read is counted apart: it may be either.
+ */
+export function agentsAtWorkOf(entries: readonly SessionListEntry[]): AgentsAtWork {
+  const names: string[] = [];
+  let unreadable = 0;
+  for (const entry of entries) {
+    if (entry.problem !== undefined) unreadable += 1;
+    else if (!isTerminalState(entry.status.state) || entry.status.childAlive === true) {
+      names.push(entry.name ?? entry.id);
+    }
+  }
+  return { names, unreadable };
 }
 
 export interface AdminOptions {
@@ -91,28 +159,32 @@ export interface AdminOptions {
   git?: GitRun;
   /** How long one git command may take; 10 s by default. */
   gitTimeoutMs?: number;
+  /** How long a `git clone` may take; 110 s by default, under the window's longest wait for an answer. */
+  cloneTimeoutMs?: number;
   fs?: Partial<AdminFs>;
-  /** Called by `settings` after the file was read again and before the rename; for tests of a race. */
-  beforeRename?: (file: string) => Promise<void>;
   /** Called by `add` after every check that needs no write, before anything is written; for tests of a race. */
   afterChecks?: (root: string) => Promise<void>;
   probe?: (options: ProbeOptions) => Promise<EngineView[]>;
-  writeBasicConfig?: (root: string, options: BasicConfigOptions) => Promise<{ created: boolean }>;
-  editTasksEnabled?: (bytes: Uint8Array, on: boolean) => TasksEdit;
-  parseConfig?: (text: string) => ProjectConfig;
   now?: () => number;
-  /** The random part of a temp file's name; for tests. */
-  random?: () => string;
+  /** The node's sign-in to GitHub: a clone with `github`, the settings' GitHub section. */
+  github?: GitHubAccount;
+  /**
+   * The agents of the project at `root` at work now (`kodel agent ls`): its files are deleted only when there is
+   * none. Absent: the node cannot tell, and deletes nothing.
+   */
+  agentsAtWork?: (root: string) => Promise<AgentsAtWork>;
 }
 
 const MAX_PATH = 4096;
+/** The branch of a worktree kodel made for a run or a session: `kodel/<run or session id>`. */
+const KODEL_BRANCH = "refs/heads/kodel/";
 const GIT_TIMEOUT_MS = 10_000;
-/** A temp file of a settings edit older than this was left by a crash and is removed. */
-const STALE_TEMP_MS = 60 * 60 * 1000;
-export const SETTINGS_TEMP_PREFIX = `.${CONFIG_FILE}.kodel-tmp-`;
+const CLONE_TIMEOUT_MS = 110_000;
+const MAX_URL = 2048;
+/** The name of the folder a clone makes: one plain segment. */
+const FOLDER_NAME = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,99}$/;
 
 /** What in `.kodel` is history: a config that moves it to the home folder would hide it (`docs/history.md`). */
-const HISTORY_ENTRIES = ["runs", "proposals", "tasks", "sessions.jsonl"];
 
 /** Variables that point git at another repository than the folder it runs in. */
 const GIT_POINTERS = [
@@ -153,14 +225,14 @@ export function gitEnvironment(
 /** The git runner of the node: `git` on its PATH, in the clean environment of `gitEnvironment`. */
 export function gitRunner(environment: Record<string, string | undefined>): GitRun {
   const env = gitEnvironment(environment);
-  return (args, cwd, timeoutMs) =>
+  return (args, cwd, timeoutMs, extra) =>
     new Promise((resolveAnswer) => {
       const child = execFile(
         "git",
         [...SAFE_CONFIG, ...args],
         {
           cwd,
-          env,
+          env: extra === undefined ? env : { ...env, ...extra },
           encoding: "utf8",
           windowsHide: true,
           timeout: timeoutMs,
@@ -190,11 +262,15 @@ const realFs: AdminFs = {
   stat: (path) => stat(path),
   lstat: (path) => lstat(path),
   readdir: (path) => readdir(path),
+  mkdirs: async (path) => {
+    await mkdir(path, { recursive: true });
+  },
   readFile: (path) => readFile(path),
   writeNew: (path, data, mode) => writeFile(path, data, { flag: "wx", mode }),
   chmod: (path, mode) => chmod(path, mode),
   rename: (from, to) => rename(from, to),
   unlink: (path) => unlink(path),
+  removeTree: (path) => rm(path, { recursive: true }),
 };
 
 const errorCode = (error: unknown): string | undefined =>
@@ -212,24 +288,186 @@ type Folder = { ok: true; path: string } | { ok: false; problem: string };
 /** The project root of a usable folder: the folder itself, a main checkout's, or a marker above it. */
 type Rooted = { kind: "root"; root: string; kodel: boolean } | { kind: "above"; root: string };
 
-const settingsSchema = z.object({ tasks: z.boolean() }).strict();
+const settingsPatchSchema = z
+  .object({
+    tasks: z
+      .object({
+        store: z.enum(TASK_STORES).optional(),
+        // each source is checked by the codec of the settings, which names the key it refuses
+        sources: z.array(z.record(z.unknown())).min(1).max(16).optional(),
+        default_create: z.string().max(64).optional(),
+      })
+      .strict()
+      .refine((tasks) => Object.keys(tasks).length > 0)
+      .optional(),
+    agents: z
+      .object({
+        max: z.number().int().min(1).max(AGENT_LIMIT_MAX).nullable().optional(),
+        max_runs: z.number().int().min(1).max(AGENT_LIMIT_MAX).optional(),
+        max_parallel: z.number().int().min(1).max(AGENT_LIMIT_MAX).optional(),
+      })
+      .strict()
+      .refine((agents) => Object.keys(agents).length > 0)
+      .optional(),
+    pipelines: z
+      .object({ store: z.enum(PIPELINE_STORES), bring: z.boolean().optional() })
+      .strict()
+      .optional(),
+    // The branch work starts from, per repository of the catalog (`docs/workspaces.md`); checked by the identity's codec.
+    repositories: z
+      .array(
+        z
+          .object({ name: z.string().min(1).max(64), default_branch: z.string().min(1).max(200) })
+          .strict(),
+      )
+      .min(1)
+      .max(16)
+      .optional(),
+    sync: z
+      .object({
+        enabled: z.boolean().optional(),
+        interval_s: z.number().int().min(SYNC_INTERVAL_MIN_S).max(SYNC_INTERVAL_MAX_S).optional(),
+      })
+      .strict()
+      .refine((sync) => Object.keys(sync).length > 0)
+      .optional(),
+  })
+  .strict()
+  .refine(
+    (patch) =>
+      patch.tasks !== undefined ||
+      patch.agents !== undefined ||
+      patch.pipelines !== undefined ||
+      patch.repositories !== undefined ||
+      patch.sync !== undefined,
+  );
 
-const addSchema = z
-  .object({ path: z.string(), serve: z.boolean().optional(), id: z.string().optional() })
+const addSchema = z.object({ path: z.string(), id: z.string().optional() }).strict();
+
+const cloneSchema = z
+  .object({
+    url: z.string(),
+    path: z.string(),
+    name: z.string().optional(),
+    token: z.string().optional(),
+    token_env: z.string().optional(),
+    github: z.boolean().optional(),
+  })
   .strict();
+
+const nodeSettingsSchema = z.object({ projects_folder: z.string().nullable() }).strict();
+
+/** The variable the clone's own helper reads its token from: set for that one git command, never written. */
+const CLONE_TOKEN_ENV = "KODEL_CLONE_TOKEN";
+/** A token git is given for a clone: one word of printable text. */
+const MAX_TOKEN = 4096;
+/** A variable the agents of the project are given the token in (`token_env`): a plain name. */
+const TOKEN_ENV_NAME = /^[A-Z_][A-Z0-9_]{0,127}$/;
+
+/**
+ * A git credential helper that answers `get` with the token in the variable `name`, and nothing when it is
+ * empty, so git goes on as it would without one (TASK-PSBC). The token is read from the environment of the git
+ * command; the helper holds only the name of the variable.
+ */
+export function envCredentialHelper(name: string): string {
+  const v = `$${name}`;
+  return `!f() { test "$1" = get || exit 0; test -n "${v}" || exit 0; echo username=x-access-token; echo "password=${v}"; }; f`;
+}
+
+/** Why a token for a clone is refused, if it is: only over https, one word, and a variable name that is plain. */
+export function cloneTokenProblem(
+  url: string,
+  token: string | undefined,
+  tokenEnv: string | undefined,
+): string | undefined {
+  if (token === undefined && tokenEnv === undefined) return undefined;
+  if (!/^https:\/\//i.test(url)) return "a token is given to git only over https://";
+  if (/^https:\/\/[^/]*@/i.test(url)) return "give the token in its own field, not in the address";
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what is refused
+  const notOneWord = /[\s\u0000-\u001f\u007f]/;
+  if (token !== undefined && (token === "" || token.length > MAX_TOKEN || notOneWord.test(token))) {
+    return `the token must be one word of at most ${MAX_TOKEN} characters`;
+  }
+  if (
+    tokenEnv !== undefined &&
+    // GIT_TOKEN, the name of a host with no tool of its own, is none of git's variables.
+    (!TOKEN_ENV_NAME.test(tokenEnv) ||
+      (/^(KODEL_|GIT_)/.test(tokenEnv) && tokenEnv !== "GIT_TOKEN"))
+  ) {
+    return "the variable for the agents is a name such as GITHUB_TOKEN (not one of git's or kodel's own)";
+  }
+  return undefined;
+}
+
+/**
+ * Why a repository address is refused, if it is: only a network address git reads as one (`https://`, `http://`,
+ * `ssh://`, `git://`, or `user@host:path`), so no local path, no `file://` and no `ext::` command reaches git.
+ */
+export function repositoryUrlProblem(url: string): string | undefined {
+  if (url === "") return "the address of the repository is empty";
+  if (url.length > MAX_URL) return `the address is longer than ${MAX_URL} characters`;
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what is refused
+  if (/[\s\u0000-\u001f\u007f]/.test(url)) return "the address has a space or a control character";
+  if (url.startsWith("-")) return "the address starts with -";
+  if (url.includes("::")) return "the address names a git transport (::), which is not cloned here";
+  if (/^(https?|ssh|git):\/\/[^/]+\/.+/i.test(url)) return undefined;
+  if (/^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+:[^/].*/.test(url)) return undefined;
+  return "give the address as https://host/owner/repo, ssh://host/owner/repo or git@host:owner/repo";
+}
+
+/** The folder name a clone of `url` takes by default, as `git clone` itself names it; undefined when none fits. */
+export function cloneFolderName(url: string): string | undefined {
+  const tail = url
+    .replace(/[/\\]+$/, "")
+    .split(/[/:]/)
+    .pop()
+    ?.replace(/\.git$/i, "");
+  return tail !== undefined && FOLDER_NAME.test(tail) ? tail : undefined;
+}
+
+/** What git said when a clone failed, in kodel's words: its own text may hold the address and a secret in it. */
+export function cloneFailure(stderr: string): { code: string; message: string } {
+  if (
+    /Authentication failed|could not read (Username|Password)|terminal prompts disabled|Permission denied \(publickey|Host key verification failed|HTTP Basic: Access denied/i.test(
+      stderr,
+    )
+  ) {
+    return {
+      code: "clone_auth",
+      message:
+        "git could not sign in to the repository: give a token that may read it, or set up access for git on the node's machine (a credential helper, or an SSH key in the agent), and try again",
+    };
+  }
+  if (
+    /Could not resolve host|unable to access|Connection (refused|timed out)|Network is unreachable/i.test(
+      stderr,
+    )
+  ) {
+    return { code: "clone_unreachable", message: "git could not reach the host of the repository" };
+  }
+  if (
+    /not found|does not exist|Could not read from remote repository|does not appear to be a git repository/i.test(
+      stderr,
+    )
+  ) {
+    return {
+      code: "clone_not_found",
+      message: "there is no repository at this address, or this machine may not read it",
+    };
+  }
+  return { code: "clone_failed", message: "git clone did not succeed; nothing was cloned" };
+}
 
 export function createNodeAdmin(options: AdminOptions): NodeAdmin {
   const platform = options.platform ?? process.platform;
   const environment = options.environment ?? process.env;
+  /** The environment the node's projects are found with: its own state base, whatever the process's says. */
+  const nodeEnv = { ...environment, KODEL_STATE_DIR: options.base };
   const fs: AdminFs = { ...realFs, ...options.fs };
   const runGit = options.git ?? gitRunner(environment);
   const gitTimeoutMs = options.gitTimeoutMs ?? GIT_TIMEOUT_MS;
   const probe = options.probe ?? probeEnginesReal;
-  const writeBasicConfig = options.writeBasicConfig ?? writeBasicConfigReal;
-  const editTasksEnabled = options.editTasksEnabled ?? editTasksEnabledReal;
-  const parseConfig = options.parseConfig ?? parseConfigText;
   const now = options.now ?? Date.now;
-  const random = options.random ?? (() => Math.random().toString(36).slice(2, 10));
   const paths = platform === "win32" ? win32 : posix;
 
   const realOrSelf = async (path: string): Promise<string> => {
@@ -267,13 +505,26 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
     return Promise.all(bases.map(realOrSelf));
   };
 
+  const home = () => options.home ?? homedir();
+
+  /** `~` and `~/…` are the home folder of the node's machine, as a shell reads them; anything else as given. */
+  const expandHome = (given: string): string => {
+    if (given === "~") return home();
+    if (given.startsWith("~/") || (platform === "win32" && given.startsWith("~\\"))) {
+      return paths.join(home(), given.slice(2));
+    }
+    return given;
+  };
+
   /** The syntax of a path as the person typed it: absolute, short, nothing a shell or a network share would read. */
-  function syntaxProblem(given: string): string | undefined {
+  function syntaxProblem(typed: string): string | undefined {
+    const given = expandHome(typed);
     if (given === "") return "the path is empty";
     if (given.length > MAX_PATH) return `the path is longer than ${MAX_PATH} characters`;
     // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what is refused
     if (/[\u0000-\u001f\u007f]/.test(given)) return "the path has a control character in it";
-    if (given.startsWith("~")) return "the path starts with ~: give the full path of the folder";
+    if (given.startsWith("~"))
+      return "the path starts with ~ and a name: give ~/ or the full path of the folder";
     if (platform === "win32") {
       if (given.startsWith("\\\\") || given.startsWith("//")) {
         return "a network path is not a folder of this machine";
@@ -298,8 +549,9 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
   };
 
   /** AC-3: an existing, readable folder, at its real path, that may be a project. */
-  async function usableFolder(given: string): Promise<Folder> {
-    const syntax = syntaxProblem(given);
+  async function usableFolder(typed: string): Promise<Folder> {
+    const syntax = syntaxProblem(typed);
+    const given = expandHome(typed);
     if (syntax !== undefined) return { ok: false, problem: syntax };
     let real: string;
     try {
@@ -358,11 +610,11 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
   /** AC-4: the root `kodel project add` would take, or the marker above that makes this folder no root. */
   async function rootOf(folder: string): Promise<Rooted> {
     const home = await realOrSelf(options.home ?? homedir());
-    const found = await locateProject(folder, { home });
+    const found = await locateProject(folder, { home, base: options.base });
     if (found === undefined) {
       // A linked worktree of a project whose config the main checkout has: the project is that checkout, and
       // writing a config here would register one folder and set up another.
-      const canonical = await canonicalRoot(folder);
+      const canonical = await canonicalRoot(folder, nodeEnv);
       if (canonical !== folder) return { kind: "above", root: canonical };
       return { kind: "root", root: folder, kodel: false };
     }
@@ -416,18 +668,6 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
     return undefined;
   };
 
-  async function hasHistory(root: string): Promise<boolean> {
-    for (const name of HISTORY_ENTRIES) {
-      try {
-        if ((await exists(join(root, DATA_DIR, name))) !== undefined) return true;
-      } catch {
-        // Cannot tell: assume there is history, so a config is never written over it with storage moved.
-        return true;
-      }
-    }
-    return false;
-  }
-
   /** The names of the pipelines in `.kodel/pipelines` that parse; a broken file is left out. */
   async function pipelineNames(root: string): Promise<string[]> {
     const dir = join(root, DATA_DIR, "pipelines");
@@ -452,17 +692,19 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
     return names;
   }
 
-  async function configOf(root: string): Promise<ProjectConfig | undefined> {
-    try {
-      const file = join(root, DATA_DIR, CONFIG_FILE);
-      if (!(await fs.lstat(file)).isFile()) return undefined;
-      return parseConfig(Buffer.from(await fs.readFile(file)).toString("utf8"));
-    } catch {
-      return undefined;
-    }
-  }
-
   type RegistryRead = { ok: true; registry: Registry } | AdminFailure;
+
+  const NO_GITHUB = fail(404, "not_found", "This node does not sign in to GitHub.");
+
+  async function nodeSettingsOf(read: Registry): Promise<NodeSettingsView> {
+    const folder = projectsFolderOf(read);
+    return {
+      projects_folder: folder,
+      projects_folder_path: paths.resolve(expandHome(folder)),
+      projects_folder_default: read.projects_folder === undefined,
+      github: options.github ? await options.github.view() : { available: false, connected: false },
+    };
+  }
 
   async function registry(): Promise<RegistryRead> {
     try {
@@ -529,19 +771,10 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
 
   const viewOf = (entry: RegistryEntry, reason: string): ProjectView => ({
     id: entry.id,
+    uuid: entry.uuid,
     state: "off",
     reason,
-    serve: entry.serve === true,
   });
-
-  async function homeProjectId(root: string): Promise<string | undefined> {
-    try {
-      const config = await loadConfig(join(root, DATA_DIR));
-      return config.storage === "home" ? config.project_id : undefined;
-    } catch {
-      return undefined;
-    }
-  }
 
   return {
     async engines() {
@@ -573,14 +806,10 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
         kodel,
         pipelines: kodel ? await pipelineNames(root) : [],
       };
-      if (kodel) {
-        const config = await configOf(root);
-        if (config !== undefined) check.tasks = config.tasks.enabled;
-      }
       if (git.kind === "repository" && git.top !== folder.path) check.repo_root = git.top;
       const read = await registry();
       if (!read.ok) return read;
-      const canonical = await canonicalRoot(root);
+      const canonical = await canonicalRoot(root, nodeEnv);
       const registered = read.registry.projects.find((entry) => entry.path === canonical);
       if (registered !== undefined) check.registered = registered.id;
 
@@ -596,11 +825,7 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
       if (registered !== undefined || kodel) {
         check.init = { git: registered === undefined && git.kind === "none", kodel: false };
       } else {
-        check.init = {
-          git: git.kind === "none",
-          kodel: true,
-          storage: (await hasHistory(root)) ? "project" : "home",
-        };
+        check.init = { git: git.kind === "none", kodel: true };
       }
       return { ok: true, check };
     },
@@ -608,13 +833,9 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
     async add(input) {
       const parsed = addSchema.safeParse(input);
       if (!parsed.success) {
-        return fail(
-          400,
-          "bad_request",
-          "give the folder as path, and serve and id only as the API says",
-        );
+        return fail(400, "bad_request", "give the folder as path, and id only as the API says");
       }
-      const { path, serve, id: givenId } = parsed.data;
+      const { path, id: givenId } = parsed.data;
       const folder = await usableFolder(path);
       if (!folder.ok) return fail(422, "path_not_usable", folder.problem);
       const rooted = await rootOf(folder.path);
@@ -630,7 +851,7 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
       const gitRefused = gitFailure(git);
       if (gitRefused !== undefined) return gitRefused;
 
-      const canonical = await canonicalRoot(root);
+      const canonical = await canonicalRoot(root, nodeEnv);
       let id = givenId;
       if (id === undefined) {
         id = defaultProjectId(basename(canonical));
@@ -647,19 +868,6 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
       }
       if (read.registry.projects.some((entry) => entry.id === id)) {
         return fail(409, "id_taken", `the id ${id} is taken; give another with id`);
-      }
-      if (rooted.kodel) {
-        const projectId = await homeProjectId(root);
-        if (projectId !== undefined) {
-          for (const other of read.registry.projects) {
-            if ((await homeProjectId(other.path)) === projectId) {
-              return registryRefusal(
-                new KodelError("INVALID_ARGUMENTS", "", undefined, { reason: "same_history" }),
-                id,
-              );
-            }
-          }
-        }
       }
       await options.afterChecks?.(root);
 
@@ -684,29 +892,281 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
           return gitFailure(again) ?? fail(422, "git_unusable", "git cannot open this folder");
         }
       }
-      if (!rooted.kodel) {
-        try {
-          const storage = (await hasHistory(root)) ? "project" : "home";
-          done.kodel = (await writeBasicConfig(root, { tasks: false, storage })).created;
-        } catch {
-          return fail(
-            422,
-            "init_failed",
-            `${DATA_DIR}/${CONFIG_FILE} could not be written in this folder; nothing was registered`,
-          );
-        }
-      }
-      let entry: RegistryEntry;
+      // The config is written in the project's folder on the node, never in the checkout (`node-roots.ts`).
+      let entry: AddedProject;
       try {
         entry = await addProject(options.base, {
           root: canonical,
+          env: environment,
           id,
-          ...(serve === undefined ? {} : { serve }),
         });
       } catch (error) {
         return registryRefusal(error, id);
       }
+      done.kodel = entry.config === "basic";
+      // A checkout the node cloned is kept up to date with origin; a folder that was there is the person's to pull.
+      if (await takeCloned(options.base, canonical).catch(() => false)) {
+        try {
+          const found = await homeOf(entry.id);
+          if (!found.ok) throw new Error(found.message);
+          const { home } = found;
+          const current = await readProjectSettings(home);
+          await writeProjectSettings(home, {
+            ...current,
+            sync: { ...current.sync, enabled: true },
+          });
+        } catch {
+          // The project is added all the same; the person turns sync on in its settings.
+        }
+      }
       return { ok: true, project: viewOf(entry, NOT_SEEN), init: done };
+    },
+
+    async clone(input) {
+      const parsed = cloneSchema.safeParse(input);
+      if (!parsed.success) {
+        return fail(
+          400,
+          "bad_request",
+          "give the repository as url, the folder to clone into as path, and name only as the API says",
+        );
+      }
+      const { url: given, path, name: givenName, token: givenToken, github } = parsed.data;
+      const urlProblem = repositoryUrlProblem(given);
+      if (urlProblem !== undefined) return fail(422, "bad_url", urlProblem);
+      if (github === true && givenToken !== undefined) {
+        return fail(
+          422,
+          "bad_token",
+          "give a token or clone with the node's GitHub sign-in, not both",
+        );
+      }
+      let token = givenToken;
+      if (github === true) {
+        token = await options.github?.token();
+        if (token === undefined) {
+          return fail(
+            409,
+            "github_not_connected",
+            "the node is not signed in to GitHub: connect GitHub in the node's settings",
+          );
+        }
+      }
+      // A token signs in over https only: an ssh address given with one is cloned over https.
+      const url = token === undefined ? given : (sshAsHttps(given) ?? given);
+      if (github === true && (repositoryHost(url) !== "github.com" || !/^https:\/\//i.test(url))) {
+        return fail(
+          422,
+          "bad_url",
+          "the node's GitHub sign-in clones only from https://github.com",
+        );
+      }
+      const tokenEnv =
+        parsed.data.token_env ?? (token === undefined ? undefined : tokenSecretName(url));
+      const tokenProblem = cloneTokenProblem(url, givenToken, tokenEnv);
+      if (tokenProblem !== undefined) return fail(422, "bad_token", tokenProblem);
+      const name = givenName ?? cloneFolderName(url);
+      if (name === undefined || !FOLDER_NAME.test(name)) {
+        return fail(
+          422,
+          "bad_name",
+          "no folder name can be made from the address: give one with name (letters, digits, ., _ and -)",
+        );
+      }
+      const syntax = syntaxProblem(path);
+      if (syntax !== undefined) return fail(422, "path_not_usable", syntax);
+      // The folder to clone into may not be there yet (a first clone into ~/Projects): the nearest one above
+      // that is there is checked, and the rest is made just before git runs.
+      let parent: string;
+      let missing: string[] = [];
+      try {
+        let at = paths.resolve(expandHome(path));
+        for (;;) {
+          try {
+            parent = await fs.realPath(at);
+            break;
+          } catch (error) {
+            const code = errorCode(error);
+            const up = paths.dirname(at);
+            if (code !== "ENOENT" || up === at) throw error;
+            missing = [paths.basename(at), ...missing];
+            at = up;
+          }
+        }
+        if (!(await fs.stat(parent)).isDirectory()) {
+          return fail(422, "path_not_usable", "the path is a file, not a folder");
+        }
+        await fs.readdir(parent);
+      } catch (error) {
+        const code = errorCode(error);
+        if (code === "ENOENT" || code === "ENOTDIR") {
+          return fail(422, "path_not_usable", "there is no folder at this path");
+        }
+        return fail(422, "path_not_usable", unreadable(error) ?? "the folder cannot be read");
+      }
+      parent = missing.length === 0 ? parent : paths.join(parent, ...missing);
+      for (const base of await stateBases()) {
+        if (isInside(base, parent)) {
+          return fail(
+            422,
+            "path_not_usable",
+            "this is where the node keeps its own state, not a place for a project",
+          );
+        }
+      }
+      if (parent.split(paths.sep).includes(".git")) {
+        return fail(
+          422,
+          "path_not_usable",
+          "this folder is inside the .git folder of a repository",
+        );
+      }
+      const target = join(parent, name);
+      try {
+        if (missing.length === 0 && (await exists(target)) !== undefined) {
+          return fail(
+            409,
+            "path_exists",
+            `${name} already exists in this folder: choose another name`,
+          );
+        }
+      } catch (error) {
+        return fail(422, "path_not_usable", unreadable(error) ?? "the folder cannot be read");
+      }
+      if (missing.length > 0) {
+        try {
+          await fs.mkdirs(parent);
+        } catch (error) {
+          return fail(
+            422,
+            "path_not_usable",
+            unreadable(error) ?? "the folder to clone into cannot be made",
+          );
+        }
+      }
+      // A token is git's for this one command: the helpers of the node's machine are set aside (none of them may
+      // keep it), and ours reads it from the command's environment. Neither the address nor a file holds it.
+      const withToken =
+        token === undefined
+          ? []
+          : [
+              "-c",
+              "credential.helper=",
+              "-c",
+              `credential.helper=${envCredentialHelper(CLONE_TOKEN_ENV)}`,
+            ];
+      const answer = await runGit(
+        [
+          "-c",
+          "protocol.ext.allow=never",
+          "-c",
+          "protocol.file.allow=never",
+          ...withToken,
+          "clone",
+          "--quiet",
+          "--",
+          url,
+          name,
+        ],
+        parent,
+        options.cloneTimeoutMs ?? CLONE_TIMEOUT_MS,
+        // The node has no terminal: a prompt for a password or a host key would wait until the timeout.
+        {
+          GIT_TERMINAL_PROMPT: "0",
+          GCM_INTERACTIVE: "never",
+          ...(token === undefined ? {} : { [CLONE_TOKEN_ENV]: token }),
+          ...(environment.GIT_SSH_COMMAND === undefined && environment.GIT_SSH === undefined
+            ? { GIT_SSH_COMMAND: "ssh -o BatchMode=yes" }
+            : {}),
+        },
+      );
+      if (answer.kind === "missing") {
+        return fail(422, "git_missing", "git is not on the PATH of the node; install git first");
+      }
+      if (answer.kind === "timeout") {
+        return fail(
+          504,
+          "clone_timeout",
+          "the clone took too long: clone it in a terminal, then open the folder",
+        );
+      }
+      if (answer.kind === "error") return fail(422, "clone_failed", "git could not be run");
+      if (answer.code !== 0) {
+        const failure = cloneFailure(answer.stderr);
+        return fail(422, failure.code, failure.message);
+      }
+      const cloned = await realOrSelf(target);
+      if (tokenEnv !== undefined) {
+        // The agents push with the token the project passes on to them in `tokenEnv` (a project's secret, TASK-PSBC):
+        // the checkout's config names the variable, never its value. An empty first helper sets the machine's aside.
+        const scope = `credential.${new URL(url).origin}.helper`;
+        for (const value of ["", envCredentialHelper(tokenEnv)]) {
+          const set = await runGit(
+            ["config", "--local", "--add", scope, value],
+            cloned,
+            gitTimeoutMs,
+          );
+          if (set.kind !== "exit" || set.code !== 0) {
+            return fail(
+              422,
+              "clone_config_failed",
+              "the repository was cloned, but git could not record how its agents sign in",
+            );
+          }
+        }
+      }
+      // The add that follows keeps this checkout up to date with origin: the node made it, nobody works in it by hand.
+      await markCloned(options.base, cloned).catch(() => undefined);
+      return {
+        ok: true,
+        path: cloned,
+        url,
+        ...(tokenEnv === undefined ? {} : { secret: tokenEnv }),
+      };
+    },
+
+    async nodeSettings() {
+      const read = await registry();
+      if (!read.ok) return read;
+      return { ok: true, settings: await nodeSettingsOf(read.registry) };
+    },
+
+    async setNodeSettings(patch) {
+      const parsed = nodeSettingsSchema.safeParse(patch);
+      if (!parsed.success) {
+        return fail(400, "bad_request", "give the folder for clones as projects_folder, or null");
+      }
+      const folder = parsed.data.projects_folder?.trim();
+      if (folder !== undefined) {
+        const problem = projectsFolderProblem(folder) ?? syntaxProblem(folder);
+        if (problem !== undefined) return fail(422, "path_not_usable", problem);
+      }
+      try {
+        const written = await setProjectsFolder(options.base, folder === "" ? undefined : folder);
+        return { ok: true, settings: await nodeSettingsOf(written) };
+      } catch (error) {
+        return registryRefusal(error, undefined);
+      }
+    },
+
+    async github() {
+      if (!options.github) return NO_GITHUB;
+      return { ok: true, github: await options.github.view() };
+    },
+
+    async connectGitHub(by) {
+      if (!options.github) return NO_GITHUB;
+      return options.github.connect(by);
+    },
+
+    async disconnectGitHub() {
+      if (!options.github) return NO_GITHUB;
+      return options.github.disconnect();
+    },
+
+    async githubRepos() {
+      if (!options.github) return NO_GITHUB;
+      return options.github.repos();
     },
 
     async remove(id) {
@@ -718,13 +1178,36 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
       return { ok: true };
     },
 
-    async serve(id, on) {
-      try {
-        const entry = await setProjectServe(options.base, id, on);
-        return { ok: true, project: viewOf(entry, "the node has not looked at the change yet") };
-      } catch (error) {
-        return registryRefusal(error, undefined);
+    async planDelete(id) {
+      const read = await registry();
+      if (!read.ok) return read;
+      const entry = read.registry.projects.find((project) => project.id === id);
+      if (entry === undefined) return unknownProject();
+      const others = read.registry.projects.filter((project) => project.id !== id);
+      return planFor(id, entry.path, others);
+    },
+
+    async deleteFiles(plan) {
+      // The project left the registry by now: every project still in it, one added again under this id too, is another.
+      const read = await registry();
+      if (!read.ok) return read;
+      const again = await planFor(plan.id, plan.root, read.registry.projects);
+      if (!again.ok) return again;
+      const deleted: string[] = [];
+      for (const path of [...again.plan.worktrees, again.plan.root]) {
+        try {
+          await fs.removeTree(path);
+        } catch {
+          const done = deleted.length === 0 ? "nothing was" : `${deleted.join(", ")} were`;
+          return fail(
+            500,
+            "delete_failed",
+            `${path} could not be deleted, or only in part (the node may not write there); ${done} deleted before it`,
+          );
+        }
+        deleted.push(path);
       }
+      return { ok: true, deleted };
     },
 
     async has(id) {
@@ -733,129 +1216,412 @@ export function createNodeAdmin(options: AdminOptions): NodeAdmin {
       return { ok: true, known: read.registry.projects.some((entry) => entry.id === id) };
     },
 
-    async settings(id, patch) {
-      const parsed = settingsSchema.safeParse(patch);
+    async settings(id) {
+      const found = await homeOf(id);
+      if (!found.ok) return found;
+      try {
+        return {
+          ok: true,
+          ...(await viewOfSettings(found.home, await readProjectSettings(found.home))),
+        };
+      } catch (error) {
+        return settingsRefusal(error);
+      }
+    },
+
+    async setSettings(id, patch) {
+      const parsed = settingsPatchSchema.safeParse(patch);
       if (!parsed.success) {
-        return fail(400, "bad_request", "only tasks can be set here, as true or false");
-      }
-      const on = parsed.data.tasks;
-      const read = await registry();
-      if (!read.ok) return read;
-      const entry = read.registry.projects.find((project) => project.id === id);
-      if (entry === undefined) return unknownProject();
-
-      const dataDir = join(entry.path, DATA_DIR);
-      const file = join(dataDir, CONFIG_FILE);
-      const unusable = (why: string) => fail(422, "config_unusable", why);
-      try {
-        const data = await exists(dataDir);
-        if (data === undefined || !data.isDirectory()) {
-          return unusable(`the project has no ${DATA_DIR} folder (or it is a link)`);
-        }
-        const config = await exists(file);
-        if (config === undefined || !config.isFile()) {
-          return unusable(`the project has no ${DATA_DIR}/${CONFIG_FILE} file (or it is a link)`);
-        }
-      } catch {
-        return unusable(`the project's ${DATA_DIR}/${CONFIG_FILE} cannot be read`);
-      }
-      await removeStaleTemps(dataDir);
-
-      let info: FileInfo;
-      let before: Uint8Array;
-      try {
-        info = await fs.stat(file);
-        before = await fs.readFile(file);
-      } catch {
-        return unusable(`the project's ${DATA_DIR}/${CONFIG_FILE} cannot be read`);
-      }
-      const edit = editTasksEnabled(before, on);
-      if (!edit.ok) return unusable(`the config cannot be changed here: ${edit.reason}`);
-      const warnings = on ? warningsOf(edit.config, entry) : [];
-      const answer = {
-        ok: true as const,
-        settings: { tasks: on } satisfies ProjectSettings,
-        warnings,
-      };
-      if (!edit.changed) return answer;
-
-      const temp = join(dataDir, `${SETTINGS_TEMP_PREFIX}${process.pid}-${random()}`);
-      const busy = () =>
-        fail(
-          409,
-          "settings_busy",
-          "the config was being changed at the same time; nothing was written, try again",
+        return fail(
+          400,
+          "bad_request",
+          `only tasks.store (home or project), tasks.sources, tasks.default_create, agents.max, agents.max_runs, agents.max_parallel (1 to 64; max may be null), pipelines.store (home or project, with bring to copy the pipelines over), repositories (each name with its default_branch), sync.enabled and sync.interval_s (${SYNC_INTERVAL_MIN_S} to ${SYNC_INTERVAL_MAX_S}) can be set here`,
         );
-      let written = false;
-      try {
-        const mode = info.mode & 0o777;
-        await fs.writeNew(temp, edit.bytes, mode);
-        written = true;
-        await fs.chmod(temp, mode);
-        let now: Uint8Array;
-        try {
-          const still = await fs.lstat(file);
-          if (!still.isFile()) return busy();
-          now = await fs.readFile(file);
-        } catch {
-          return busy();
-        }
-        if (!Buffer.from(now).equals(Buffer.from(before))) return busy();
-        await options.beforeRename?.(file);
-        try {
-          await fs.rename(temp, file);
-          written = false;
-        } catch (error) {
-          const code = errorCode(error);
-          if (code === "EPERM" || code === "EBUSY" || code === "EACCES") return busy();
-          throw error;
-        }
-      } catch {
-        // The OS's own words carry the path: the person is told in kodel's.
-        return unusable("the config cannot be written here (the folder may be read-only or full)");
-      } finally {
-        if (written) await fs.unlink(temp).catch(() => undefined);
       }
-      return answer;
+      const found = await homeOf(id);
+      if (!found.ok) return found;
+      const { home } = found;
+      try {
+        const current = await readProjectSettings(home);
+        const change = parsed.data.tasks ?? {};
+        const limits = parsed.data.agents ?? {};
+        const max = limits.max === undefined ? current.agents.max : (limits.max ?? undefined);
+        // Who the project is is the machine's; of its repositories the person sets only the branch work starts from.
+        const branches = parsed.data.repositories ?? [];
+        const project = current.project;
+        if (branches.length > 0 && project === undefined) {
+          return fail(422, "settings_invalid", "the project has no repositories yet");
+        }
+        for (const b of branches) {
+          if (!project?.repositories.some((r) => r.name === b.name)) {
+            return fail(
+              422,
+              "settings_invalid",
+              `repositories: the project has no repository "${b.name}"`,
+            );
+          }
+        }
+        const next: ProjectSettings = parseProjectSettings({
+          version: current.version,
+          ...(project === undefined
+            ? {}
+            : {
+                project: {
+                  ...project,
+                  repositories: project.repositories.map((r) => {
+                    const given = branches.find((b) => b.name === r.name);
+                    return given === undefined ? r : { ...r, default_branch: given.default_branch };
+                  }),
+                },
+              }),
+          tasks: {
+            store: change.store ?? current.tasks.store,
+            // The policies of a source are not changed here (`POST …/sources/{source}/policies` does): what the
+            // settings hold of them stays as it was, so a trust that pins them is not broken by a change of another key.
+            sources:
+              change.sources?.map((given) => {
+                const was = current.tasks.sources.find((s) => s.kind === given.kind);
+                return was === undefined
+                  ? given
+                  : { ...given, create: was.create, transition: was.transition };
+              }) ?? current.tasks.sources,
+            default_create: change.default_create ?? current.tasks.default_create,
+          },
+          agents: {
+            ...(max === undefined ? {} : { max }),
+            max_runs: limits.max_runs ?? current.agents.max_runs,
+            max_parallel: limits.max_parallel ?? current.agents.max_parallel,
+          },
+          ...((parsed.data.pipelines?.store ?? current.pipelines.store) === undefined
+            ? {}
+            : { pipelines: { store: parsed.data.pipelines?.store ?? current.pipelines.store } }),
+          sync: {
+            enabled: parsed.data.sync?.enabled ?? current.sync.enabled,
+            interval_s: parsed.data.sync?.interval_s ?? current.sync.interval_s,
+          },
+          // The grants of connectors are changed by their own calls; a save of the rest keeps them.
+          ...(current.connectors === undefined ? {} : { connectors: current.connectors }),
+        });
+        // Checked as the tracker reads it: a kind this node does not know, or a block it refuses, is not written.
+        const kinds = createTaskRegistry(taskStoreRoot(home, next));
+        for (const source of next.tasks.sources) {
+          // A plugin's source is checked by the plugin layer (its manifest, its options, its trust), not here.
+          if (source.kind.startsWith("plugin:") && source.from !== undefined) continue;
+          try {
+            await kinds.create(source.kind, {
+              options: source.options,
+              ...(source.prefix === undefined ? {} : { prefix: source.prefix }),
+              clock: now,
+              random: Math.random,
+            });
+          } catch (error) {
+            if (!(error instanceof KodelError)) throw error;
+            throw new KodelError(error.code, `tasks.sources (${source.name}): ${error.message}`);
+          }
+        }
+        const before = await pipelinePlace(home.root, { home });
+        const written = await writeProjectSettings(home, next);
+        // At the person's word, the pipelines of the place left are copied into the new one when it has none.
+        const to = parsed.data.pipelines?.store;
+        if (parsed.data.pipelines?.bring === true && to !== undefined && to !== before.store) {
+          await bringPipelines(
+            before.store === "home" ? before.homeDir : before.projectDir,
+            to === "home" ? before.homeDir : before.projectDir,
+          );
+        }
+        return { ok: true, ...(await viewOfSettings(home, written)) };
+      } catch (error) {
+        return settingsRefusal(error);
+      }
     },
   };
 
-  /** The temp files a crashed edit left beside the config, an hour old or older. */
-  async function removeStaleTemps(dataDir: string): Promise<void> {
-    let names: string[];
-    try {
-      names = await fs.readdir(dataDir);
-    } catch {
-      return;
+  type Planned = { ok: true; plan: FilesPlan } | AdminFailure;
+
+  /** The guards of a delete (`docs/web.md`, "Remove a project and its files"), on the folder and on each worktree. */
+  async function planFor(id: string, root: string, others: RegistryEntry[]): Promise<Planned> {
+    const folder = await deleteProblem(root, others, "folder");
+    if (folder !== undefined) return folder;
+    const real = await realOrSelf(root);
+    const listed = await outsideWorktrees(real);
+    if (!listed.ok) return listed;
+    for (const worktree of listed.worktrees) {
+      const problem = await deleteProblem(worktree, others, "worktree");
+      if (problem !== undefined) return problem;
     }
-    for (const name of names) {
-      if (!name.startsWith(SETTINGS_TEMP_PREFIX)) continue;
-      const path = join(dataDir, name);
-      try {
-        const info = await fs.lstat(path);
-        if (info.isFile() && now() - info.mtimeMs > STALE_TEMP_MS) await fs.unlink(path);
-      } catch {
-        // Gone already, or another edit's: either way not ours to report.
+    const agents = await agentsOf(real);
+    if (agents !== undefined) return agents;
+    return { ok: true, plan: { id, root: real, worktrees: listed.worktrees } };
+  }
+
+  /** Why the folder at `path` may not be deleted, if it may not. `others`: the registered projects it must not touch. */
+  async function deleteProblem(
+    path: string,
+    others: RegistryEntry[],
+    what: "folder" | "worktree",
+  ): Promise<AdminFailure | undefined> {
+    const named = what === "folder" ? `the project's folder ${path}` : `the worktree ${path}`;
+    let info: FileInfo | undefined;
+    try {
+      info = await exists(path);
+    } catch (error) {
+      return fail(422, "path_unreadable", unreadable(error) ?? `${named} cannot be read`);
+    }
+    if (info === undefined) {
+      return fail(
+        409,
+        "folder_missing",
+        `${named} is not there; remove the project without deleting files`,
+      );
+    }
+    if (info.isSymbolicLink()) {
+      return fail(
+        422,
+        "path_is_symlink",
+        `${named} is a symbolic link; only a real folder is deleted`,
+      );
+    }
+    if (!info.isDirectory()) return fail(422, "not_a_folder", `${named} is not a folder`);
+    const real = await realOrSelf(path);
+    if (real !== paths.resolve(path)) {
+      return fail(
+        422,
+        "path_is_symlink",
+        `a folder above ${named} is a symbolic link; only a folder at its real path is deleted`,
+      );
+    }
+    const homeReal = await realOrSelf(home());
+    if (paths.dirname(real) === real || isInside(real, homeReal)) {
+      return fail(
+        422,
+        "path_protected",
+        `${named} is the root of the file system, the home folder or a folder above it; it is never deleted`,
+      );
+    }
+    for (const base of await stateBases()) {
+      if (isInside(base, real) || isInside(real, base)) {
+        return fail(
+          422,
+          "path_in_state_base",
+          `${named} is where the node keeps its own state, or holds it; it is never deleted`,
+        );
       }
     }
+    try {
+      if ((await exists(join(real, ".git"))) === undefined) {
+        return fail(422, "not_a_checkout", `${named} has no .git; only a git checkout is deleted`);
+      }
+    } catch (error) {
+      return fail(422, "path_unreadable", unreadable(error) ?? `${named} cannot be read`);
+    }
+    for (const other of others) {
+      const theirs = await realOrSelf(other.path);
+      if (isInside(real, theirs)) {
+        return fail(
+          409,
+          "holds_project",
+          `${named} holds the registered project ${other.id}; remove that one first`,
+        );
+      }
+      if (isInside(theirs, real)) {
+        return fail(
+          409,
+          "holds_project",
+          `${named} is inside the registered project ${other.id}; it is not deleted`,
+        );
+      }
+    }
+    return undefined;
+  }
+
+  /**
+   * The worktrees kodel made for the runs and sessions of the repository at `root` that lie outside it: linked ones on
+   * a branch `kodel/<name>` in a folder `<name>`. None when `root` is itself a linked worktree (its `.git` is a file):
+   * the repository, and the worktrees made from it, are another checkout's.
+   */
+  async function outsideWorktrees(
+    root: string,
+  ): Promise<{ ok: true; worktrees: string[] } | AdminFailure> {
+    const unknown = fail(
+      422,
+      "worktrees_unknown",
+      "git could not list the worktrees of the project, so the node cannot tell what to delete with it",
+    );
+    let own: FileInfo | undefined;
+    try {
+      own = await exists(join(root, ".git"));
+    } catch {
+      return unknown;
+    }
+    if (own === undefined || !own.isDirectory()) return { ok: true, worktrees: [] };
+    const answer = await runGit(["worktree", "list", "--porcelain"], root, gitTimeoutMs);
+    if (answer.kind !== "exit" || answer.code !== 0) return unknown;
+    const worktrees: string[] = [];
+    // The first block is the main checkout, the folder itself.
+    for (const block of answer.stdout.split(/\n\s*\n/).slice(1)) {
+      const lines = block.split("\n");
+      const path = lines.find((l) => l.startsWith("worktree "))?.slice("worktree ".length);
+      const branch = lines.find((l) => l.startsWith("branch "))?.slice("branch ".length);
+      if (path === undefined || branch === undefined || !paths.isAbsolute(path)) continue;
+      if (!branch.startsWith(KODEL_BRANCH)) continue;
+      const name = branch.slice(KODEL_BRANCH.length);
+      if (name === "" || paths.basename(path) !== name) continue;
+      if (isInside(root, await realOrSelf(path))) continue;
+      try {
+        // A worktree whose folder is already gone has nothing to delete.
+        if ((await exists(path)) === undefined) continue;
+      } catch {
+        return unknown;
+      }
+      if (!worktrees.includes(path)) worktrees.push(path);
+    }
+    return { ok: true, worktrees };
+  }
+
+  /** A refusal while an agent of the project is at work, or while the node cannot tell. */
+  async function agentsOf(root: string): Promise<AdminFailure | undefined> {
+    const cannot = fail(
+      409,
+      "agents_unknown",
+      "the node cannot tell whether agents of the project are at work, so it deletes nothing",
+    );
+    if (options.agentsAtWork === undefined) return cannot;
+    let found: AgentsAtWork;
+    try {
+      found = await options.agentsAtWork(root);
+    } catch {
+      return cannot;
+    }
+    if (found.names.length > 0) {
+      return fail(
+        409,
+        "agents_at_work",
+        `agents of the project are at work (${found.names.join(", ")}); stop them or let them finish, then try again`,
+      );
+    }
+    if (found.unreadable > 0) {
+      return fail(
+        409,
+        "agents_unknown",
+        "a record of the project's agents cannot be read (kodel agent ls), so the node cannot tell that none is at work",
+      );
+    }
+    return undefined;
+  }
+
+  type HomeFound = { ok: true; home: Awaited<ReturnType<typeof projectHome>> } | AdminFailure;
+
+  /** The folder of a registered project's settings, under the node's own state base. */
+  async function homeOf(id: string): Promise<HomeFound> {
+    const read = await registry();
+    if (!read.ok) return read;
+    const entry = read.registry.projects.find((project) => project.id === id);
+    if (entry === undefined) return unknownProject();
+    try {
+      return {
+        ok: true,
+        home: await projectHome(entry.path, { ...environment, KODEL_STATE_DIR: options.base }),
+      };
+    } catch (error) {
+      return settingsRefusal(error);
+    }
+  }
+
+  async function viewOfSettings(
+    home: Awaited<ReturnType<typeof projectHome>>,
+    settings: ProjectSettings,
+  ): Promise<ProjectSettingsView> {
+    const folder = join(taskStoreRoot(home, settings), "tasks");
+    const homeDir = options.home ?? homedir();
+    const tilde = (path: string) =>
+      homeDir !== "" && path.startsWith(`${homeDir}${paths.sep}`)
+        ? `~${path.slice(homeDir.length)}`
+        : path;
+    const place = await pipelinePlace(home.root, { home });
+    const stems = async (dir: string) =>
+      (await readdir(dir).catch(() => [] as string[]))
+        .filter((n) => n.endsWith(".yaml") || n.endsWith(".yml"))
+        .map((n) => n.replace(/\.ya?ml$/, ""))
+        .sort();
+    // Who may create and move tasks is the node's record (`plugins/policies.ts`), the settings only its first value.
+    const kept = await readSourcePolicies(
+      options.base,
+      paths.relative(options.base, home.folder).split(paths.sep).join("/"),
+    ).catch(() => undefined);
+    const tasks = {
+      ...settings.tasks,
+      sources: settings.tasks.sources.map((source) => {
+        const node = kept?.sources[source.kind];
+        return {
+          ...source,
+          create: node?.create ?? source.create,
+          transition: node?.transition ?? source.transition,
+        };
+      }),
+    };
+    return {
+      settings: {
+        tasks,
+        agents: settings.agents,
+        pipelines: { store: place.store, chosen: place.chosen },
+        sync: settings.sync,
+      },
+      folder: tilde(home.root),
+      tasks_folder: tilde(folder),
+      pipelines: {
+        folder: tilde(place.dir),
+        in_project: await stems(place.projectDir),
+        on_machine: await stems(place.homeDir),
+      },
+      adapters: createTaskRegistry(home.folder).kinds(),
+    };
+  }
+
+  /** A refusal of the settings in kodel's words (a CONFIG_INVALID names the file and the key, nothing else). */
+  function settingsRefusal(error: unknown): AdminFailure {
+    if (error instanceof KodelError) {
+      return fail(422, "settings_invalid", redactText(error.message));
+    }
+    return fail(
+      422,
+      "settings_unusable",
+      "the settings cannot be read or written here (the folder may be read-only or full)",
+    );
   }
 }
 
-/** AC-26: the person's settings that waited for the tracker and act once it is on. */
-export function warningsOf(config: ProjectConfig, entry: RegistryEntry): SettingsWarning[] {
-  const warnings: SettingsWarning[] = [];
-  if (config.decisions.agent.start_task) {
-    warnings.push({
-      code: "manager_may_start_tasks",
-      text: "decisions.agent.start_task is on in the config: a manager agent may now start tasks without kodel task approve",
-    });
+/** The folders the node cloned and no add has taken yet (`clone` then `add`, the window's two calls). */
+const clonedFile = (base: string) => join(base, "web", "cloned.json");
+const CLONED_KEPT = 64;
+
+async function readCloned(base: string): Promise<string[]> {
+  try {
+    const raw: unknown = JSON.parse(await readFile(clonedFile(base), "utf8"));
+    return Array.isArray(raw) ? raw.filter((p): p is string => typeof p === "string") : [];
+  } catch {
+    return [];
   }
-  const anyApproval = config.serve.start.some((rule) => rule.match.approval === "any");
-  if (entry.serve === true && config.serve.enabled && anyApproval) {
-    warnings.push({
-      code: "serve_may_start_tasks",
-      text: "serve is on for this project and a serve.start rule takes any approval: the node may now start matching tasks in background agents without kodel task approve",
-    });
-  }
-  return warnings;
+}
+
+async function writeCloned(base: string, list: string[]): Promise<void> {
+  await mkdir(join(base, "web"), { recursive: true, mode: 0o700 });
+  await writeFile(clonedFile(base), JSON.stringify(list.slice(-CLONED_KEPT)), { mode: 0o600 });
+}
+
+async function markCloned(base: string, path: string): Promise<void> {
+  const real = await realPath(path).catch(() => path);
+  const list = (await readCloned(base)).filter((p) => p !== real);
+  await writeCloned(base, [...list, real]);
+}
+
+/** Whether the node cloned `path`; it is taken off the list, so only the first add of it counts. */
+async function takeCloned(base: string, path: string): Promise<boolean> {
+  const real = await realPath(path).catch(() => path);
+  const list = await readCloned(base);
+  if (!list.includes(real)) return false;
+  await writeCloned(
+    base,
+    list.filter((p) => p !== real),
+  );
+  return true;
 }

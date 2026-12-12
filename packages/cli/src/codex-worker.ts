@@ -33,6 +33,7 @@ import {
   type EngineReady,
   type EngineSession,
   type EngineStart,
+  MCP_TOKEN_ENV,
   type PermissionRequest,
   spawnEngine,
   WORKER_ENGINES,
@@ -63,6 +64,9 @@ export const CODEX_CAPABILITIES: SdkCapabilities = sdkCapabilities({
   interrupt: true,
   steer: true,
   usageLimits: true,
+  // `turn/start` takes the model and the effort of each turn: a change is the next turn's
+  setModel: true,
+  setEffort: true,
   nativeAttach: "sequential",
 });
 
@@ -158,6 +162,21 @@ export function codexKodelServer(mcpConfig: string): string {
     `,startup_timeout_sec=${CODEX_MCP_STARTUP_S},tool_timeout_sec=${CODEX_TOOL_TIMEOUT_S}` +
     `,default_tools_approval_mode="approve"}`
   );
+}
+
+/**
+ * kodel's server as the HTTP endpoint the holder serves (TASK-M4CA): the `-c mcp_servers.kodel` of the argv is
+ * replaced, and the token is read from the environment (`bearer_token_env_var`).
+ */
+export function codexOverHttp(argv: readonly string[], url: string): string[] {
+  const at = argv.findIndex((value) => value.startsWith("mcp_servers.kodel={"));
+  if (at < 0) throw new Error("codex's argv has no kodel server to point at the holder's endpoint");
+  const out = [...argv];
+  out[at] =
+    `mcp_servers.kodel={url=${tomlString(url)},bearer_token_env_var=${tomlString(MCP_TOKEN_ENV)}` +
+    `,startup_timeout_sec=${CODEX_MCP_STARTUP_S},tool_timeout_sec=${CODEX_TOOL_TIMEOUT_S}` +
+    `,default_tools_approval_mode="approve"}`;
+  return out;
 }
 
 /**
@@ -340,6 +359,8 @@ export const codexProfile: AgentProfile = {
   namesConversation: true,
   auth: { status: "codex login status", login: "codex login" },
   wait: "background",
+  // a manager's closure (`manager-codex.ts`) and a real run of its scenario are recorded (docs/engines.md)
+  managerReady: true,
   workerArgv: codexWorkerArgv,
   sessionArgv: () => {
     throw new Error(
@@ -511,6 +532,8 @@ export class CodexStreamReader {
   turn: string | undefined;
   private interruptAsked = false;
   private usage: Usage | undefined;
+  /** How full the context is after the last call of the turn (`tokenUsage.last`, `modelContextWindow`). */
+  private context: { used: number; window?: number } | undefined;
   private errorSaid = false;
 
   constructor(private readonly sink: CodexReaderSink) {}
@@ -649,6 +672,15 @@ export class CodexStreamReader {
         used.cacheWrite += number(last.cacheWriteInputTokens) ?? 0;
         used.output += number(last.outputTokens) ?? 0;
         this.usage = used;
+        // the last call holds the whole conversation: that is how full the context is
+        const total = number(last.totalTokens) ?? input + (number(last.outputTokens) ?? 0);
+        const window = isObject(params.tokenUsage)
+          ? number(params.tokenUsage.modelContextWindow)
+          : undefined;
+        this.context = {
+          used: Math.round(total),
+          ...(window === undefined || window <= 0 ? {} : { window: Math.round(window) }),
+        };
         return;
       }
       case "account/rateLimits/updated": {
@@ -696,6 +728,7 @@ export class CodexStreamReader {
               ? "ok"
               : "error";
         const used = this.usage;
+        const context = this.context;
         this.interruptAsked = false;
         this.usage = undefined;
         this.errorSaid = false;
@@ -713,6 +746,7 @@ export class CodexStreamReader {
                   ...(used.cacheWrite > 0 ? { cache_write: used.cacheWrite } : {}),
                 },
               }),
+          ...(context === undefined ? {} : { context }),
         });
         return;
       }
@@ -967,9 +1001,20 @@ export class CodexSdkAdapter implements EngineAdapter {
       tmp = join(request.dir, "tmp");
       mkdirSync(tmp, { recursive: true, mode: 0o700 });
     }
-    const env = { ...codexEnv(request.env), ...(tmp === undefined ? {} : { TMPDIR: tmp }) };
+    const env = {
+      ...codexEnv(request.env),
+      ...(tmp === undefined ? {} : { TMPDIR: tmp }),
+      ...(request.mcp === undefined ? {} : { [MCP_TOKEN_ENV]: request.mcp.token }),
+    };
+    const argv =
+      request.mcp === undefined ? request.argv : codexOverHttp(request.argv, request.mcp.url);
     const child = await spawnEngine(
-      { argv: [...request.argv, "--ws-token-sha256", hash], cwd: request.cwd, env },
+      {
+        argv: [...argv, "--ws-token-sha256", hash],
+        cwd: request.cwd,
+        env,
+        ...(request.wrap === undefined ? {} : { wrap: request.wrap }),
+      },
       ["ignore", "pipe", "pipe"],
     );
     const { stdout, stderr } = child;
@@ -1012,7 +1057,17 @@ export class CodexSdkAdapter implements EngineAdapter {
     });
 
     const approval = codexApproval(request.permissions);
-    const sandbox = () => codexSandboxPolicy(request.cwd);
+    // Under kodel's sandbox codex's own would nest (`sandbox-exec` refuses to run inside another): kodel's holds.
+    // A session that may write nothing (a manager) is read-only on every turn, whatever else holds it.
+    const sandbox = () =>
+      request.readOnly === true
+        ? { type: "readOnly" }
+        : request.wrap === undefined
+          ? codexSandboxPolicy(request.cwd)
+          : { type: "dangerFullAccess" };
+    // The model and the effort of the next turns: a person's change is taken by the next `turn/start`.
+    let model = request.model;
+    let effort = request.effort;
 
     const ready = new Promise<EngineReady>((resolveReady, rejectReady) => {
       let settled = false;
@@ -1035,7 +1090,10 @@ export class CodexSdkAdapter implements EngineAdapter {
         };
       });
       (async () => {
-        const ws = await openEngineSocket(`ws://127.0.0.1:${await port}`, token, listenMs);
+        // Inside a container its port is the container's: the sandbox gives the host's port that leads there.
+        const inside = await port;
+        const at = request.reach === undefined ? inside : await request.reach(inside);
+        const ws = await openEngineSocket(`ws://127.0.0.1:${at}`, token, listenMs);
         const client = new CodexRpc(
           ws,
           {
@@ -1052,9 +1110,20 @@ export class CodexSdkAdapter implements EngineAdapter {
           capabilities: { experimentalApi: true, requestAttestation: false },
         });
         client.notify("initialized");
+        // A read-only session (a manager) has no sandbox of kodel's around it: the person's servers are turned off
+        // only by this list, so a config codex did not give means no thread.
         const config = await client
           .request("config/read", { cwd: request.cwd })
-          .catch(() => ({}) as Json);
+          .catch((error: unknown) => {
+            if (request.readOnly === true) throw error;
+            return {} as Json;
+          });
+        if (
+          request.readOnly === true &&
+          !(isObject(config.config) && isObject(config.config.mcp_servers ?? {}))
+        ) {
+          throw new Error("codex did not say which MCP servers its config has");
+        }
         const thread = {
           cwd: request.cwd,
           ...approval,
@@ -1118,6 +1187,8 @@ export class CodexSdkAdapter implements EngineAdapter {
             cwd: request.cwd,
             ...approval,
             sandboxPolicy: sandbox(),
+            ...(model === undefined ? {} : { model }),
+            ...(effort === undefined ? {} : { effort }),
           })
           .then((answer) => {
             const result = isObject(answer.result) ? answer.result : undefined;
@@ -1149,6 +1220,12 @@ export class CodexSdkAdapter implements EngineAdapter {
       interrupt: () => {
         reader.interrupting();
         interruptNow();
+      },
+      setModel: (next) => {
+        model = next;
+      },
+      setEffort: (next) => {
+        effort = next;
       },
       end: () => {
         rpc?.close();

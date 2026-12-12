@@ -30,8 +30,6 @@ import {
   type RunHandle,
   type RunState,
   readRunState,
-  V1_EVENTS,
-  V2_ONLY_EVENTS,
   versionOfVisit,
   visitStartSeq,
 } from "../src";
@@ -182,7 +180,9 @@ describe("t45 the event of a version", () => {
         "attempt",
         "bytes",
         "claim",
+        "epoch",
         "event",
+        "id",
         "lines",
         "name",
         "node",
@@ -257,26 +257,6 @@ describe("t45 the event of a version", () => {
       expect(decision.state.seq).toBe(claimed.seq + 1);
       expect(decision.effects).toEqual([]);
     }
-  });
-
-  test("t45_format_1_refuses_an_attachment", () => {
-    expect(capabilitiesOf(1).attachments).toBe(false);
-    expect(capabilitiesOf(2).attachments).toBe(true);
-    expect(V2_ONLY_EVENTS).toContain("attachment_written");
-    expect(V1_EVENTS).not.toContain("attachment_written");
-    const begun = apply(SPEC, undefined, start());
-    const raw = JSON.parse(JSON.stringify(begun.encoded?.state)) as Record<string, unknown>;
-    raw.v = 1;
-    delete raw.pauses;
-    for (const visit of raw.active as Record<string, unknown>[]) delete visit.spec;
-    const v1 = readRunState(JSON.stringify(raw), "r1");
-    const before = JSON.stringify(encodeRunState(v1));
-    const decision = decide(SPEC, v1, written(), 10);
-    expect(decision.ok).toBe(false);
-    if (decision.ok) return;
-    expect(decision.error.code).toBe("UNSUPPORTED_FORMAT_FEATURE");
-    expect(decision.error.details).toMatchObject({ how_to_upgrade: { cli: "kodel migrate r1" } });
-    expect(JSON.stringify(encodeRunState(v1))).toBe(before);
   });
 
   test("t45_an_engine_that_skips_the_event_decides_the_same", () => {
@@ -434,11 +414,13 @@ describe("t45 the tools of a host with attachments", () => {
     }
     // the tools and the rule about them are there only on a host that keeps attachments
     expect(names(toolsFor())).toEqual(names(TOOLS));
-    expect(names(toolsFor({ taskLink: true }))).toEqual(names(TOOLS));
+    // TASK-FGVA: a server whose runs can be tied to tasks adds the tool that links one afterwards.
+    expect(names(toolsFor({ taskLink: true }))).toEqual([...names(TOOLS), "task_link_run"]);
     for (const taskLink of [false, true]) {
       expect(names(toolsFor({ taskLink, attachments: true }))).toEqual([
         ...names(TOOLS),
         ...names(ATTACHMENT_TOOLS),
+        ...(taskLink ? ["task_link_run"] : []),
       ]);
     }
     // a write again in another visit is a new version, so a client must not repeat it on its own

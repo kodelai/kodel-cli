@@ -154,7 +154,7 @@ describe("node kinds", () => {
 
   test("an unknown kind lists the registered ones", () => {
     const text = doc("name: x", "nodes:", "  - slug: a", "    kind: robot", "    prompt: p");
-    expectIssue(text, "registered: agent, command, human", 4);
+    expectIssue(text, "registered: agent, ci, command, human, merge, pr", 4);
   });
 
   test("a missing kind is reported", () => {
@@ -385,11 +385,27 @@ describe("placeholders", () => {
     expectIssue(text.replace("{{run.slug}}", "{{run.nope}}"), 'unknown placeholder "{{run.nope}}"');
   });
 
+  test("base_branch_is_a_known_placeholder_in_a_prompt_and_in_a_command", () => {
+    const text = VALID.replace(
+      "command: make",
+      'command: git diff --quiet "origin/{{run.base_branch}}"',
+    ).replace("    prompt: do {{task}}\n", "    prompt: do {{task}} against {{run.base_branch}}\n");
+    expect(validatePipeline(text).ok).toBe(true);
+  });
+
   test("the refusal of {{task}} in a command points to the safe placeholders", () => {
     expectIssue(
       VALID.replace("command: make", "command: make {{task}}"),
       '"{{task.slug}}" or "{{run.slug}}"',
     );
+  });
+
+  test("bj8k_task_key_is_a_known_placeholder_in_a_prompt_and_in_a_command", () => {
+    const text = VALID.replace("command: make", "command: git switch {{task.key}}").replace(
+      "{{task}}",
+      "{{task}} on {{task.key}}",
+    );
+    expect(validatePipeline(text).ok).toBe(true);
   });
 
   test("{{task.slug}} is fine in a command, and {{task}} is fine in a prompt", () => {
@@ -431,7 +447,7 @@ describe("diff check", () => {
   });
 
   test("an unknown check kind lists the registered ones", () => {
-    expectIssue(withCheck("{ kind: vibes }"), "registered: command, diff, result");
+    expectIssue(withCheck("{ kind: vibes }"), "registered: agent, command, diff, result");
   });
 });
 

@@ -201,7 +201,7 @@ class FakeRun implements RunHandle {
     if (slug === undefined) return { status: "none", next: await this.nextStep(wait) };
     const token = input.token ?? `tok-${++this.tokens}`;
     const hash = `hash:${token}`;
-    const renewed = liveClaim(state.nodes[slug], 0)?.token === hash;
+    const renewed = liveClaim(state.nodes[slug], 0)?.tokenHash === hash;
     const decision = await this.send({
       type: "step_claimed",
       node: slug,
@@ -214,7 +214,7 @@ class FakeRun implements RunHandle {
     if (!visit)
       throw new KodelError("NODE_NOT_RUNNING", `node "${slug}" is not an open agent step`);
     const claim = liveClaim(after.nodes[slug], 0);
-    if (claim === undefined || claim.token !== hash) {
+    if (claim === undefined || claim.tokenHash !== hash) {
       return {
         status: "taken",
         node_slug: slug,
@@ -749,8 +749,10 @@ describe("the tool surface", () => {
     // from 3 for UNSUPPORTED_FORMAT_FEATURE and details.how_to_upgrade (T-41); from 4 for the history tools;
     // from 5 for the attachment tools (T-45); from 6 for the roles of a server (5M9D): the manager tools,
     // and pipeline_next_step marked a write; from 8 for manager_watch and manager_inbox on the shared
-    // event source (TASK-VAKC).
-    expect(CONTRACT_VERSION).toBe(9);
+    // event source (TASK-VAKC); from 9 for the manager's tools of the sessions started by hand (TASK-W6WY);
+    // from 11 for the CI tools of a host that reaches a code host; from 13 for pipeline_propose_plugin (TASK-YX58);
+    // from 17 for pipeline_ask and the rounds of pipeline_complete_step (TASK-F8Y4).
+    expect(CONTRACT_VERSION).toBe(17);
     expect(TOOLS.map((t) => t.name)).toEqual([
       "pipeline_list",
       "pipeline_docs",
@@ -761,8 +763,10 @@ describe("the tool surface", () => {
       "pipeline_take_step",
       "pipeline_report_result",
       "pipeline_complete_step",
+      "pipeline_ask",
       "pipeline_feedback",
       "pipeline_propose_change",
+      "pipeline_propose_plugin",
     ]);
     // what a client may retry on its own: a take without a token is a new take, so it is not
     expect(Object.fromEntries(TOOLS.map((t) => [t.name, [t.readOnly, t.idempotent]]))).toEqual({
@@ -775,8 +779,10 @@ describe("the tool surface", () => {
       pipeline_take_step: [false, false],
       pipeline_report_result: [false, false],
       pipeline_complete_step: [false, true],
+      pipeline_ask: [false, false],
       pipeline_feedback: [false, false],
       pipeline_propose_change: [false, true],
+      pipeline_propose_plugin: [false, false],
     });
   });
 
@@ -818,7 +824,10 @@ describe("the tool surface", () => {
         "summary",
         "outcome",
         "claim_token",
+        "recheck",
+        "replies",
       ],
+      pipeline_ask: ["run_id", "node_slug", "attempt", "claim_token", "message", "questions"],
       pipeline_feedback: [
         "run_id",
         "node_slug",
@@ -829,6 +838,7 @@ describe("the tool surface", () => {
         "check",
       ],
       pipeline_propose_change: ["run_id", "pipeline", "summary", "name"],
+      pipeline_propose_plugin: ["kind", "idea", "why", "run_id"],
     });
   });
 
@@ -1227,5 +1237,67 @@ describe("t47 the wait command of a connection", () => {
     expect(strings(done.next)).toContain(`\`kodel wait ${runId}\``);
     expect(host.requests.length).toBeGreaterThanOrEqual(2);
     for (const request of host.requests) expect("waitCommand" in request).toBe(false);
+  });
+});
+
+describe("the host drives a background run one step at a time (decision V13)", () => {
+  const line = parsePipeline(
+    [
+      "name: line",
+      "nodes:",
+      "  - { slug: a, kind: agent, prompt: do a }",
+      "  - { slug: b, kind: agent, prompt: do b }",
+      "edges:",
+      "  - { from: a, to: b }",
+      "",
+    ].join("\n"),
+  );
+  const driven = (specs: PipelineSpec[]) => {
+    const host = new FakeHost(specs);
+    return { host, svc: new PipelineService(host, { waitBudgetMs: 0, hostDrives: true }) };
+  };
+
+  test("v13_a_completion_ends_the_turn_instead_of_handing_out_the_next_step", async () => {
+    const { svc, host } = driven([line]);
+    const { run_id } = asOk(await svc.start({ task: "t", pipeline: "line" }));
+    host.requests.length = 0;
+    const done = asOk(
+      await svc.completeStep({ run_id: run_id as string, node_slug: "a", attempt: 1 }),
+    );
+    expect(done.advanced).toBe(true);
+    expect(done.next).toEqual({ host_drives: { hint: expect.stringContaining("end your turn") } });
+    // The next step was only looked at, never served: nothing was recorded as shown to the agent.
+    for (const request of host.requests) expect(request.serve).toBeUndefined();
+    // The step is still open for the host to give: the agent's own look hands it out as always.
+    expect(asOk(await svc.nextStep({ run_id: run_id as string })).node).toMatchObject({
+      slug: "b",
+    });
+  });
+
+  test("v13_an_agent_the_host_does_not_drive_is_handed_the_next_step_as_before", async () => {
+    const host = new FakeHost([line]);
+    const svc = new PipelineService(host, { waitBudgetMs: 0 });
+    const { run_id } = asOk(await svc.start({ task: "t", pipeline: "line" }));
+    const done = asOk(
+      await svc.completeStep({ run_id: run_id as string, node_slug: "a", attempt: 1 }),
+    );
+    expect(done.next).toMatchObject({ node: { slug: "b" } });
+  });
+
+  test("v13_a_rework_a_wait_and_the_end_are_answered_as_always", async () => {
+    const { svc, host } = driven([feature]);
+    host.failChecksOnAttempt1 = true;
+    const { run_id } = asOk(await svc.start({ task: "t" }));
+    const id = run_id as string;
+    const again = asOk(await svc.completeStep({ run_id: id, node_slug: "plan", attempt: 1 }));
+    expect(again.next).toMatchObject({ node: { slug: "plan", attempt: 2 } });
+    const gate = asOk(await svc.completeStep({ run_id: id, node_slug: "plan", attempt: 2 }));
+    expect(gate.next).toMatchObject({ waiting: { node_slug: "plan-approval" } });
+
+    const two = driven([line]);
+    const run = asOk(await two.svc.start({ task: "t", pipeline: "line" })).run_id as string;
+    asOk(await two.svc.completeStep({ run_id: run, node_slug: "a", attempt: 1 }));
+    const end = asOk(await two.svc.completeStep({ run_id: run, node_slug: "b", attempt: 1 }));
+    expect(end.next).toMatchObject({ done: true });
   });
 });

@@ -13,6 +13,7 @@ import {
   type AgentRecord,
   decodeRecord,
   encodeRecord,
+  FIRST_EPOCH,
   type NameMarker,
   type RecordKind,
   SESSION_FORMAT_VERSION,
@@ -99,6 +100,7 @@ export const writeStop = (
   at: number,
   identity?: StopRecord["identity"],
   via?: StopVia,
+  epoch: number = FIRST_EPOCH,
 ): void => {
   const there = readStop(dir);
   if (there === "person" || (there !== "missing" && by !== "person")) return;
@@ -108,6 +110,7 @@ export const writeStop = (
       v: SESSION_FORMAT_VERSION,
       by: STOP_BY[by],
       at,
+      epoch,
       ...(via === undefined ? {} : { via }),
       ...(identity === undefined ? {} : { identity }),
     }),

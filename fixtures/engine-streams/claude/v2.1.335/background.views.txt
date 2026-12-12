@@ -1,0 +1,55 @@
+## task feed: the step's card
+step work#1 running
+  meta: Waiting for you · the agent stopped (hh:mm)
+  tool_call: Agent
+  tool_call: Bash
+  tool_call: Bash
+  response: I started the `ls` subagent and the `sleep 8; echo slept` command in th…
+  response: The subagent has finished: it saw 1 entry, `greeting.txt`. The `sleep 8…
+  tool_call: Read
+  response: The subagent reported 1 entry in the directory (`greeting.txt`), and th…
+## task feed: outside the step
+  pipeline_step: work
+turns: completed, completed, completed
+## session chat
+  turn: Started
+  tool: Agent: {"description":"List directory entries","prompt":"Run `ls` in th…
+  note: In the background: List directory entries
+  tool: Bash: sleep 8; echo slept
+  tool: Bash: ls | wc -l; ls
+  note: In the background: Sleep briefly, then print a word
+  message: I started the `ls` subagent and the `sleep 8; echo slept` command in th…
+  turn: Turn ok · $n
+  turn: Went on after its background work
+  message: The subagent has finished: it saw 1 entry, `greeting.txt`. The `sleep 8…
+  turn: Turn ok · $n
+  turn: Went on after its background work
+  tool: Read: [REDACTED:high-entropy].output
+  message: The subagent reported 1 entry in the directory (`greeting.txt`), and th…
+  turn: Turn ok · $n
+working: false
+limits: seven_day
+## manager
+  turn: turn 1 started (start)
+  tool: Agent: {"description":"List directory entries","prompt":"Run `ls` in th…
+  background: local_agent started: List directory entries
+  tool_done: ok: Async agent launched successfully. (This tool result is internal me…
+  tool: Bash: sleep 8; echo slept
+  tool: Bash: ls | wc -l; ls
+  background: local_bash started: Sleep briefly, then print a word
+  tool_done: ok: Command running in background with ID: bh56j8bhm. Output is being w…
+  tool_done: ok: 1 greeting.txt
+  agent: I started the `ls` subagent and the `sleep 8; echo slept` command in th…
+  turn_end: turn 1 ok
+  background: completed
+  turn: turn 2 started (engine)
+  agent: The subagent has finished: it saw 1 entry, `greeting.txt`. The `sleep 8…
+  turn_end: turn 2 ok
+  background: completed
+  turn: turn 3 started (engine)
+  tool: Read: [REDACTED:high-entropy].output
+  tool_done: ok: 1 slept 2 3 [exited with code 0] 4
+  agent: The subagent reported 1 entry in the directory (`greeting.txt`), and th…
+  turn_end: turn 3 ok
+turn state: idle (turn 3)
+idle since: event 22

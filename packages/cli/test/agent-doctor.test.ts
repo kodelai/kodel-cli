@@ -85,7 +85,7 @@ async function doctor(setup: Setup = {}) {
     out: (text) => {
       out += text;
     },
-    environment: { HOME: "/home/u", PATH: "/usr/bin", ...setup.env },
+    environment: { HOME: "/home/u", PATH: "/usr/bin", KODEL_SANDBOX: "none", ...setup.env },
     ...(setup.terminal ? { outIsTerminal: true } : {}),
     root: async () => "/proj",
     fail: (message: string): never => {
@@ -181,7 +181,11 @@ describe("t47 kodel agent doctor: the seven checks", () => {
   test("t47_doctor_terminal_can_run", async () => {
     expect((await doctor()).answer("a terminal session can run")).toBe("yes");
     const reason = "a terminal session cannot run under Bun: use the built kodel on Node";
-    const none = await doctor({ pty: { ok: false, reason } });
+    // Only a terminal worker needs one: the person chose it.
+    const none = await doctor({
+      pty: { ok: false, reason },
+      engines: { state: "committed", engines: { claude: { worker: "terminal" } } },
+    });
     expect(none.answer("a terminal session can run")).toBe(`no (${reason})`);
     expect(none.fix("a terminal session can run")).toContain("engines.claude.worker: print");
     // The check says what it found; whether a worker can start is the verdict's (a print worker can).
@@ -329,7 +333,7 @@ describe("t47 kodel agent doctor: the seven checks", () => {
   });
 
   test("t47_doctor_engines_block_and_head", async () => {
-    expect((await doctor()).answer("engines block as committed")).toBe("yes (worker: terminal)");
+    expect((await doctor()).answer("engines block as committed")).toBe("yes (worker: sdk)");
     const print = await doctor({
       engines: { state: "committed", engines: { claude: { worker: "print" } } },
     });
@@ -407,6 +411,7 @@ describe("t47 kodel agent doctor: the seven checks", () => {
     expect(yes.checks.length).toBe(yes.lines.length);
     expect(yes.checks.map((c) => c.check)).toEqual([
       "platform supported",
+      "sandbox of the agents",
       "a terminal session can run",
       "claude found",
       "claude version",
@@ -438,6 +443,7 @@ describe("t47 kodel agent doctor: how the report reads", () => {
     // One mark a check: what holds, what does not, what cannot be told.
     expect(r.checks.map((c) => `${DOCTOR_MARKS[c.answer]} ${c.check}`)).toEqual([
       "✓ platform supported",
+      "✓ sandbox of the agents",
       "✗ a terminal session can run",
       "✓ claude found",
       "✓ claude version",
@@ -588,10 +594,7 @@ describe("t47 kodel agent doctor through the command", () => {
     home = mkdtempSync(join(tmpdir(), "kodel-doctor-home-"));
     mkdirSync(join(dir, ".kodel", "pipelines"), { recursive: true });
     // `worker: print`: under `bun test` no terminal runs, and the verdict should get past that.
-    writeFileSync(
-      join(dir, ".kodel", "config.yaml"),
-      "tasks:\n  enabled: true\nengines:\n  claude:\n    worker: print\n",
-    );
+    writeFileSync(join(dir, ".kodel", "config.yaml"), "engines:\n  claude:\n    worker: print\n");
     writeFileSync(
       join(dir, ".kodel", "pipelines", "one.yaml"),
       "name: one\nnodes:\n  - slug: write\n    kind: agent\n    prompt: write it\nedges: []\n",
@@ -634,6 +637,8 @@ describe("t47 kodel agent doctor through the command", () => {
         KODEL_STATE_DIR: state,
         HOME: home,
         PATH: join(home, "no-such-bin"),
+        // No sandbox: these checks are about the command, not about a sign-in for the sandbox.
+        KODEL_SANDBOX: "none",
         ...(over.engine ? { KODEL_ENGINE: "1" } : {}),
       },
       confirm: async () => {
@@ -737,7 +742,8 @@ describe("fhxb kodel agent doctor and worker: sdk", () => {
         ptyProbe: () => ({ ok: false, reason }),
       });
     };
-    for (const version of ["0.0.1", "99.0.0"]) {
+    // A version below the profile's sdkMinVersion is refused (engine-version.test.ts); above it, it judges nothing.
+    for (const version of ["2.1.332", "99.0.0"]) {
       const out = await doctor({
         engines,
         pty: { ok: false, reason },
@@ -839,5 +845,21 @@ describe("fhxb kodel agent doctor and worker: sdk", () => {
     // Without worker: sdk, opencode is no worker: no row of it.
     const none = await doctor({ engines: { state: "committed", engines: {} } });
     expect(none.answer("opencode isolated")).toBeUndefined();
+  });
+});
+
+describe("TASK-F8Y4 kodel agent doctor and the sandbox sign-in", () => {
+  test("key_doctor_says_no_worker_starts_unsigned_for_the_sandbox", async () => {
+    // Found on a real start: the doctor marked claude unsigned for the sandbox, still said a worker can start,
+    // and `kodel agent start` then refused for that very reason.
+    // An empty state base: nothing signed in there (the machine's own ~/.kodel is never read).
+    const base = mkdtempSync(join(tmpdir(), "kodel-doctor-signin-"));
+    const r = await doctor({ env: { KODEL_SANDBOX: "disk", KODEL_STATE_DIR: base } });
+    rmSync(base, { recursive: true, force: true });
+    expect(r.answer("claude signed in for the sandbox")).toBe("no");
+    expect(r.ok).toBe(false);
+    expect(r.answer("a worker cannot start")).toBe(
+      "no (claude not signed in for the sandbox: run `kodel agent login claude`)",
+    );
   });
 });

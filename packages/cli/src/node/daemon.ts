@@ -1,8 +1,9 @@
 /**
  * The loop of `kodel daemon` (TASK-JEGN): one process for every project of the registry. Each project
- * has its own set of objects (`ProjectRuntime`: the host, the page's API, the MCP servers) and, when
- * both switches are on (the registry's `serve` and the config's `serve.enabled`), its own serve cycle
- * (`createServeDaemon`, as `kodel serve` ran it). A project that fails, hangs or cannot be read is
+ * has its own set of objects (`ProjectRuntime`: the host, the page's API, the MCP servers) and its own serve
+ * cycle (`createServeDaemon`, as `kodel serve` ran it), which resumes, notes and finishes in every project. Whether
+ * it starts tasks on its own is the node's: the registry's `autostart` setting (on by default) and the pauses of
+ * the queue a person makes, the node's and the project's. A project that fails, hangs or cannot be read is
  * marked and left; the others go on.
  */
 
@@ -13,8 +14,19 @@ import type {
   ServeRecordHandle,
 } from "@kodel-ai/local";
 import { NodeRecordRefused, ServeRecordRefused } from "@kodel-ai/local";
-import { redactText } from "@kodel-ai/pipeline-core";
-import type { NODE_PROJECT_STATES, NodeRecord, RegistryEntry } from "@kodel-ai/pipeline-core/node";
+import type { ProjectAddStatus, ProjectRemoveStatus } from "@kodel-ai/node-client";
+import {
+  type HostQueue,
+  type ProjectIdentity,
+  type Repository,
+  redactText,
+} from "@kodel-ai/pipeline-core";
+import type {
+  AutostartPause,
+  NODE_PROJECT_STATES,
+  NodeRecord,
+  RegistryEntry,
+} from "@kodel-ai/pipeline-core/node";
 import type { ServeMemory } from "@kodel-ai/pipeline-core/serve";
 
 type ProjectState = (typeof NODE_PROJECT_STATES)[number];
@@ -23,6 +35,11 @@ type ProjectState = (typeof NODE_PROJECT_STATES)[number];
 export const NODE_CYCLE_MS = 5_000;
 /** A project's cycle that runs longer than this marks the project `error`; it is not run again while it hangs. */
 export const NODE_HANG_MS = 10 * 60_000;
+/**
+ * How long an add or a remove of a project waits for the node to open it or let it go (`settle`), before it answers
+ * that the node is still at it.
+ */
+export const NODE_SETTLE_MS = 15_000;
 /** How long a stop waits for the actions and calls in hand before it cuts them (AC-11). */
 export const NODE_DRAIN_MS = 10 * 60_000;
 
@@ -31,23 +48,80 @@ export const NODE_EXIT_REFUSED = 78;
 
 /** What the node keeps of one project: built from its config, built again when the config changes. */
 export interface ProjectRuntime {
+  /** Who the project is, as its settings say (the same uuid as the registry's). */
+  identity?: ProjectIdentity;
   /** The serve cycle of the project, holding the given record; never on Windows. */
   serveWith(record: ServeRecordHandle, memory: ServeMemory | undefined): ServeDaemon;
   /** Takes no new call; waits for the calls and the engine work in hand, at most `drainMs`. */
   close(drainMs: number): Promise<void>;
+  /**
+   * Tells the host's queue what the project has at work when no serve cycle does (it is idle): its
+   * agents started by hand still hold places of the executor.
+   */
+  report?(): Promise<void>;
+  /**
+   * The host's drive of the project's background runs (decision V13): the agent of each run the host drives is given
+   * its next step when it is idle, whatever the switches of serve say. Never throws.
+   */
+  drive?(): Promise<void>;
+  /**
+   * Takes away the project's workspaces nobody has used for a week (TASK-WS), never one a run or a session still works
+   * in; asked at most every `SWEEP_MS`. Answers the ids it removed. Never throws.
+   */
+  sweepWorkspaces?(): Promise<string[]>;
+  /**
+   * Brings the checkout up to date with origin when the project's settings say so (`sync`), at most every
+   * `sync.interval_s`; says in the log what it did or why not, once per change. Never throws.
+   */
+  syncCheckout?(): Promise<void>;
+}
+
+/** What the node reads of its registry at a look: the projects and what decides whether it starts their tasks. */
+export interface NodeRegistryView {
+  projects: RegistryEntry[];
+  /** The registry's `autostart` (on by default). */
+  autostart: boolean;
+  /** The pause of the node's queue, every project's. */
+  paused?: AutostartPause;
+}
+
+/** Whether and why the node starts a project's tasks on its own, for the board (`ProjectView.autostart`). */
+export interface NodeAutostartView {
+  /** The node starts the project's ready tasks on its own now. */
+  on: boolean;
+  /** The node's setting. */
+  setting: boolean;
+  /** The pause of the node's queue. */
+  node_paused?: AutostartPause;
+  /** The pause of this project's queue. */
+  paused?: AutostartPause;
+  /** Why nothing starts now, in kodel's words; absent when the ready tasks start. */
+  why?: string;
+  /** The tasks the node would start, in their order, as its last cycle saw them. */
+  queue?: string[];
+  /** The limits that hold the queue back, when they do. */
+  full?: { workers: number; max_workers: number; runs: number; max_runs: number };
 }
 
 export interface NodeProjectView {
   id: string;
+  /** The project's global id, from the registry. */
+  uuid: string;
+  /** Its repositories, once the project is open. */
+  repositories?: Repository[];
   path: string;
   state: ProjectState;
   reason?: string;
   /** The text of what went wrong, redacted; for `kodel daemon status`, never sent out. */
   detail?: string;
-  /** The registry's switch. */
-  serve: boolean;
+  /** Whether and why the node starts its tasks on its own. */
+  autostart: NodeAutostartView;
+  /** Since when the node starts its tasks on its own (autostart on, no pause); absent while it does not. */
   serving_since?: number;
 }
+
+/** How often the node removes what the agents' sandbox left behind (TASK-M4CA). */
+export const SWEEP_MS = 10 * 60_000;
 
 export interface NodeDaemonDeps {
   platform: NodeJS.Platform;
@@ -57,7 +131,7 @@ export interface NodeDaemonDeps {
   hangMs?: number;
   drainMs?: number;
   /** Reads the registry; throws when it cannot be read or is refused. */
-  readRegistry(): Promise<RegistryEntry[]>;
+  readRegistry(): Promise<NodeRegistryView>;
   /** Whether the project's folder is still there. */
   exists(path: string): Promise<boolean>;
   /** A fingerprint of the project's config without its `serve` block; `undefined` when it does not parse. */
@@ -67,8 +141,15 @@ export interface NodeDaemonDeps {
   /** Takes the project's serve record; throws `ServeRecordRefused` while another process holds it. */
   acquireServe(entry: RegistryEntry): Promise<ServeRecordHandle>;
   record: NodeRecordHandle;
+  /**
+   * Removes what the agents' sandbox left behind (TASK-M4CA, `sweepSandbox`): asked at most every `SWEEP_MS`, its
+   * counts are logged when it removed something.
+   */
+  sweepSandbox?: () => { homes: number; containers: number; envFiles: number };
   /** A fingerprint of the kodel build on disk; a change stops the node with 75. */
   buildStamp?: () => Promise<string | undefined>;
+  /** The host's queue of the node's executor: its load goes into the node record, a project taken away frees its places. */
+  queue?: HostQueue;
   /** One line of the node's log (already free of secrets: it carries fixed words and ids). */
   log(line: string): void;
   /** One line of the audit, beside the log: what the person must be able to find later. */
@@ -89,6 +170,13 @@ export interface NodeDaemonDeps {
   ready?(): void | Promise<void>;
 }
 
+/**
+ * Where a project stands after a look the caller asked for (`settle`): `served`, its pages answer; `error`, the node
+ * cannot open it (or its folder is gone), its view says why; `gone`, the node no longer has it; `opening` and
+ * `removing`, the wait ran out before the node was done.
+ */
+export type SettleStatus = ProjectAddStatus | ProjectRemoveStatus;
+
 export interface NodeDaemon {
   /**
    * Cycles until `signal` is aborted (0), the build on disk changed (75) or another node took the node
@@ -97,10 +185,21 @@ export interface NodeDaemon {
   run(signal: AbortSignal): Promise<{ exit: 0 | 75 | 78; reason?: string }>;
   /** One look at the registry and one cycle of each project that is free; for tests. */
   tick(): Promise<void>;
+  /**
+   * A pause the person just wrote to the registry, of the node (no `project`) or of one project: held from now on,
+   * by a cycle already going too, before the next look reads it and says it in the log.
+   */
+  notePause(change: { project?: string; paused?: AutostartPause; at: number }): void;
   /** The projects as the node sees them now, in registry order. */
   projects(): NodeProjectView[];
   /** The runtime of a project, when it has one. */
   runtime(id: string): ProjectRuntime | undefined;
+  /**
+   * Looks at the registry now, not at the next cycle, and again until the project `id` is open or cannot be opened
+   * (`want: "open"`), or is no longer the node's (`want: "gone"`); at most `waitMs` (`NODE_SETTLE_MS`), measured
+   * with `sleep`. What `POST /v1/projects` and `DELETE /v1/projects/{id}` wait for before they answer.
+   */
+  settle(id: string, want: "open" | "gone", waitMs?: number): Promise<SettleStatus>;
   /** Waits for the cycles in hand (at most `drainMs`) and lets everything go; for tests and `run`. */
   stop(): Promise<void>;
 }
@@ -119,12 +218,18 @@ interface Slot {
   state: ProjectState;
   reason?: string;
   detail?: string;
-  /** The `serve_on_at` of the registry entry last seen: a new one is a turn-off and on again. */
-  serveOnAt?: number;
-  /** Since when the node acts in the project (both switches on): a turn-on is announced once (AC-27). */
+  /** The `resumed_at` of the registry entry last seen: a new one lifts the pause after dead workers. */
+  resumedAt?: number;
+  /** Since when the node starts the project's tasks on its own: a turn-on is announced once (AC-27). */
   servingSince?: number;
+  /** The queue of the project's last cycle. */
+  queue?: { tasks: string[]; why?: string; full?: NodeAutostartView["full"] };
+  /** The pause last seen, `by@at`: a change is said in the log and the audit. */
+  pauseSeen?: string;
   /** A refused or failed serve record: taken again at the next look. */
   heldBy?: string;
+  /** The checkout's sync and the workspaces' sweep, still at work from an earlier look. */
+  chores?: Promise<void>;
 }
 
 const messageOf = (error: unknown): string =>
@@ -145,12 +250,20 @@ export function createNodeDaemon(deps: NodeDaemonDeps): NodeDaemon {
   const drainMs = deps.drainMs ?? NODE_DRAIN_MS;
   const slots = new Map<string, Slot>();
   let order: string[] = [];
+  /** The node's setting and the pause of its queue, as the last registry read says. */
+  let nodeAutostart: Omit<NodeRegistryView, "projects"> = { autostart: true };
+  let nodePauseSeen: string | undefined;
   let registryProblem: string | undefined;
   let baseBuild: string | undefined;
   let stopping = false;
   /** Another node took the node record over: this one stops (one node per user and state base). */
   let takenOver: string | undefined;
   let recordProblem: string | undefined;
+  /** Looks begun so far; a waiter of `nextLook` waits for one that begins after it asked. */
+  let looks = 0;
+  const lookWaiters: { after: number; resolve: () => void }[] = [];
+  /** Aborted to cut the loop's sleep short: someone waits for a look. */
+  let wake = new AbortController();
   /** Old builds and removed projects being let go: they never hold up the cycles of the others (AC-7). */
   const pending = new Set<Promise<void>>();
   const later = (work: Promise<void>) => {
@@ -167,6 +280,32 @@ export function createNodeDaemon(deps: NodeDaemonDeps): NodeDaemon {
       new Promise<void>((resolve) => setTimeout(resolve, ms).unref?.()),
     ]);
 
+  /** Why the node starts nothing in the project now, whatever its queue holds; `undefined` when it starts. */
+  const holdOf = (slot: Slot): string | undefined =>
+    !nodeAutostart.autostart
+      ? "autostart is off in the node's settings (autostart: false in projects.yaml)"
+      : nodeAutostart.paused !== undefined
+        ? `the node's queue is paused by ${nodeAutostart.paused.by}`
+        : slot.entry.paused !== undefined
+          ? `the project's queue is paused by ${slot.entry.paused.by}`
+          : undefined;
+
+  const autostartView = (slot: Slot): NodeAutostartView => {
+    const hold = holdOf(slot);
+    const why =
+      hold ??
+      (slot.state === "active" ? slot.queue?.why : (slot.reason ?? "the project is not served"));
+    return {
+      on: why === undefined,
+      setting: nodeAutostart.autostart,
+      ...(nodeAutostart.paused === undefined ? {} : { node_paused: nodeAutostart.paused }),
+      ...(slot.entry.paused === undefined ? {} : { paused: slot.entry.paused }),
+      ...(why === undefined ? {} : { why }),
+      ...(slot.queue === undefined ? {} : { queue: slot.queue.tasks }),
+      ...(slot.queue?.full === undefined ? {} : { full: slot.queue.full }),
+    };
+  };
+
   const setState = (slot: Slot, state: ProjectState, reason?: string, detail?: string) => {
     if (detail === undefined) delete slot.detail;
     else slot.detail = redactText(detail);
@@ -177,7 +316,7 @@ export function createNodeDaemon(deps: NodeDaemonDeps): NodeDaemon {
     deps.changed?.(slot.entry.id);
   };
 
-  /** One of the switches is off (or the project is gone): the next turn-on is announced again. */
+  /** The node stopped starting tasks here (or the project is gone): the next turn-on is announced again. */
   const notActing = (slot: Slot) => {
     if (slot.servingSince === undefined) return;
     delete slot.servingSince;
@@ -187,7 +326,7 @@ export function createNodeDaemon(deps: NodeDaemonDeps): NodeDaemon {
   /** AC-27: every turn-on of the node's work in a project is said where the person sees it. */
   const announce = (slot: Slot) => {
     slot.servingSince = deps.now();
-    const line = `${slot.entry.id}: the node now starts and resumes agents here (registry serve on, serve.enabled true)`;
+    const line = `${slot.entry.id}: the node now starts tasks here on its own (autostart on, the queue not paused)`;
     deps.log(line);
     deps.audit(line);
     deps.changed?.(slot.entry.id);
@@ -232,6 +371,7 @@ export function createNodeDaemon(deps: NodeDaemonDeps): NodeDaemon {
    * the serve record is let go after it.
    */
   const drop = (slot: Slot) => {
+    deps.queue?.forget(slot.entry.id);
     slot.cycle?.controller.abort();
     const cycle = slot.cycle?.done ?? Promise.resolve();
     retire(slot);
@@ -248,7 +388,17 @@ export function createNodeDaemon(deps: NodeDaemonDeps): NodeDaemon {
   const handle = (slot: Slot, result: ServeCycleResult) => {
     switch (result.kind) {
       case "active": {
-        // Only a turn-on of a switch is announced, not a return from a hung or failed cycle.
+        if (result.queue !== undefined) {
+          const changed = JSON.stringify(result.queue) !== JSON.stringify(slot.queue);
+          slot.queue = result.queue;
+          if (changed) deps.changed?.(slot.entry.id);
+        }
+        if (holdOf(slot) !== undefined) {
+          notActing(slot);
+          setState(slot, "active");
+          return;
+        }
+        // Only a turn-on is announced, not a return from a hung or failed cycle.
         const turnedOn = slot.servingSince === undefined;
         // A project whose agents cannot start in the node's environment says why (AC-25).
         setState(
@@ -260,8 +410,9 @@ export function createNodeDaemon(deps: NodeDaemonDeps): NodeDaemon {
         return;
       }
       case "idle":
-        // The config's switch is off (or does not load): the next turn-on is announced again.
+        // The config does not load: the next turn-on is announced again.
         notActing(slot);
+        delete slot.queue;
         setState(slot, "idle", result.reason);
         return;
       case "stopped":
@@ -288,7 +439,7 @@ export function createNodeDaemon(deps: NodeDaemonDeps): NodeDaemon {
     if (daemon === undefined) return;
     const controller = new AbortController();
     const done = daemon
-      .cycle(controller.signal)
+      .cycle(controller.signal, { hold: () => holdOf(slot) })
       .then(
         (result) => {
           // A cycle of an older build of the project says nothing about the current one.
@@ -339,23 +490,26 @@ export function createNodeDaemon(deps: NodeDaemonDeps): NodeDaemon {
       setState(slot, "idle", REASONS.windows);
       return;
     }
-    if (!entry.serve) {
-      await releaseServe(slot);
-      // Turning it off and on again starts with an empty memory: the way to lift a pause of one project.
-      delete slot.memory;
-      notActing(slot);
-      setState(slot, "off");
-      return;
+    const pause = entry.paused === undefined ? undefined : `${entry.paused.by}@${entry.paused.at}`;
+    if (pause !== slot.pauseSeen) {
+      slot.pauseSeen = pause;
+      const line =
+        entry.paused === undefined
+          ? `${entry.id}: the queue is resumed; the node starts its tasks on its own again`
+          : `${entry.id}: the queue is paused by ${entry.paused.by} since ${new Date(entry.paused.at).toISOString()}; nothing new starts here, the runs go on`;
+      deps.log(line);
+      deps.audit(line);
+      deps.changed?.(entry.id);
     }
-    if (entry.serve_on_at !== slot.serveOnAt) {
-      // Turned off and on again (maybe between two looks): the paused starts and give-ups are lifted.
-      if (slot.serveOnAt !== undefined) {
+    if (entry.resumed_at !== slot.resumedAt) {
+      // Resumed by a person (maybe paused and resumed between two looks): the pause after dead workers and the
+      // give-ups kept in memory are lifted.
+      if (slot.resumedAt !== undefined || entry.resumed_at !== undefined) {
         delete slot.memory;
         if (slot.serve !== undefined) slot.serve = { record: slot.serve.record };
-        notActing(slot);
       }
-      if (entry.serve_on_at === undefined) delete slot.serveOnAt;
-      else slot.serveOnAt = entry.serve_on_at;
+      if (entry.resumed_at === undefined) delete slot.resumedAt;
+      else slot.resumedAt = entry.resumed_at;
     }
     if (slot.serve === undefined) {
       try {
@@ -387,9 +541,11 @@ export function createNodeDaemon(deps: NodeDaemonDeps): NodeDaemon {
   };
 
   const writeRecord = async () => {
+    const load = deps.queue?.load();
     const projects: NodeRecord["projects"] = order.flatMap((id) => {
       const slot = slots.get(id);
       if (slot === undefined) return [];
+      const working = load?.projects[id];
       return [
         {
           id,
@@ -401,11 +557,18 @@ export function createNodeDaemon(deps: NodeDaemonDeps): NodeDaemon {
           ...(slot.servingSince === undefined || slot.state !== "active"
             ? {}
             : { serving_since: slot.servingSince }),
+          ...(working === undefined ? {} : { working }),
         },
       ];
     });
     const written = await deps.record
-      .write({ cycle_at: deps.now(), projects })
+      .write({
+        cycle_at: deps.now(),
+        projects,
+        ...(load === undefined
+          ? {}
+          : { agents: { max_agents: load.max_agents, working: load.working } }),
+      })
       .catch((error: unknown) => ({ ok: false as const, error }));
     if (written.ok) {
       recordProblem = undefined;
@@ -420,10 +583,119 @@ export function createNodeDaemon(deps: NodeDaemonDeps): NodeDaemon {
     recordProblem = why;
   };
 
+  /** Resolves once a look that began after this call is done; wakes the loop for it. */
+  const nextLook = (): Promise<void> =>
+    new Promise<void>((resolve) => {
+      lookWaiters.push({ after: looks, resolve });
+      wake.abort();
+    });
+
   const tick = async () => {
+    const mine = ++looks;
+    try {
+      await lookAll();
+    } finally {
+      for (let i = lookWaiters.length - 1; i >= 0; i--) {
+        const waiter = lookWaiters[i];
+        if (waiter === undefined || waiter.after >= mine) continue;
+        lookWaiters.splice(i, 1);
+        waiter.resolve();
+      }
+    }
+  };
+
+  /** Where the project stands for a caller of `settle`; `undefined` while the node is not done with it. */
+  const settled = (id: string, want: "open" | "gone"): SettleStatus | undefined => {
+    const slot = slots.get(id);
+    if (want === "gone") return slot === undefined ? "gone" : undefined;
+    if (slot === undefined) return undefined;
+    if (slot.runtime !== undefined) return "served";
+    return slot.state === "error" || slot.state === "missing" ? "error" : undefined;
+  };
+
+  const settle = async (
+    id: string,
+    want: "open" | "gone",
+    waitMs: number = NODE_SETTLE_MS,
+  ): Promise<SettleStatus> => {
+    const timer = new AbortController();
+    let over = false;
+    const limit = deps.sleep(waitMs, timer.signal).then(() => {
+      over = true;
+    });
+    try {
+      // The registry was just written: what the node had before says nothing, so the first answer comes after a look.
+      for (;;) {
+        await Promise.race([nextLook(), limit]);
+        const status = settled(id, want);
+        if (status !== undefined) return status;
+        if (over || stopping) return want === "open" ? "opening" : "removing";
+      }
+    } finally {
+      timer.abort();
+    }
+  };
+
+  let sweptAt: number | undefined;
+  let workspacesSweptAt: number | undefined;
+  /** Whether the workspaces of the projects are swept at this look. */
+  const workspacesDue = (): boolean => {
+    const now = deps.now();
+    if (workspacesSweptAt !== undefined && now - workspacesSweptAt < SWEEP_MS) return false;
+    workspacesSweptAt = now;
+    return true;
+  };
+  const sweep = () => {
+    if (deps.sweepSandbox === undefined) return;
+    const now = deps.now();
+    if (sweptAt !== undefined && now - sweptAt < SWEEP_MS) return;
+    sweptAt = now;
+    try {
+      const swept = deps.sweepSandbox();
+      if (swept.homes + swept.containers + swept.envFiles > 0) {
+        deps.log(
+          `the sandbox's leftovers removed: ${swept.homes} private home(s), ${swept.containers} container(s), ${swept.envFiles} env file(s)`,
+        );
+      }
+    } catch (error) {
+      deps.log(`the sandbox's leftovers could not be removed (${messageOf(error)})`);
+    }
+  };
+
+  const lookAll = async () => {
+    sweep();
+    const sweepWorkspaces = workspacesDue();
+    // Reports older than a few looks no longer hold places: a project whose cycle stopped frees them.
+    deps.queue?.look();
     let entries: RegistryEntry[] | undefined;
     try {
-      entries = await deps.readRegistry();
+      const read = await deps.readRegistry();
+      entries = read.projects;
+      nodeAutostart = {
+        autostart: read.autostart,
+        ...(read.paused === undefined ? {} : { paused: read.paused }),
+      };
+      const pause =
+        read.paused === undefined
+          ? read.autostart
+            ? undefined
+            : "off"
+          : `${read.paused.by}@${read.paused.at}`;
+      if (pause !== nodePauseSeen) {
+        const line = !read.autostart
+          ? "autostart is off in the node's settings: no project's task starts on its own"
+          : read.paused !== undefined
+            ? `the node's queue is paused by ${read.paused.by} since ${new Date(read.paused.at).toISOString()}; nothing new starts, the runs go on`
+            : nodePauseSeen === undefined
+              ? undefined
+              : "the node's queue is resumed; the projects start their tasks on their own again";
+        if (line !== undefined) {
+          deps.log(line);
+          deps.audit(line);
+        }
+        nodePauseSeen = pause;
+        for (const id of order) deps.changed?.(id);
+      }
       if (registryProblem !== undefined) deps.log("the registry is read again");
       registryProblem = undefined;
     } catch (error) {
@@ -455,6 +727,8 @@ export function createNodeDaemon(deps: NodeDaemonDeps): NodeDaemon {
         }
       }
       order = entries.map((e) => e.id);
+      // The projects whose cycles share the executor's places out: each reports before any gets one.
+      deps.queue?.expect(entries.map((e) => e.id));
     }
     await Promise.all(
       order.map(async (id) => {
@@ -462,6 +736,31 @@ export function createNodeDaemon(deps: NodeDaemonDeps): NodeDaemon {
         if (slot === undefined) return;
         try {
           await look(slot);
+          // A project no serve cycle reports for still has agents a person started: they hold places.
+          if (slot.state !== "active") await slot.runtime?.report?.();
+          // The host drives its runs on every look, with no client attached and whether serve is on or not.
+          if (deps.platform !== "win32" && slot.state !== "missing") await slot.runtime?.drive?.();
+          // A fetch of the checkout or a sweep can take minutes: in the background, one at a time per project, so
+          // they never hold up the looks of this project's runs or of the other projects.
+          const runtime = slot.runtime;
+          if (slot.state !== "missing" && runtime !== undefined && slot.chores === undefined) {
+            const chores = (async () => {
+              await runtime.syncCheckout?.();
+              if (!sweepWorkspaces) return;
+              const removed = (await runtime.sweepWorkspaces?.()) ?? [];
+              if (removed.length > 0) {
+                deps.log(
+                  `${id}: ${removed.length} idle workspace(s) removed, their branches kept: ${removed.join(", ")}`,
+                );
+              }
+            })()
+              .catch((error: unknown) => deps.log(`${id}: ${messageOf(error)}`))
+              .finally(() => {
+                if (slot.chores === chores) delete slot.chores;
+              });
+            slot.chores = chores;
+            later(chores);
+          }
         } catch (error) {
           deps.log(`${id}: ${messageOf(error)}`);
           setState(slot, "error", REASONS.cycle);
@@ -513,9 +812,13 @@ export function createNodeDaemon(deps: NodeDaemonDeps): NodeDaemon {
         return [
           {
             id,
+            uuid: slot.entry.uuid,
+            ...(slot.runtime?.identity === undefined
+              ? {}
+              : { repositories: slot.runtime.identity.repositories }),
             path: slot.entry.path,
             state: slot.state,
-            serve: slot.entry.serve,
+            autostart: autostartView(slot),
             ...(slot.reason === undefined ? {} : { reason: slot.reason }),
             // Shown only while it acts: a project in error does nothing, whatever its switches say.
             ...(slot.servingSince === undefined || slot.state !== "active"
@@ -525,6 +828,23 @@ export function createNodeDaemon(deps: NodeDaemonDeps): NodeDaemon {
         ];
       }),
     runtime: (id) => slots.get(id)?.runtime,
+    settle,
+    notePause(change) {
+      if (change.project === undefined) {
+        const { paused: _was, ...rest } = nodeAutostart;
+        nodeAutostart = change.paused === undefined ? rest : { ...rest, paused: change.paused };
+        for (const id of order) deps.changed?.(id);
+        return;
+      }
+      const slot = slots.get(change.project);
+      if (slot === undefined) return;
+      const { paused: _was, ...rest } = slot.entry;
+      slot.entry =
+        change.paused === undefined
+          ? { ...rest, resumed_at: change.at }
+          : { ...rest, paused: change.paused };
+      deps.changed?.(change.project);
+    },
     async run(signal) {
       await buildChanged();
       let announced = false;
@@ -548,7 +868,8 @@ export function createNodeDaemon(deps: NodeDaemonDeps): NodeDaemon {
             return { exit: NODE_EXIT_RESTART, reason: changed };
           }
           if (signal.aborted) return { exit: 0 };
-          await deps.sleep(cycleMs, signal);
+          await deps.sleep(cycleMs, AbortSignal.any([signal, wake.signal]));
+          if (wake.signal.aborted) wake = new AbortController();
         }
       } finally {
         await stop();

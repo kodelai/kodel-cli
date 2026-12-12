@@ -3,20 +3,14 @@
  * The Tasks tab and the card of one task: what the terminal's Tasks screen shows. A person can comment on
  * a task and make a new one; nothing else is written from here.
  */
-import {
-  type ActionAnswer,
-  type CardSlot,
-  formatAge,
-  type Me,
-  type Session,
-  type StartResultView,
-  type TaskRow,
-  type TasksLoad,
-} from "@kodel-ai/node-client";
+
+import type { ActionAnswer, Me, StartResultView, TaskRow, TasksLoad } from "@kodel-ai/node-client";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { useClient } from "./context";
+import { useDraft } from "./draft";
 import { Icon } from "./icons";
-import { Markdown } from "./md";
+import { Picker } from "./picker";
+import { PLAIN_TEXT } from "./prompt";
 import { Fold, Modal, TextBox } from "./ui";
 
 type Notify = (text: string, ok: boolean) => void;
@@ -54,8 +48,8 @@ function NewTaskSheet(props: {
   notify: Notify;
 }) {
   const api = useClient();
-  const [title, setTitle] = useState("");
-  const [body, setBody] = useState("");
+  const [title, setTitle] = useDraft("new-task.title", "", (v) => v === "");
+  const [body, setBody] = useDraft("new-task.body", "", (v) => v === "");
   const [priority, setPriority] = useState<string | undefined>();
   const [busy, setBusy] = useState(false);
   const save = async () => {
@@ -68,6 +62,8 @@ function NewTaskSheet(props: {
         ...(priority === undefined ? {} : { priority }),
       });
       props.notify(`Created ${key}`, true);
+      setTitle("");
+      setBody("");
       props.onMade(key);
     } catch (e) {
       props.notify((e as Error).message, false);
@@ -96,6 +92,7 @@ function NewTaskSheet(props: {
       }
     >
       <input
+        {...PLAIN_TEXT}
         class="field"
         type="text"
         placeholder="Title"
@@ -123,7 +120,13 @@ function NewTaskSheet(props: {
   );
 }
 
-export function TasksTab(props: { me: Me; onMore: () => void; notify: Notify }) {
+export function TasksTab(props: {
+  me: Me;
+  onMore: () => void;
+  notify: Notify;
+  /** Opens a screen for a new task in place of the sheet (the workspace). */
+  onNew?: () => void;
+}) {
   const api = useClient();
   const [load, setLoad] = useState<TasksLoad | undefined>();
   const [query, setQuery] = useState<string | undefined>();
@@ -155,6 +158,7 @@ export function TasksTab(props: { me: Me; onMore: () => void; notify: Notify }) 
     <div class="screen">
       <header class="bar">
         <input
+          {...PLAIN_TEXT}
           ref={field}
           class={`search ${query === undefined ? "idle" : ""}`}
           type="search"
@@ -175,7 +179,7 @@ export function TasksTab(props: { me: Me; onMore: () => void; notify: Notify }) 
                 type="button"
                 class="icon-btn"
                 aria-label="New task"
-                onClick={() => setMaking(true)}
+                onClick={() => (props.onNew ? props.onNew() : setMaking(true))}
               >
                 <Icon name="plus" />
               </button>
@@ -209,12 +213,6 @@ export function TasksTab(props: { me: Me; onMore: () => void; notify: Notify }) 
         )}
       </header>
       {load === undefined ? <p class="empty">Loading…</p> : null}
-      {load?.status === "off" ? (
-        <p class="empty">
-          Tasks are off in this project. Turn them on with <code>tasks: {"{ enabled: true }"}</code>{" "}
-          in <code>.kodel/config.yaml</code>.
-        </p>
-      ) : null}
       {load?.status === "error" ? <p class="empty t-bad">{load.message}</p> : null}
       {load?.status === "ready" ? (
         rows.length === 0 ? (
@@ -265,11 +263,13 @@ export function TasksTab(props: { me: Me; onMore: () => void; notify: Notify }) 
   );
 }
 
-type StartAsk = Extract<ActionAnswer<StartResultView>, { step: "confirm" }>;
+export type StartAsk = Extract<ActionAnswer<StartResultView>, { step: "confirm" }>;
 
 /** The second question of a Start: what warns, which pipeline, which engine, and the person's yes. */
-function StartSheet(props: {
+export function StartSheet(props: {
   taskKey: string;
+  /** The task's project; absent: the open one. */
+  project?: string;
   ask: StartAsk;
   onClose: () => void;
   onAnswer: (result: StartResultView) => void;
@@ -287,11 +287,15 @@ function StartSheet(props: {
   const go = async () => {
     setBusy(true);
     try {
-      const r = await api.startTask(props.taskKey, {
-        flow: ask.flow,
-        ...(pipeline === undefined ? {} : { pipeline }),
-        ...(engine === "" ? {} : { engine }),
-      });
+      const r = await api.startTask(
+        props.taskKey,
+        {
+          flow: ask.flow,
+          ...(pipeline === undefined ? {} : { pipeline }),
+          ...(engine === "" ? {} : { engine }),
+        },
+        props.project,
+      );
       if (r.step === "done") props.onAnswer(r.result);
     } catch (e) {
       props.notify((e as Error).message, false);
@@ -327,231 +331,27 @@ function StartSheet(props: {
         <p class="muted small">Starting anyway goes past what is shown above, and nothing else.</p>
       ) : null}
       {pipelines.length > 1 ? (
-        <select
+        <Picker
           class="field"
-          aria-label="Pipeline"
+          label="Pipeline"
           value={pipeline}
-          onChange={(e) => setPipeline((e.target as HTMLSelectElement).value)}
-        >
-          {pipelines.map((p) => (
-            <option key={p} value={p}>
-              {p}
-            </option>
-          ))}
-        </select>
+          options={pipelines.map((p) => ({ value: p, label: p }))}
+          onChange={setPipeline}
+        />
       ) : null}
       {engines.length > 1 ? (
-        <select
+        <Picker
           class="field"
-          aria-label="Engine"
+          label="Engine"
           value={engine}
-          onChange={(e) => setEngine((e.target as HTMLSelectElement).value)}
-        >
-          <option value="">Engine: as the project says</option>
-          {engines.map((name) => (
-            <option key={name} value={name}>
-              {name}
-            </option>
-          ))}
-        </select>
+          options={[
+            { value: "", label: "Engine: as the project says" },
+            ...engines.map((name) => ({ value: name, label: name })),
+          ]}
+          onChange={setEngine}
+        />
       ) : null}
       {ask.note ? <p class="muted small">{ask.note}</p> : null}
     </Modal>
-  );
-}
-
-/** Back where the person came from: a run's card or the list. */
-function goBack() {
-  if (history.length > 1) history.back();
-  else location.hash = "#/tasks";
-}
-
-export function TaskScreen(props: {
-  taskKey: string;
-  sessions: Session[] | undefined;
-  me: Me;
-  now: number;
-  notify: Notify;
-  nameOf: (s: Session | undefined) => string | undefined;
-}) {
-  const api = useClient();
-  const { taskKey } = props;
-  const [slot, setSlot] = useState<CardSlot>({ status: "loading" });
-  const [comment, setComment] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [starting, setStarting] = useState<StartAsk | undefined>();
-  const read = () =>
-    api
-      .task(taskKey)
-      .then(setSlot)
-      .catch((e: Error) => setSlot({ status: "failed", message: e.message }));
-  useEffect(() => {
-    setSlot({ status: "loading" });
-    void read();
-  }, [taskKey]);
-
-  const send = async () => {
-    if (comment.trim() === "") return;
-    setBusy(true);
-    try {
-      await api.commentTask(taskKey, comment.trim());
-      setComment("");
-      props.notify("Comment saved", true);
-      await read();
-    } catch (e) {
-      props.notify((e as Error).message, false);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const card = slot.status === "ready" ? slot.card : undefined;
-  const runs = card?.runs ?? [];
-
-  const answered = (r: StartResultView) => {
-    setStarting(undefined);
-    if (r.status === "started") {
-      props.notify(`Started: run ${r.run_id}`, true);
-      location.hash = `#/run/${encodeURIComponent(r.run_id)}`;
-    } else {
-      props.notify(r.hint === undefined ? r.reason : `${r.reason}. ${r.hint}`, false);
-      void read();
-    }
-  };
-  const start = async () => {
-    setBusy(true);
-    try {
-      const r = await api.startTask(taskKey, {});
-      if (r.step === "confirm") setStarting(r);
-      else answered(r.result);
-    } catch (e) {
-      props.notify((e as Error).message, false);
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <div class="screen run">
-      <header class="bar">
-        <button type="button" class="icon-btn" aria-label="Back" onClick={goBack}>
-          <Icon name="back" />
-        </button>
-        <div class="bar-title">
-          <h1 class="small">{taskKey}</h1>
-          <span class="bar-sub">
-            {card ? [card.status, card.priority].filter(Boolean).join(" · ") : ""}
-          </span>
-        </div>
-        {props.me.canStartTask && card && card.state !== "done" ? (
-          <button type="button" class="btn primary" disabled={busy} onClick={start}>
-            Start
-          </button>
-        ) : null}
-      </header>
-      {starting ? (
-        <StartSheet
-          taskKey={taskKey}
-          ask={starting}
-          onClose={() => setStarting(undefined)}
-          onAnswer={answered}
-          notify={props.notify}
-        />
-      ) : null}
-      {slot.status === "loading" ? <p class="empty">Loading…</p> : null}
-      {slot.status === "failed" ? <p class="empty t-bad">{slot.message}</p> : null}
-      {card ? (
-        <>
-          <div class="lead">
-            <div class="lead-q">{card.title}</div>
-            <div class="lead-meta">
-              <span class={`dot dot-task-${card.state}`} /> {card.status}
-              {card.priority ? (
-                <>
-                  {" · "}
-                  <Priority p={card.priority} />
-                </>
-              ) : null}
-            </div>
-          </div>
-          {card.parent ? (
-            <a class="row" href={`#/task/${encodeURIComponent(card.parent)}`}>
-              <span class="row-main">
-                <span class="row-meta">Part of</span>
-                <span class="row-title task-key">{card.parent}</span>
-              </span>
-              <span class="chev" aria-hidden="true" />
-            </a>
-          ) : null}
-          <div class="pad">
-            {card.body ? <Markdown text={card.body} /> : <p class="muted">No description.</p>}
-          </div>
-          {runs.length > 0 ? (
-            <>
-              <div class="sub-head">
-                Runs<span>{runs.length}</span>
-              </div>
-              {runs.map((id) => {
-                const s = props.sessions?.find((x) => x.id === id);
-                return (
-                  <a key={id} class="row" href={`#/run/${encodeURIComponent(id)}`}>
-                    <span class={`dot dot-${s?.status ?? "canceled"}`} />
-                    <span class="row-main">
-                      <span class="row-title">{props.nameOf(s) ?? id}</span>
-                      <span class="row-meta">{s ? `${s.pipeline} · ${s.step}` : id}</span>
-                    </span>
-                    <span class="row-time">{s ? formatAge(props.now - s.since) : ""}</span>
-                  </a>
-                );
-              })}
-            </>
-          ) : null}
-          {card.subtasks.length > 0 ? (
-            <>
-              <div class="sub-head">
-                Subtasks<span>{card.subtasks.length}</span>
-              </div>
-              {card.subtasks.map((k) => (
-                <a key={k.key} class="row" href={`#/task/${encodeURIComponent(k.key)}`}>
-                  <span class="row-main">
-                    <span class="row-title">{k.title}</span>
-                    <span class="row-meta task-key">{k.key}</span>
-                  </span>
-                  <span class="chev" aria-hidden="true" />
-                </a>
-              ))}
-            </>
-          ) : null}
-          <div class="sub-head">
-            Comments{card.comments.length > 0 ? <span>{card.comments.length}</span> : null}
-          </div>
-          {card.comments.map((c, i) => (
-            <div key={`${i}:${c.at}`} class="comment">
-              <div class="comment-head muted">
-                {c.by ?? "someone"} · {formatAge(Math.max(0, props.now - Date.parse(c.at)))} ago
-              </div>
-              <Markdown text={c.text} />
-            </div>
-          ))}
-          {props.me.canCommentTask ? (
-            <div class="ask-box">
-              <textarea
-                rows={2}
-                value={comment}
-                placeholder="Add a comment"
-                onInput={(e) => setComment((e.target as HTMLTextAreaElement).value)}
-              />
-              <button
-                type="button"
-                class="btn primary"
-                disabled={busy || comment.trim() === ""}
-                onClick={send}
-              >
-                Save
-              </button>
-            </div>
-          ) : null}
-        </>
-      ) : null}
-    </div>
   );
 }

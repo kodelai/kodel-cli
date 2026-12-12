@@ -100,7 +100,8 @@ describe("a start that fails, and a stop", () => {
     f.feed = [
       started(1),
       {
-        v: 1,
+        v: 2,
+        id: "00000000-0000-7000-8000-000000000000",
         seq: 2,
         ts: 1_795_000_000_002,
         type: "message.person",

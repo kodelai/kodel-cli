@@ -640,7 +640,7 @@ describe("t42 a real session", () => {
       expect(started?.name).toBe(`ke-${run.runId}-1-1`.toLowerCase());
       const listed = await make([], 5_000).list();
       expect(listed.map((e) => e.name)).toContain(`ke-${run.runId}-1-1`.toLowerCase());
-      expect(listed.find((e) => e.id === started?.id)?.status.state).toBe("exited");
+      expect(listed.find((e) => e.id === started?.session_id)?.status.state).toBe("exited");
     },
     30_000,
   );
@@ -1014,12 +1014,12 @@ describe("t42 secrets and the real adapter", () => {
 describe("t42 the open run of the fixture goes on", () => {
   test("t42_v2_engine_open_run_goes_on_in_its_format", async () => {
     // AGENTS.md rule 1: an open run of a stored format goes on in its own format. The open run of
-    // `fixtures/formats/v2-engine/` waits for its engine session; a server joins it by the recorded id
+    // `fixtures/formats/v3-engine/` waits for its engine session; a server joins it by the recorded id
     // and reads its end, writing format 2 and starting nothing.
     const { cp } = await import("node:fs/promises");
     const { LocalPipelineHost } = await import("@kodel-ai/local");
     const id = "r_0mw18z17b_0uiy";
-    const from = new URL(`../../../fixtures/formats/v2-engine/${id}`, import.meta.url).pathname;
+    const from = new URL(`../../../fixtures/formats/v3-engine/${id}`, import.meta.url).pathname;
     await cp(from, join(dir, ".kodel", "runs", id), { recursive: true });
     const before = JSON.parse(
       await readFile(join(dir, ".kodel", "runs", id, "state.json"), "utf8"),
@@ -1052,8 +1052,8 @@ describe("t42 the open run of the fixture goes on", () => {
     );
     run.stop();
     const after = await run.state();
-    expect(after.v).toBe(2);
-    expect((await run.journal()).every((r) => r.v === 2)).toBe(true);
+    expect(after.v).toBe(3);
+    expect((await run.journal()).every((r) => r.v === 3)).toBe(true);
     expect(after.engineSession?.attempt ?? 0).not.toBe(1);
     expect(adapter.starts).toBe(0);
     expect(adapter.removes).toBe(0);

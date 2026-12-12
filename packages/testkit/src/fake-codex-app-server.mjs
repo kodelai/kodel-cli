@@ -141,10 +141,61 @@ const kodelEntry = (() => {
   return given === undefined ? undefined : tomlValue(given.slice("mcp_servers.kodel=".length));
 })();
 
+// kodel's server served by the holder (TASK-M4CA): Streamable HTTP, a session id kept from the first answer.
+const httpMcp = (url, headers) => {
+  let sessionId;
+  let next = 0;
+  const post = async (message) => {
+    const response = await fetch(url, {
+      method: "POST",
+      headers: {
+        ...headers,
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        ...(sessionId ? { "mcp-session-id": sessionId } : {}),
+      },
+      body: JSON.stringify(message),
+    });
+    sessionId = response.headers.get("mcp-session-id") ?? sessionId;
+    const text = await response.text();
+    if (message.id === undefined) return undefined;
+    if ((response.headers.get("content-type") ?? "").includes("text/event-stream")) {
+      for (const line of text.split("\n")) {
+        if (!line.startsWith("data:")) continue;
+        try {
+          const data = JSON.parse(line.slice(5));
+          if (data.id === message.id) return data;
+        } catch {}
+      }
+      return { error: { message: "no answer in the stream" } };
+    }
+    try {
+      return JSON.parse(text);
+    } catch {
+      return { error: { message: `HTTP ${response.status}: ${text.slice(0, 200)}` } };
+    }
+  };
+  return {
+    request: (method, params) => post({ jsonrpc: "2.0", id: ++next, method, params }),
+    notify: (method) => post({ jsonrpc: "2.0", method }),
+  };
+};
+
 // ── the kodel server, as codex starts an MCP server: its command and argv, a reduced environment and its `env`
 let server;
 const callKodel = async (name, args) => {
   if (!config.mcp) return {};
+  if (server === undefined && kodelEntry?.url) {
+    const token = process.env[kodelEntry.bearer_token_env_var ?? ""] ?? "";
+    const http = httpMcp(kodelEntry.url, { authorization: `Bearer ${token}` });
+    server = { child: undefined, request: http.request };
+    await http.request("initialize", {
+      protocolVersion: "2025-06-18",
+      capabilities: {},
+      clientInfo: { name: "fake-codex", version: config.version },
+    });
+    await http.notify("notifications/initialized");
+  }
   if (server === undefined) {
     if (!kodelEntry) throw new Error("no kodel server in -c mcp_servers.kodel");
     const env = {};
@@ -540,6 +591,10 @@ const handle = async (message) => {
       return;
     case "config/read": {
       log({ event: "config_read", params });
+      if (config.configReadFails === true) {
+        refuse("config/read failed");
+        return;
+      }
       const servers = Object.fromEntries(
         (config.foreignServers ?? []).map((name) => [name, { command: "foreign", args: [] }]),
       );
@@ -689,7 +744,7 @@ http.listen(0, "127.0.0.1", () => {
 });
 const finish = () => {
   log({ event: "end" });
-  if (server) server.child.kill();
+  if (server?.child) server.child.kill();
   process.exit(0);
 };
 process.on("SIGTERM", finish);

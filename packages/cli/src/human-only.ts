@@ -6,20 +6,26 @@
  * not refused the word, and it cannot be opened without a terminal.
  */
 import { AGENT_HUMAN_COMMANDS } from "./agent-commands";
+import { CONNECTOR_HUMAN_COMMANDS } from "./connector-commands";
+import { PLUGIN_HUMAN_COMMANDS } from "./plugin-commands";
 
 export const HUMAN_ONLY_COMMANDS: readonly string[] = [
   "gate",
+  "answer",
   "resume",
   "migrate",
   "ack",
   "seal",
+  "run stop",
   "run cancel",
+  "run link",
   "pipeline changes apply",
   "pipeline changes discard",
   "pipeline changes restore",
   "pipeline proposals apply",
   "pipeline proposals discard",
   "task approve",
+  "task publish",
   "web pair",
   "web revoke",
   "web token add",
@@ -27,7 +33,18 @@ export const HUMAN_ONLY_COMMANDS: readonly string[] = [
   "daemon stop",
   "project add",
   "project rm",
-  "project serve",
+  "project pause",
+  "project resume",
+  "workspace rm",
+  "workspace add-repo",
+  "port link",
+  "port close",
+  "port share",
+  "port unshare",
+  "project repo add",
+  "project repo rm",
+  ...PLUGIN_HUMAN_COMMANDS,
+  ...CONNECTOR_HUMAN_COMMANDS,
   ...AGENT_HUMAN_COMMANDS,
 ];
 

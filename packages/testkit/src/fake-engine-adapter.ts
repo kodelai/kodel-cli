@@ -21,7 +21,12 @@ import {
   type EngineStart,
   spawnEngine,
 } from "@kodel-ai/local";
-import { type SdkCapabilities, sdkCapabilities } from "@kodel-ai/pipeline-core";
+import {
+  type Effort,
+  type ModelChoice,
+  type SdkCapabilities,
+  sdkCapabilities,
+} from "@kodel-ai/pipeline-core";
 
 export type FakeEngineStep =
   /** Streamed text of the turn's message. */
@@ -42,6 +47,8 @@ export type FakeEngineStep =
   | { kind: "unknown"; why?: string }
   | { kind: "usage"; windows: { name: string; used: number; resets_at?: number }[] }
   | { kind: "error"; message: string }
+  /** Any event the adapter would say, as it is: a turn end in the middle of the steps, background work, a turn begun. */
+  | { kind: "event"; event: EngineEvent }
   | { kind: "wait"; ms: number }
   /** Waits until the turn is interrupted. */
   | { kind: "hang" }
@@ -64,6 +71,8 @@ export interface FakeEngineScript {
   readyMs?: number;
   engineVersion?: string;
   capabilities?: Partial<SdkCapabilities>;
+  /** The models it offers (with `capabilities.setModel`). */
+  models?: ModelChoice[];
   /** One per turn, in order. */
   turns?: FakeEngineTurn[];
   /** Every turn past `turns`; by default a call of kodel and a short message. */
@@ -82,6 +91,8 @@ export type FakeEngineCall =
   | { kind: "send"; text: string }
   | { kind: "steer"; text: string; taken: boolean }
   | { kind: "interrupt" }
+  | { kind: "model"; model: string }
+  | { kind: "effort"; effort: Effort }
   | { kind: "end" };
 
 const DEFAULT_TURN: FakeEngineTurn = {
@@ -225,6 +236,9 @@ export class FakeEngineAdapter implements EngineAdapter {
           case "error":
             emit({ type: "error", message: step.message });
             break;
+          case "event":
+            emit(step.event);
+            break;
           case "wait":
             await Promise.race([
               sleep(step.ms),
@@ -265,6 +279,7 @@ export class FakeEngineAdapter implements EngineAdapter {
         nativeId,
         ...(script.observed ? { observed: true } : {}),
         ...(script.engineVersion !== undefined ? { engineVersion: script.engineVersion } : {}),
+        ...(script.models !== undefined ? { models: script.models } : {}),
       };
     })();
 
@@ -289,6 +304,8 @@ export class FakeEngineAdapter implements EngineAdapter {
         interrupted = true;
         abort?.();
       },
+      setModel: (model: string) => record({ kind: "model", model }),
+      setEffort: (effort: Effort) => record({ kind: "effort", effort }),
       end: () => {
         record({ kind: "end" });
         if (!gone) child.kill("SIGTERM");

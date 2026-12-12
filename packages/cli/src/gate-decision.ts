@@ -21,15 +21,23 @@ import { plain } from "./plain";
 /** How long a command (or the UI at quit) stays for the work a decision led into. */
 export const WORK_WAIT_MS = 30 * 60_000;
 
-/** A refusal in words for the person. `needs_reason`: the UI answers it by asking for one. */
+/**
+ * A refusal in words for the person. `needs_reason`: the UI answers it by asking for one.
+ * `comments_undecided`: an approval of a step with comments that does not say what becomes of them;
+ * the UI asks the person (`comments` is what they are asked about).
+ */
 export class DecisionRefused extends Error {
   constructor(
     message: string,
-    readonly code?: "needs_reason",
+    readonly code?: "needs_reason" | "comments_undecided",
+    readonly comments?: { csv: string; count: number },
   ) {
     super(message);
   }
 }
+
+/** What an approval does with the comments recorded at the step. */
+export type CommentsChoice = "carry" | "drop";
 
 /** The part of a run the decisions need; `LocalRun` fits it. */
 export interface DecisionRun {
@@ -41,6 +49,8 @@ export interface DecisionRun {
   gateResults(node: string): Promise<{ csv: string; count: number } | undefined>;
   /** The attachments the run keeps, on a host that keeps them (T-45). */
   gateAttachments?(node: string): Promise<GateAttachments>;
+  /** The commit the run's worktree is at; none without a repository or a commit. */
+  head?(): Promise<string | undefined>;
   decideHuman(
     node: string,
     decision: "approved" | "rejected",
@@ -50,6 +60,10 @@ export interface DecisionRun {
     seen?: { attachments: string | undefined },
     /** Over the node's local socket: the journal marks it (`decided_via`). */
     source?: DecidedVia,
+    /** What an approval does with the comments recorded at the step; needed when there are some. */
+    comments?: CommentsChoice,
+    /** The commit the person was shown; an approval keeps it for a `merge` that names the step. */
+    head?: string,
   ): Promise<Decision>;
   /** `warning`: the session of an engine step whose outcome was unknown could not be judged. */
   resume(node?: string, source?: DecidedVia): Promise<Decision & { warning?: string }>;
@@ -84,6 +98,10 @@ export interface GateInput {
   ignorePendingChange?: boolean;
   /** The command names its flag in a refusal; the screen has none to name. */
   offerIgnore?: boolean;
+  /** What an approval does with the comments recorded at the step; asked for when there are some. */
+  comments?: CommentsChoice;
+  /** The commit the person was shown (the head of the pull request), recorded with the decision. */
+  head?: string;
 }
 
 export interface PreparedGate {
@@ -96,10 +114,14 @@ export interface PreparedGate {
   /** What the person is shown, to be compared at the write. */
   found: ChangeReport;
   comments: { csv: string; count: number } | undefined;
+  /** What the approval does with `comments`, when there are some. */
+  commentsChoice: CommentsChoice | undefined;
   /** The attachments the person is shown; an approval is held against their fingerprint. */
   attachments: GateAttachments | undefined;
   /** The root of the checkout that made the run, when it is not this one. */
   foreign: string | undefined;
+  /** The commit the person was shown, recorded with the decision. */
+  head?: string;
 }
 
 export async function prepareGateDecision(
@@ -133,19 +155,35 @@ export async function prepareGateDecision(
   // and approving needs one more yes. "Nothing changed" is only ever shown when the engine really
   // compared the files.
   const found = await run.changesSinceGate(node);
-  // What the agent recorded as the person's comments goes back with a rejection, so it is shown
-  // before the person confirms: the agent's wording, not necessarily theirs.
-  const comments = input.decision === "reject" ? await run.gateResults(node) : undefined;
-  if (input.decision === "reject" && !input.reason && !comments) {
+  // What the agent recorded as the person's comments goes back with a rejection, or on with an
+  // approval that carries them, so it is shown before the person confirms: the agent's wording, not
+  // necessarily theirs. An approval says what becomes of them; nothing chooses for the person.
+  const recorded = await run.gateResults(node);
+  if (input.decision === "reject" && !input.reason && !recorded) {
     throw new DecisionRefused('a rejection needs a reason: --reason "..."', "needs_reason");
   }
+  if (input.decision === "approve" && recorded && input.comments === undefined) {
+    throw new DecisionRefused(
+      `${recorded.count} comment(s) were recorded at "${plain(node)}": say whether they go to the next step (--with-comments) or are dropped (--drop-comments)`,
+      "comments_undecided",
+      recorded,
+    );
+  }
+  const comments =
+    input.decision === "reject" || (recorded && input.comments === "carry") ? recorded : undefined;
+  const commentsChoice = input.decision === "approve" && recorded ? input.comments : undefined;
   const attachments = await run.gateAttachments?.(node);
   const verb = input.decision === "approve" ? "Approve" : "Reject";
   const questions = [
     [
       gateChangesText(found),
       gateAttachmentsText(attachments, run.runId),
-      comments ? gateCommentsText(comments) : undefined,
+      comments
+        ? gateCommentsText(comments, input.decision === "approve" ? "carry" : "reject")
+        : undefined,
+      recorded && commentsChoice === "drop"
+        ? `${recorded.count} comment(s) recorded at this step will be dropped.`
+        : undefined,
       `${verb} "${plain(node)}" of run ${plain(run.runId)}?`,
     ]
       .filter((part): part is string => part !== undefined)
@@ -157,6 +195,9 @@ export async function prepareGateDecision(
     );
   }
   const foreign = await run.foreignRoot?.().catch(() => undefined);
+  // An approval is of the commit the person saw: a page names it; the command and the terminal approve the commit
+  // the run is at now. A commit that moved since the page was drawn is refused, so the person looks again.
+  const head = input.decision === "approve" ? await headToApprove(run, input.head) : input.head;
   return {
     runId: run.runId,
     decision: input.decision,
@@ -164,11 +205,53 @@ export async function prepareGateDecision(
     attempt: visit.attempt,
     questions,
     found,
-    comments,
+    comments: recorded,
+    commentsChoice,
     attachments,
     foreign,
+    ...(head === undefined ? {} : { head }),
   };
 }
+
+/** The commit an approval records: the one the person was shown, while the run is still at it; else the run's own. */
+async function headToApprove(
+  run: DecisionRun,
+  shown: string | undefined,
+): Promise<string | undefined> {
+  const now = await currentHead(run, shown);
+  if (shown !== undefined && now !== undefined && shown !== now) {
+    throw new DecisionRefused(movedText(shown, now));
+  }
+  return shown ?? now;
+}
+
+/**
+ * The run's commit now, for an approval. Fail closed: a head that cannot be read, or that is gone while the
+ * person was shown one, cannot be compared with what they saw, so the approval is refused rather than
+ * recorded unchecked.
+ */
+async function currentHead(
+  run: DecisionRun,
+  shown: string | undefined,
+): Promise<string | undefined> {
+  if (!run.head) return undefined;
+  let now: string | undefined;
+  try {
+    now = await run.head();
+  } catch {
+    // Nothing was shown, so there is nothing to tie the approval to: the state's own checks decide.
+    if (shown === undefined) return undefined;
+    throw new DecisionRefused(HEAD_UNREADABLE);
+  }
+  if (shown !== undefined && now === undefined) throw new DecisionRefused(HEAD_UNREADABLE);
+  return now;
+}
+
+const HEAD_UNREADABLE =
+  "the run's commit could not be read, so the approval cannot be tied to the commit you saw: look again";
+
+const movedText = (shown: string, now: string): string =>
+  `the run's commit moved since you looked (you saw ${shown.slice(0, 12)}, it is now at ${now.slice(0, 12)}): look again`;
 
 const isShared = (report: ChangeReport) => report.kind === "changes" && report.note !== undefined;
 
@@ -205,6 +288,8 @@ export async function commitGateDecision(
     undefined,
     approving ? { attachments: prepared.attachments?.fingerprint } : undefined,
     options.source,
+    prepared.commentsChoice,
+    prepared.head,
   );
 }
 
@@ -214,6 +299,11 @@ async function recheckGate(
   reason: string | undefined,
 ): Promise<void> {
   const state = await run.state();
+  if (prepared.decision === "approve" && prepared.head !== undefined) {
+    const now = await currentHead(run, prepared.head);
+    if (now !== undefined && now !== prepared.head)
+      throw new DecisionRefused(movedText(prepared.head, now));
+  }
   const visit = state.active.find((v) => v.node === prepared.node && v.phase === "human");
   if (!visit || visit.attempt !== prepared.attempt) {
     throw new DecisionRefused(
@@ -221,18 +311,17 @@ async function recheckGate(
     );
   }
   await refuseWhilePending(run, false, false);
-  if (prepared.decision === "reject") {
-    const now = await run.gateResults(prepared.node);
-    if (!reason && !now) {
-      throw new DecisionRefused(
-        "the comments recorded at this step are gone and no reason was given; look again",
-      );
-    }
-    if (now?.csv !== prepared.comments?.csv) {
-      throw new DecisionRefused(
-        "the comments recorded at this step changed while you were reading; look again",
-      );
-    }
+  const comments = await run.gateResults(prepared.node);
+  if (prepared.decision === "reject" && !reason && !comments) {
+    throw new DecisionRefused(
+      "the comments recorded at this step are gone and no reason was given; look again",
+    );
+  }
+  // An approval too: what it carries on or drops is what was shown.
+  if (comments?.csv !== prepared.comments?.csv) {
+    throw new DecisionRefused(
+      "the comments recorded at this step changed while you were reading; look again",
+    );
   }
   const now = await run.changesSinceGate(prepared.node);
   if (prepared.found.kind === "changes" && now.kind !== "changes") {
@@ -268,6 +357,11 @@ export interface PreparedResume {
   /** The paused step. */
   node: string;
   question: string;
+  /**
+   * The resume lifts a stop after the step: every step the run holds after (`stop` pauses), none when
+   * no step had settled yet and only the mark goes.
+   */
+  stop?: string[];
 }
 
 export async function prepareResume(run: DecisionRun, input: ResumeInput): Promise<PreparedResume> {
@@ -280,6 +374,20 @@ export async function prepareResume(run: DecisionRun, input: ResumeInput): Promi
   }
   await refuseWhilePending(run, input.ignorePendingChange === true, input.offerIgnore !== false);
   const state = await run.state();
+  const stop = liftsStop(state, input.node);
+  if (stop !== undefined) {
+    const named = stop.length === 0 ? "" : ` after "${stop.map(plain).join('", "')}"`;
+    return {
+      runId: run.runId,
+      argNode: input.node,
+      node: stop[0] ?? input.node ?? "",
+      stop,
+      question:
+        stop.length === 0
+          ? `Run ${run.runId} is marked to stop after its current step. Take the mark off and let it go on?`
+          : `Run ${run.runId} stopped${named}, as it was asked to. Let it go on?`,
+    };
+  }
   if (state.pauses.length === 0 || (state.status !== "running" && state.status !== "paused")) {
     throw new DecisionRefused(`run ${run.runId} is not paused`);
   }
@@ -303,6 +411,22 @@ export async function prepareResume(run: DecisionRun, input: ResumeInput): Promi
   };
 }
 
+/**
+ * The steps a resume lifts a stop after, when it lifts one: the run is marked to stop after its step
+ * and the person names no pause but a `stop` one (or none, when every pause is one). `undefined`: an
+ * ordinary resume.
+ */
+export function liftsStop(state: RunState, node: string | undefined): string[] | undefined {
+  if (state.stopAfterStep === undefined) return undefined;
+  if (state.status !== "running" && state.status !== "paused") return undefined;
+  const stops = state.pauses.filter((p) => p.reason === "stop");
+  const lifts =
+    node === undefined
+      ? state.pauses.every((p) => p.reason === "stop")
+      : stops.some((p) => p.node === node);
+  return lifts ? [...new Set(stops.map((p) => p.node))] : undefined;
+}
+
 export async function commitResume(
   run: DecisionRun,
   prepared: PreparedResume,
@@ -320,7 +444,11 @@ export async function commitResume(
     if (state.status !== "running" && state.status !== "paused") {
       throw new DecisionRefused(`run ${run.runId} is not paused any more; look again`);
     }
-    if (!state.pauses.some((p) => p.node === prepared.node)) {
+    if (prepared.stop !== undefined) {
+      if (state.stopAfterStep === undefined) {
+        throw new DecisionRefused(`run ${run.runId} is no longer marked to stop; look again`);
+      }
+    } else if (!state.pauses.some((p) => p.node === prepared.node)) {
       throw new DecisionRefused(
         `run ${run.runId} is no longer paused at "${plain(prepared.node)}"; look again`,
       );

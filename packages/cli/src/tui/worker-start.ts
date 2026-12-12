@@ -4,7 +4,7 @@
  * (the decision read again from the journal, then the launcher). A person's acts, reached only from the
  * confirmed questions of the screen; nothing here is agent-callable.
  */
-import type { LocalRun } from "@kodel-ai/local";
+import { DEFAULT_WORKER_ENGINE, type LocalRun } from "@kodel-ai/local";
 import type { Caller } from "@kodel-ai/pipeline-core";
 import {
   ChoiceNeeded,
@@ -56,6 +56,7 @@ export interface StartHost {
     caller: Caller;
     origin?: RunOrigin;
     committed_only?: boolean;
+    driver_engine?: string;
   }): Promise<{
     status: "started" | "reused" | "terminal";
     run: { runId: string };
@@ -162,6 +163,7 @@ export async function launchRun(input: LaunchRunInput): Promise<StartResult & { 
       ...(input.taskKey === undefined ? {} : { task_key: input.taskKey }),
       caller: input.caller,
       ...(input.started === undefined ? {} : { origin: { ...input.started } }),
+      driver_engine: input.engine ?? DEFAULT_WORKER_ENGINE,
     });
   } catch (error) {
     if (error instanceof ChoiceNeeded) {

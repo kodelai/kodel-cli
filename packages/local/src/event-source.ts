@@ -31,11 +31,12 @@ import {
   type RunTaskLink,
   runIdTime,
   runStartedId,
+  type SessionEvent,
   type SessionListEntry,
   shortId,
   type Task,
 } from "@kodel-ai/pipeline-core";
-import type { ServeWorkerView } from "@kodel-ai/pipeline-core/serve";
+import { idleSinceOf, type ServeWorkerView } from "@kodel-ai/pipeline-core/serve";
 import {
   type EventHint,
   type EventHints,
@@ -102,7 +103,11 @@ export function processesVisible(view: Pick<ProcessView, "rows"> = systemProcess
  * they are not asked for, and the type does not let them in.
  */
 export function sessionAgents(deps: {
-  sessions: { list(): Promise<SessionListEntry[]> };
+  /** `feed`: an sdk session's events, to tell a live agent that waits for a message (`idleSince`). */
+  sessions: {
+    list(): Promise<SessionListEntry[]>;
+    feed?(id: string, from?: number): Promise<SessionEvent[]>;
+  };
   /** The run a session name stands for (`kw-<run>`, `kw-<run>-d<seq>`); nothing for another name. */
   runOf(name: string): string | undefined;
   /** The records of one run as one worker (`workerStatusOf`). */
@@ -132,8 +137,18 @@ export function sessionAgents(deps: {
       for (const [run, entries] of byRun) {
         const status = deps.statusOf(entries);
         if (status === undefined) continue;
-        const problem = entries.find((entry) => entry.id === status.id)?.problem;
-        workers.set(run, { ...status, ...(problem === undefined ? {} : { problem }) });
+        const entry = entries.find((e) => e.id === status.id);
+        const problem = entry?.problem;
+        // A live sdk session that ended its turn waits for a message: its run may wait for the person.
+        const idleSince =
+          status.state === "running" && entry?.mode === "sdk" && deps.sessions.feed !== undefined
+            ? idleSinceOf(await deps.sessions.feed(status.id).catch(() => []))
+            : undefined;
+        workers.set(run, {
+          ...status,
+          ...(idleSince === undefined ? {} : { idleSince }),
+          ...(problem === undefined ? {} : { problem }),
+        });
       }
       return { workers, ...(blind === undefined ? {} : { blind }) };
     },
@@ -167,7 +182,7 @@ export interface EventSourceDeps {
   host: SourceHost;
   /** The tracker, when tasks are on. Without it the tracker is not a blind part: there is none. */
   tasks?: Pick<ServeTasksPort, "list" | "get">;
-  /** The kind of the tracker's adapter (`tasks.adapter`). Only `local` is read at every look. */
+  /** The kind of the project's task sources (`tasks.sources`), `several` for mixed ones. Only `local` is read at every look. */
   trackerKind?: string;
   /** The session records. Without it the agents are a part this reader does not watch. */
   agents?: EventAgentsPort;
@@ -259,7 +274,7 @@ export function createEventSource(deps: EventSourceDeps): EventSource {
   let known: { n: Set<string>; h: number } | undefined;
   let looked = false;
   let lookAt = 0;
-  let link: { asks: boolean; linked: boolean } | undefined;
+  let link: { asks: boolean; linked: boolean; manual: readonly string[] } | undefined;
   let proposals: { facts: MonitorFact[]; off?: string } = { facts: [] };
   let tracker: { state: MonitorPartState; off?: string; readAt?: number } = {
     state: { read: tasks === undefined ? "full" : "none", facts: [] },
@@ -540,11 +555,24 @@ export function createEventSource(deps: EventSourceDeps): EventSource {
         const key = run.taskKey;
         if (key === undefined) continue;
         const failed = run.status === "failed";
-        if (!failed && !(run.status === "completed" && link?.asks === true)) continue;
+        const manual = link?.manual ?? [];
+        if (
+          !failed &&
+          !(run.status === "completed" && (link?.asks === true || manual.length > 0))
+        ) {
+          continue;
+        }
         const time = runIdTime(run.runId) ?? 0;
         if (failed && (newest.get(key) ?? 0) > time) continue;
         const task = await taskOf(key);
         if (task === undefined || task.state === "done") continue;
+        if (
+          !failed &&
+          link?.asks !== true &&
+          !(task.source !== undefined && manual.includes(task.source))
+        ) {
+          continue;
+        }
         if (failed) {
           // The task's own list knows a run this store does not have (another machine, a removed folder).
           if (task.runs.some((runId) => (runIdTime(runId) ?? 0) > time)) continue;
@@ -611,7 +639,12 @@ export function createEventSource(deps: EventSourceDeps): EventSource {
 
     if (link === undefined) {
       const found = await host.taskLink?.().catch(() => undefined);
-      link = { linked: found !== undefined, asks: found?.mode === "ask" };
+      link = {
+        linked: found !== undefined,
+        asks: found?.mode === "ask",
+        // the sources whose tasks the engine leaves open for the person, whatever the mode
+        manual: found === undefined || found.mode === "disabled" ? [] : (found.manualSources ?? []),
+      };
     }
     const named = new Set(typeof part === "object" ? (part.runs ?? []) : []);
     const first = !looked;

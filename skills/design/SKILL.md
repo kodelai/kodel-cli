@@ -26,6 +26,11 @@ written in `pipeline_docs`, and this skill only starts it. Use only the `pipelin
 5. Choose a profile (for a project with no commands to run, the `minimal` form, as `pipeline-design`
    says), start from the matching complete pipeline in `examples`, and change its
    commands, `paths` and prompts for this project. Remove a step only for a reason you can state.
+   Propose the review of a change and the critique of a plan as checks of `kind: agent` on the node
+   that does the work (the plan, the implementation), with `carry_findings: true`, as the `checks`
+   topic describes. Give the reviewer another engine than the one that drives the run when one is
+   installed (check with `which codex`, `which claude`, `which opencode`); otherwise the same engine
+   with another `model`. Say which you chose in the summary.
 6. Call `pipeline_propose_change` without `run_id`. In `summary` list every assumption: the commands
    you found, the profile, the steps you left out.
 7. Tell the person what you proposed and why, what to look at, and the command that accepts it, named in

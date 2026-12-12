@@ -88,9 +88,18 @@ const ROWS: Record<string, { touches: boolean; args: (runId: string) => Record<s
       touches: true,
       args: (run_id) => ({ run_id, category: "other", message: "a remark" }),
     },
+    pipeline_ask: {
+      touches: true,
+      args: (run_id) => ({ run_id, message: "which way?" }),
+    },
     pipeline_propose_change: {
       touches: true,
       args: () => ({ pipeline: DEMO.replace("name: demo", "name: other"), summary: "s" }),
+    },
+    // A plugin is proposed to the node (TASK-YX58), not written in the project's store.
+    pipeline_propose_plugin: {
+      touches: false,
+      args: () => ({ kind: "tools", idea: "an idea", why: "a reason" }),
     },
   };
 

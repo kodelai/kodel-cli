@@ -3,6 +3,7 @@
  * and tracker, the fake launcher): what the journal records comes from the path of the call, `force`
  * goes past warnings only, and the answers are the contract's.
  */
+
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -14,6 +15,8 @@ import { invokeManagerTool } from "@kodel-ai/pipeline-core/mcp";
 import { managerPorts } from "../src/manager-ports";
 import type { ManualServe } from "../src/manual-start";
 import { FakeLauncher } from "./fake-launcher";
+import { limited } from "./limits";
+import { writeKdlTasksSync } from "./task-settings";
 
 const pipelineText = (name: string) =>
   [
@@ -42,13 +45,11 @@ function repo(pipelines: string[]) {
   for (const name of pipelines) {
     writeFileSync(join(dir, ".kodel", "pipelines", `${name}.yaml`), pipelineText(name));
   }
-  writeFileSync(
-    join(dir, ".kodel", "config.yaml"),
-    "worktree:\n  mode: off\ntasks:\n  enabled: true\n  adapters:\n    local:\n      prefix: KDL\n",
-  );
+  writeFileSync(join(dir, ".kodel", "config.yaml"), "worktree:\n  mode: off\n");
   writeFileSync(join(dir, ".gitignore"), ".kodel/runs\n.kodel/worktrees\n");
   git("add", "-A");
   git("commit", "-q", "-m", "initial");
+  writeKdlTasksSync(dir);
 }
 
 beforeEach(() => repo(["one"]));
@@ -58,7 +59,6 @@ afterEach(() => {
 
 async function tracker(): Promise<TaskService> {
   const opened = await openTaskService({ storeRoot: join(dir, ".kodel") });
-  if (!opened) throw new Error("tasks are off");
   return opened.service;
 }
 
@@ -74,7 +74,7 @@ function manager(
   over: { platform?: string; serve?: ManualServe; keys?: boolean } = {},
 ): ManagerHost {
   const host = new LocalPipelineHost({ root: dir, heartbeatMs: 0, environment: {} });
-  const serve: ManualServe = over.serve ?? { max_workers: 9, max_runs: 9, start: [] };
+  const serve: ManualServe = over.serve ?? limited(9, 9);
   return {
     agentKeys: async () => ({
       start_task: over.keys !== false,
@@ -143,7 +143,7 @@ describe("mstart the manager's acting tools on the real path", () => {
     const second = await seed("Second");
     const launcher = new FakeLauncher();
     const tasks = await tracker();
-    const host = manager(launcher, tasks, { serve: { max_workers: 1, max_runs: 1, start: [] } });
+    const host = manager(launcher, tasks, { serve: limited(1, 1) });
     expect(await call(host, "manager_start_task", { key: first })).toMatchObject({
       started: true,
     });

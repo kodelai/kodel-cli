@@ -132,10 +132,6 @@ describe("vakc the event source over real runs", () => {
         part: "runs",
       }),
     ]);
-    // The open run of format 1 is read through its codec like any other.
-    expect(of(events, "gate", states.runs.v1)).toEqual([
-      expect.objectContaining({ node_slug: "approve", attempt: 1 }),
-    ]);
     expect(of(events, "paused", states.runs.paused)).toEqual([
       expect.objectContaining({
         id: factId(

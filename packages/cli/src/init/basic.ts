@@ -7,20 +7,17 @@ import { basename, join, resolve } from "node:path";
 import { generateProjectId, linesToAdd } from "@kodel-ai/local";
 
 export interface BasicConfigOptions {
-  tasks: boolean;
   /** `home` writes `storage: home` and a new `project_id`; `project` writes neither. */
   storage: "home" | "project";
   /** The random source of the `project_id`; for tests. */
   random?: (size: number) => Buffer;
 }
 
-export function configText(tasks: boolean, storageLines: string[]): string {
+export function configText(storageLines: string[]): string {
   return [
     "# The Kodel project config. Every key is optional.",
     "version: 1",
     ...storageLines,
-    "tasks:",
-    `  enabled: ${tasks}`,
     "",
   ].join("\n");
 }
@@ -36,7 +33,7 @@ export function newConfigText(
 ): string {
   const projectId = generateProjectId(basename(resolve(root)), options.random);
   const storageLines = options.storage === "home" ? linesToAdd(projectId).split("\n") : [];
-  return configText(options.tasks, storageLines);
+  return configText(storageLines);
 }
 
 const lstatOrNothing = (path: string) =>

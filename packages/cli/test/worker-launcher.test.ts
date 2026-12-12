@@ -85,6 +85,7 @@ import {
   workerServedTools,
 } from "../src/worker-factory";
 import {
+  type PreflightInput,
   type StartInput,
   WORKER_TERMINAL_TIMEOUT_MS,
   WORKER_TIMEOUT_MS,
@@ -101,6 +102,7 @@ import {
   workerStatusOf,
 } from "../src/worker-launcher-session";
 import { FakeLauncher } from "./fake-launcher";
+import { writeKdlTasks } from "./task-settings";
 
 const UUID = "7f3b2a9c-1d4e-4f6a-9b8c-0d1e2f3a4b5c";
 const OTHER = "11111111-2222-4333-8444-555555555555";
@@ -363,6 +365,8 @@ describe("task_9pns the claude profile", () => {
       "worker",
       "--no-decisions",
       "--no-wait-hint",
+      "--run",
+      RUN,
     ]);
     expect(mcp.mcpServers.kodel.env).toEqual({ KODEL_STATE_DIR: "/home/u/state" });
     // Without `KODEL_STATE_DIR` in the TUI's environment the server gets none.
@@ -498,6 +502,7 @@ describe("task_9pns the claude profile", () => {
         "resume",
         "migrate",
         "run cancel",
+        "run link",
         "pipeline changes apply",
         "pipeline changes discard",
         "pipeline changes restore",
@@ -729,7 +734,7 @@ describe("task_9pns the session launcher over the scripted adapter", () => {
   test("task_9pns_preflight_refuses_before_any_run_and_an_unreadable_probe_lets_the_start_go_on", async () => {
     const adapter = new ScriptedSessionAdapter();
     const ok = { dialog: false, taskLink: true, pipelines: 1 };
-    const refusal = async (over: Partial<SessionLauncherDeps>, input = ok) => {
+    const refusal = async (over: Partial<SessionLauncherDeps>, input: PreflightInput = ok) => {
       const result = await createSessionWorkerLauncher(deps(adapter, over)).preflight(input);
       return result.ok ? undefined : result.reason;
     };
@@ -753,6 +758,17 @@ describe("task_9pns the session launcher over the scripted adapter", () => {
     );
     // task_9pns_preflight_refuses_before_any_run_no_pipeline
     expect(await refusal({}, { ...ok, pipelines: 0 })).toBe("no pipeline loads");
+    // A pipeline file that does not load is named, with the engine's reason.
+    expect(
+      await refusal(
+        {},
+        {
+          ...ok,
+          pipelines: 0,
+          pipelineProblem: 'feature.yaml: edge to refers to unknown node "done"',
+        },
+      ),
+    ).toBe('no pipeline loads: feature.yaml: edge to refers to unknown node "done"');
     // task_9pns_unreadable_probe_lets_the_start_go_on: a probe that fails, is late or prints no JSON.
     expect(await refusal({ exec: fakeExec(adapter, { throws: true }) })).toBeUndefined();
     expect(
@@ -798,12 +814,11 @@ const ONE = [
   "",
 ].join("\n");
 
-const CONFIG =
-  "worktree:\n  mode: off\ntasks:\n  enabled: true\n  adapters:\n    local:\n      prefix: KDL\n";
+const CONFIG = "worktree:\n  mode: off\n";
 
 let dir: string;
 const made: string[] = [];
-beforeEach(() => {
+beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), "kodel-worker-"));
   made.push(dir);
   const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, stdio: "ignore" });
@@ -816,6 +831,7 @@ beforeEach(() => {
   writeFileSync(join(dir, ".gitignore"), ".kodel/runs\n");
   git("add", "-A");
   git("commit", "-q", "-m", "initial");
+  await writeKdlTasks(dir);
 });
 afterEach(() => {
   for (const d of made.splice(0)) rmSync(d, { recursive: true, force: true });
@@ -827,7 +843,6 @@ const host = (environment: NodeJS.ProcessEnv = {}) =>
 
 async function seedTask(title = "Add a flag", body?: string): Promise<string> {
   const opened = await openTaskService({ storeRoot: storeRoot() });
-  if (!opened) throw new Error("tasks are off");
   const made_ = await opened.service.create({ title, ...(body === undefined ? {} : { body }) });
   if (!made_.ok) throw new Error("could not seed the task");
   return (made_.task as { key: string }).key;
@@ -835,7 +850,6 @@ async function seedTask(title = "Add a flag", body?: string): Promise<string> {
 
 async function taskOf(key: string) {
   const opened = await openTaskService({ storeRoot: storeRoot() });
-  if (!opened) throw new Error("tasks are off");
   const read = await opened.service.get({ key });
   if (!read.ok) throw new Error("no task");
   return read.task as { status: string; state: string; runs: string[] };
@@ -861,7 +875,6 @@ const journalOf = (runId: string) =>
 describe("t45 the start warning through a real host", () => {
   test("t45_tui_manual_start_warns_and_starts_through_the_launcher", async () => {
     const opened = await openTaskService({ storeRoot: storeRoot() });
-    if (!opened) throw new Error("tasks are off");
     const seed = async (input: Record<string, unknown>): Promise<string> => {
       const made_ = await opened.service.create({ title: "A task", ...input });
       if (!made_.ok) throw new Error(JSON.stringify(made_));
@@ -933,7 +946,7 @@ describe("task_9pns the start through a real host", () => {
   test("task_9pns_start_order_and_failures_done_task_is_refused", async () => {
     const key = await seedTask();
     const opened = await openTaskService({ storeRoot: storeRoot() });
-    await opened?.service.update({ key, status: "done" });
+    await opened.service.update({ key, status: "done" });
     const launcher = new FakeLauncher();
     const h = host();
     const opts = await options(h, launcher);
@@ -1181,6 +1194,8 @@ describe("5m9d the launcher and the worker's own server", () => {
         "worker",
         "--no-decisions",
         "--no-wait-hint",
+        "--run",
+        RUN,
       ]);
       // The allow-list is the worker's set: no history, no change of a task, no decision.
       const allowed = allowedOf(argv);
@@ -1256,7 +1271,7 @@ describe("5m9d the launcher and the worker's own server", () => {
     expect(!fromCli.ok && fromCli.reason).toContain('"pipeline_strat"');
     await refused(real.start({ runId: RUN, workdir: dir, title: "t" }));
     // A tracker that cannot be opened still only drops the task tools, as in the server.
-    setConfig("worktree:\n  mode: off\ntasks:\n  enabled: maybe\n");
+    setConfig("worktree:\n  mode: off\ntasks:\n  timeout_s: 0\n");
     const served = await workerServedTools(storeRoot());
     expect(served).toContain("pipeline_start");
     expect(served.some((name) => name.startsWith("task_"))).toBe(false);
@@ -1983,7 +1998,7 @@ describe("t47 the launcher on the profile", () => {
     expect(spec).toEqual({
       argv: terminalWorkerArgv({
         prompt: workerPrompt(RUN, "Add a flag", WORKTREE),
-        mcpConfig: workerMcpConfig({ ...self, waitCommand: workerWaitCommand(self) }),
+        mcpConfig: workerMcpConfig({ ...self, run: RUN, waitCommand: workerWaitCommand(self) }),
         allowed: workerAllowlist(SERVED),
         denied: terminal,
         sessionId: UUID,
@@ -2043,7 +2058,8 @@ describe("t47 the launcher on the profile", () => {
     const launcher = createSessionWorkerLauncher(terminalDeps(adapter, {}, "print"));
     await launcher.start({ runId: RUN, workdir: WORKTREE, title: "Add a flag" });
     const { agent, ...spec } = adapter.specs[0] ?? { agent: undefined };
-    // Byte for byte the spec of the `claude -p` worker of main (5M9D: `--role worker`); only the `agent` record is new.
+    // Byte for byte the spec of the `claude -p` worker of main (5M9D: `--role worker`, YX58: `--run`); only the
+    // `agent` record is new.
     expect(spec).toEqual({
       argv: [
         "claude",
@@ -2068,6 +2084,8 @@ describe("t47 the launcher on the profile", () => {
                 "worker",
                 "--no-decisions",
                 "--no-wait-hint",
+                "--run",
+                RUN,
               ],
               env: { KODEL_STATE_DIR: "/home/u/state" },
             },
@@ -2476,7 +2494,7 @@ describe("t47 the launcher on the profile", () => {
 });
 
 describe("t47 the default mechanism", () => {
-  test("t47_default_is_terminal_only_after_the_rule", async () => {
+  test("t47_default_is_sdk_and_a_terminal_is_chosen", async () => {
     // The serve rule knows a worker that stays alive at a wait: it holds a run place and no worker
     // place there, and its session ending at the wait is no death.
     const waiting = {
@@ -2505,9 +2523,9 @@ describe("t47 the default mechanism", () => {
         { refuseMoved: true },
       ),
     ).toEqual({ kind: "no", why: "waiting_person" });
-    // So the absent key means `terminal`: with no `engines` block at all, and with a `claude` profile
-    // that names no `worker`.
-    expect(DEFAULT_WORKER_MECHANISM).toBe("terminal");
+    // The absent key means `sdk` (a project needs nothing in its config to start an agent): with no
+    // `engines` block at all, and with a `claude` profile that names no `worker`.
+    expect(DEFAULT_WORKER_MECHANISM).toBe("sdk");
     for (const engines of [
       undefined,
       async (): Promise<UnattendedEngines> => ({ ok: true, engines: {} }),
@@ -2519,16 +2537,14 @@ describe("t47 the default mechanism", () => {
       );
       await launcher.start({ runId: RUN, workdir: WORKTREE, title: "t" });
       const spec = adapter.specs[0];
-      expect(spec?.mode).toBe("pty");
-      expect(spec?.timeoutMs).toBe(WORKER_TERMINAL_TIMEOUT_MS);
-      expect(spec?.argv).not.toContain("-p");
-      expect(spec?.agent).toEqual({ engine: "claude", session: UUID });
+      expect(spec?.mode).toBe("sdk");
+      expect(spec?.agent?.engine).toBe("claude");
     }
-    // Where no terminal runs (here, under Bun) the start is refused and spells the line to commit;
-    // with that line the worker is today's.
+    // A terminal is the person's choice: where none runs (here, under Bun) it is refused and spells the
+    // line to commit; with that line the worker is today's.
     const refused = new ScriptedSessionAdapter();
     const real = createSessionWorkerLauncher(
-      deps(refused, { engines: undefined } as Partial<SessionLauncherDeps>),
+      deps(refused, { engines: enginesOf("terminal") } as Partial<SessionLauncherDeps>),
     );
     const check = await real.preflight({ dialog: false, taskLink: true, pipelines: 1 });
     expect(check.ok ? "" : check.reason).toContain("a terminal session cannot run under Bun");
@@ -2624,9 +2640,33 @@ describe("t47 the id of a worker's conversation", () => {
     // From the records to the daemon's rule, through every layer between: the decision table of the session
     // records, `kodel agent ls --json` and its reader, the worker status and the view the daemon reads.
     const journal = [
-      { v: 2, seq: 1, ts: 1_000, event: "run_started" },
-      { v: 2, seq: 2, ts: 4_000, event: "gate_waiting", node: "g" },
-      { v: 2, seq: 3, ts: 5_000, event: "gate_decided", node: "g", decision: "approved" },
+      {
+        v: 3,
+        id: "00000000-0000-7000-8000-000000000000",
+        epoch: 1,
+        seq: 1,
+        ts: 1_000,
+        event: "run_started",
+      },
+      {
+        v: 3,
+        id: "00000000-0000-7000-8000-000000000000",
+        epoch: 1,
+        seq: 2,
+        ts: 4_000,
+        event: "gate_waiting",
+        node: "g",
+      },
+      {
+        v: 3,
+        id: "00000000-0000-7000-8000-000000000000",
+        epoch: 1,
+        seq: 3,
+        ts: 5_000,
+        event: "gate_decided",
+        node: "g",
+        decision: "approved",
+      },
     ] as Parameters<typeof decisionOf>[0];
     const waiting = journal.slice(0, 2);
     const run = (records: typeof journal, waitsForPerson = false) => ({
@@ -2789,9 +2829,33 @@ describe("t47 the id of a worker's conversation", () => {
     if (!none) throw new Error("no status");
     expect(none.sessionId).toBeUndefined();
     const journal = [
-      { v: 2, seq: 1, ts: 1_000, event: "run_started" },
-      { v: 2, seq: 2, ts: 4_000, event: "gate_waiting", node: "g" },
-      { v: 2, seq: 3, ts: 5_000, event: "gate_decided", node: "g", decision: "approved" },
+      {
+        v: 3,
+        id: "00000000-0000-7000-8000-000000000000",
+        epoch: 1,
+        seq: 1,
+        ts: 1_000,
+        event: "run_started",
+      },
+      {
+        v: 3,
+        id: "00000000-0000-7000-8000-000000000000",
+        epoch: 1,
+        seq: 2,
+        ts: 4_000,
+        event: "gate_waiting",
+        node: "g",
+      },
+      {
+        v: 3,
+        id: "00000000-0000-7000-8000-000000000000",
+        epoch: 1,
+        seq: 3,
+        ts: 5_000,
+        event: "gate_decided",
+        node: "g",
+        decision: "approved",
+      },
     ] as Parameters<typeof decisionOf>[0];
     const verdict = resumeVerdict(
       { runId: RUN, status: "running", waitsForPerson: false, marks: decisionOf(journal) },
@@ -2805,7 +2869,7 @@ describe("t47 the id of a worker's conversation", () => {
     // A `claude -p` worker record as a build before T-47 wrote it (no `agent.json`), exited at its gate.
     const fixture = join(
       import.meta.dir,
-      "../../../fixtures/session-formats/v1/worker-print-before-t47",
+      "../../../fixtures/session-formats/v2/worker-print-before-t47",
     );
     expect(readdirSync(fixture).sort()).toEqual(["session.json", "status.json"]);
     const stateBase = mkdtempSync(join(tmpdir(), "kodel-worker-old-"));
@@ -2846,8 +2910,23 @@ describe("t47 the id of a worker's conversation", () => {
     if (!status) throw new Error("no status");
     // Decided after the update: resumed, once, with that id.
     const journal = [
-      { v: 2, seq: 1, ts: 1_700_000_001_000, event: "run_started" },
-      { v: 2, seq: 2, ts: 1_700_000_050_000, event: "gate_waiting", node: "g" },
+      {
+        v: 3,
+        id: "00000000-0000-7000-8000-000000000000",
+        epoch: 1,
+        seq: 1,
+        ts: 1_700_000_001_000,
+        event: "run_started",
+      },
+      {
+        v: 3,
+        id: "00000000-0000-7000-8000-000000000000",
+        epoch: 1,
+        seq: 2,
+        ts: 1_700_000_050_000,
+        event: "gate_waiting",
+        node: "g",
+      },
     ] as Parameters<typeof decisionOf>[0];
     const view = serveWorkerOf(status);
     const run = (records: typeof journal, waitsForPerson: boolean) => ({
@@ -2864,7 +2943,9 @@ describe("t47 the id of a worker's conversation", () => {
     const decided = [
       ...journal,
       {
-        v: 2,
+        v: 3,
+        id: "00000000-0000-7000-8000-000000000000",
+        epoch: 1,
         seq: 3,
         ts: 1_700_000_900_000,
         event: "gate_decided",
@@ -3030,10 +3111,16 @@ describe("t47 one live worker a run", () => {
     await launcher.resume({ runId: RUN, workdir: WORKTREE, sessionId: UUID, decision: DECISION });
     await launcher.stop(RUN);
     expect(adapter.typed).toBe(0);
-    // Nothing in the launcher, the factory, the TUI's worker code or the daemon calls `send` at all.
+    // Nothing in the launcher, the factory, the TUI's worker code or the daemon calls `send` at all, but the
+    // host's turn to an sdk agent it drives (decision V13): never a terminal, never a person's message.
+    const launcherText = readFileSync(
+      join(import.meta.dir, "../src/worker-launcher-session.ts"),
+      "utf8",
+    );
+    const sends = launcherText.match(/\.send\??\.?\([^)]*\)/g) ?? [];
+    expect(sends).toEqual([".send(latest.id, text, { host: true })"]);
     const files = [
       "../src/worker-launcher.ts",
-      "../src/worker-launcher-session.ts",
       "../src/worker-factory.ts",
       "../src/serve-command.ts",
       "../src/tui/worker-start.ts",
@@ -3139,5 +3226,49 @@ describe("tne3n the launcher ends every agent of a canceled run", () => {
     expect(error?.message).toContain(decided);
     expect(error?.message).toContain("operation not permitted");
     expect(error?.message).not.toContain(first);
+  });
+});
+
+describe("task_6fbt the server of a session started by hand", () => {
+  /** The arguments of the kodel server of the agent the adapter was asked to start, wherever the spec carries them. */
+  const serverArgs = (spec: unknown): string[] => {
+    const text = JSON.stringify(spec);
+    const at = text.indexOf("--manual-session");
+    if (at < 0) return [];
+    return text.slice(at, at + 80).includes("--session-task")
+      ? ["--manual-session", "--session-task"]
+      : ["--manual-session"];
+  };
+
+  test("task_6fbt_a_session_by_hand_has_a_manual_server_and_the_agent_of_a_run_has_not", async () => {
+    const sdk = async () => ({
+      ok: true as const,
+      engines: { claude: { worker: "sdk" as const } },
+    });
+    const adapter = new ScriptedSessionAdapter();
+    const launcher = createSessionWorkerLauncher(deps(adapter, { engines: sdk }));
+    if (launcher.startSession === undefined) throw new Error("no startSession");
+    const worker = { title: "fix it", branch: "kodel/wabcd1234", shared: false };
+    await launcher.startSession({
+      wid: "wabcd1234",
+      workdir: "/proj/.kodel/worktrees/wabcd1234",
+      text: "fix it",
+      engine: "claude",
+      settings: { worker: "sdk" },
+      worker,
+    });
+    await launcher.startSession({
+      wid: "wabcd1235",
+      workdir: "/proj/.kodel/worktrees/wabcd1235",
+      text: "fix it",
+      engine: "claude",
+      settings: { worker: "sdk" },
+      worker: { ...worker, task: "KDL-7K3Q" },
+    });
+    await launcher.start({ runId: RUN, workdir: "/proj/.kodel/worktrees/x", title: "Add a flag" });
+    const [none, tied, run] = adapter.specs;
+    expect(serverArgs(none)).toEqual(["--manual-session"]);
+    expect(JSON.stringify(tied)).toContain('\\"--session-task\\",\\"KDL-7K3Q\\"');
+    expect(serverArgs(run)).toEqual([]);
   });
 });

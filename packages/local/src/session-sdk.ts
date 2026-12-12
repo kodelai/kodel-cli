@@ -27,25 +27,38 @@ import {
   ATTACH_PROTOCOL_VERSION,
   type AttachStream,
   type ByeMessage,
+  CARD_NOTE_BATCH_MS,
+  type CardNote,
+  type CardShow,
   capEventsLog,
+  cardNotesText,
   createFrameDecoder,
   decodeEvents,
   decodeRecord,
+  type Effort,
   EVENTS_LOG_LIMIT,
   encodeBye,
   encodeEventFrame,
   encodeNative,
+  encodeNoted,
   encodeRecord,
   encodeSdkWelcome,
   encodeSent,
+  encodeUiShown,
   eventLine,
   eventText,
   FRAME,
   type Frame,
   isFeedEvent,
+  type ModelChoice,
   type NativeLaunch,
+  type ProcessSandbox,
+  parseCardNote,
   parseHello,
   parseSend,
+  parseSetEffort,
+  parseSetModel,
+  parseUiShow,
   type RedactRule,
   redactCompleted,
   redactNativeEvent,
@@ -64,6 +77,8 @@ import { type AttachTimers, realAttachTimers } from "./attach-server";
 import { KILL_GRACE_MS } from "./command";
 import { appendAuditLine, ManagerWatcher } from "./manager-watch";
 import { descendantGroupsOf, processIdentity } from "./process-table";
+import { newUuid } from "./project-identity";
+import { createSandbox, noneSandbox } from "./sandbox";
 import { SdkWatcher, turnEndsSession, type WatchSpawner, type WatchTimers } from "./sdk-watcher";
 import type { HolderInput } from "./session-holder";
 import { ATTACH_FLUSH_MS, candidatesOf, HOLDER_SIGNALS, type HolderSignal } from "./session-pty";
@@ -87,24 +102,28 @@ import { resolveBase } from "./storage-paths";
 
 // ── the trait ───────────────────────────────────────────────────────────────
 
-type Bare<E> = E extends unknown ? Omit<E, "v" | "seq" | "ts" | "turn"> : never;
+type Bare<E> = E extends unknown ? Omit<E, "v" | "id" | "seq" | "ts" | "turn"> : never;
 
 /**
- * What an engine adapter says, normalized: an event without `v`, `seq`, `ts` and `turn` (the holder numbers them)
+ * What an engine adapter says, normalized: an event without `v`, `id`, `seq`, `ts` and `turn` (the holder numbers them)
  * and without the events only the holder makes (`session.started`, `session.status`, `turn.started`,
  * `log.truncated`, `native`). `permission.denied` here is the engine's own refusal (`by: "engine"`).
  */
-export type EngineEvent = Bare<
-  | SessionEventOf<"message.delta">
-  | SessionEventOf<"message.completed">
-  | SessionEventOf<"tool.started">
-  | SessionEventOf<"tool.output.delta">
-  | SessionEventOf<"tool.completed">
-  | SessionEventOf<"permission.denied">
-  | SessionEventOf<"turn.completed">
-  | SessionEventOf<"usage.limits">
-  | SessionEventOf<"error">
->;
+export type EngineEvent =
+  | Bare<
+      | SessionEventOf<"message.delta">
+      | SessionEventOf<"message.completed">
+      | SessionEventOf<"tool.started">
+      | SessionEventOf<"tool.output.delta">
+      | SessionEventOf<"tool.completed">
+      | SessionEventOf<"permission.denied">
+      | SessionEventOf<"turn.completed">
+      | SessionEventOf<"usage.limits">
+      | SessionEventOf<"task.started">
+      | SessionEventOf<"task.completed">
+      | SessionEventOf<"error">
+    > /** The engine begins a turn by itself (claude after its background work ends): a turn of the session when none runs. */
+  | { type: "turn.begun" };
 
 export interface EngineStart {
   /** The engine's program and arguments, as the starter built them. */
@@ -113,6 +132,9 @@ export interface EngineStart {
   env: Record<string, string>;
   permissions: SdkPermissions;
   model?: string;
+  effort?: Effort;
+  /** The engine may write nothing: its own sandbox, where it has one, is read-only on every turn. */
+  readOnly?: true;
   /** A new conversation with this id, or one to continue. */
   session?: string;
   resume?: string;
@@ -121,7 +143,42 @@ export interface EngineStart {
    * never anything a reader of the records reads.
    */
   dir?: string;
+  /**
+   * kodel's MCP server for this engine, served by the holder (TASK-M4CA): the adapter points the engine at `url`, with
+   * the token in the engine's environment under `MCP_TOKEN_ENV`, in place of the server its argv starts.
+   */
+  mcp?: { url: string; token: string };
+  /** Wraps the start in the session's sandbox (TASK-M4CA); `spawnEngine` applies it. */
+  wrap?: EngineWrap;
+  /**
+   * The port on the host's loopback that leads to a port of the engine's own loopback (a container's): the adapter of
+   * an engine that serves its protocol on a port connects there. Absent: the same port.
+   */
+  reach?: (port: number) => Promise<number>;
 }
+
+/** What the sandbox makes of one start of the engine's program. */
+export type EngineWrap = (request: {
+  argv: string[];
+  cwd: string;
+  env: Record<string, string>;
+}) => {
+  argv: string[];
+  cwd: string;
+  env: Record<string, string>;
+};
+
+/** The variable the engine finds the token of kodel's MCP endpoint in (TASK-M4CA). */
+export const MCP_TOKEN_ENV = "KODEL_MCP_TOKEN";
+
+/** Starts the HTTP endpoint of the worker's MCP server (the CLI's `startMcpBridge`). */
+export type McpBridgeStarter = (input: {
+  argv: string[];
+  env: Record<string, string>;
+  cwd: string;
+  listen: string;
+  connect: string;
+}) => Promise<{ url: string; token: string; close(): Promise<void> }>;
 
 export interface EngineReady {
   /** The id of the engine's conversation. */
@@ -130,6 +187,8 @@ export interface EngineReady {
   observed?: boolean;
   /** Only for showing (D-8). */
   engineVersion?: string;
+  /** The models a person may switch to (an engine that declares `setModel` and names them). */
+  models?: ModelChoice[];
 }
 
 export interface EngineSession {
@@ -152,6 +211,10 @@ export interface EngineSession {
    * engine is not ready.
    */
   nativeAttach?(): { argv: string[]; env: Record<string, string> } | undefined;
+  /** The model of the turns from the next one on (only where the adapter declares `setModel`). */
+  setModel?(model: string): void;
+  /** The effort of the turns from the next one on (only where the adapter declares `setEffort`). */
+  setEffort?(effort: Effort): void;
   /** Asks the engine to end (it closes its input, say). The holder signals the group after a grace. */
   end(): void;
 }
@@ -199,15 +262,21 @@ export type EngineAdapters = Readonly<Record<string, () => EngineAdapter>>;
  * session's mark in its environment. Resolves when it runs.
  */
 export const spawnEngine = (
-  request: Pick<EngineStart, "argv" | "cwd" | "env">,
+  request: Pick<EngineStart, "argv" | "cwd" | "env" | "wrap">,
   stdio: ("pipe" | "ignore")[] = ["pipe", "pipe", "pipe"],
 ): Promise<ChildProcess> =>
   new Promise((resolve, reject) => {
     let child: ChildProcess;
     try {
-      child = spawn(request.argv[0] as string, request.argv.slice(1), {
+      const plain = {
+        argv: request.argv,
         cwd: request.cwd,
         env: { ...request.env, KODEL_ENGINE: "1" },
+      };
+      const run = request.wrap === undefined ? plain : request.wrap(plain);
+      child = spawn(run.argv[0] as string, run.argv.slice(1), {
+        cwd: run.cwd,
+        env: run.env,
         detached: true,
         stdio: stdio as ["pipe" | "ignore", "pipe" | "ignore", "pipe" | "ignore"],
       });
@@ -395,11 +464,29 @@ export interface SdkServerOptions {
   welcome(): { seq: number; capabilities: SdkCapabilities };
   /** The feed after `from`, then the text the open streams have released (one delta each). */
   replay(from: number): SessionEvent[];
-  /** A person's message: queued while a turn runs. Returns the bytes taken. */
-  send(text: string): number;
+  /**
+   * A person's message: queued while a turn runs. `host`: the host's turn, taken only when the session is idle.
+   * `shown`: what the feed shows as the person's words when the engine gets more (a question at a gate).
+   * Returns the bytes taken (0: not taken).
+   */
+  send(text: string, host?: boolean, shown?: string): number;
   interrupt(): void;
+  /** A person's choice of model (`SET_MODEL`). */
+  setModel?(model: string): void;
+  /** A person's choice of effort (`SET_EFFORT`). */
+  setEffort?(effort: Effort): void;
   /** How a person's own program of the engine joins the session (`NATIVE_ASK`), or why not. */
   native?(): NativeLaunch;
+  /**
+   * A card the server of a manager shows the person (`UI_SHOW`), checked already: the `seq` it took in the feed, or
+   * why it was not kept. A session without it keeps no cards.
+   */
+  show?(card: CardShow): { seq: number } | { refused: string };
+  /**
+   * What the person did through a card of this session (`CARD_NOTE`, the node's facts), checked already: taken to
+   * be told to the agent, or why not. A session without it takes no notes.
+   */
+  note?(note: CardNote): true | { refused: string };
 }
 
 /** The holder's side of the socket of an sdk session: its clients, over `AttachStream`s. */
@@ -517,18 +604,67 @@ export class SdkServer {
           this.drop(client, { reason: "protocol", text: "the send cannot be read" });
           return;
         }
-        const bytes = this.options.send(message.text);
+        const bytes = this.options.send(message.text, message.host === true, message.shown);
         if (client.state === "ready") client.stream.write(encodeSent(bytes));
         return;
       }
       case FRAME.INTERRUPT:
         this.options.interrupt();
         return;
+      case FRAME.SET_MODEL: {
+        const model = parseSetModel(frame.payload);
+        if (model === undefined) {
+          this.drop(client, { reason: "protocol", text: "the model cannot be read" });
+          return;
+        }
+        this.options.setModel?.(model);
+        return;
+      }
+      case FRAME.SET_EFFORT: {
+        const effort = parseSetEffort(frame.payload);
+        if (effort === undefined) {
+          this.drop(client, { reason: "protocol", text: "the effort cannot be read" });
+          return;
+        }
+        this.options.setEffort?.(effort);
+        return;
+      }
       case FRAME.NATIVE_ASK: {
         const launch = this.options.native?.() ?? {
           refused: "this session's engine takes no program of its own beside the holder",
         };
         if (client.state === "ready") client.stream.write(encodeNative(launch));
+        return;
+      }
+      case FRAME.UI_SHOW: {
+        // Closed: a card that does not hold to its tool's schemas, or a session that keeps none, appends nothing.
+        const card = parseUiShow(frame.payload);
+        if (!card.ok) {
+          this.drop(client, { reason: "protocol", text: `the card is refused: ${card.message}` });
+          return;
+        }
+        const kept = this.options.show?.(card.value) ?? {
+          refused: "this session keeps no cards",
+        };
+        if ("refused" in kept) {
+          this.drop(client, { reason: "protocol", text: kept.refused });
+          return;
+        }
+        if (client.state === "ready") client.stream.write(encodeUiShown(kept.seq));
+        return;
+      }
+      case FRAME.CARD_NOTE: {
+        const note = parseCardNote(frame.payload);
+        if (!note.ok) {
+          this.drop(client, { reason: "protocol", text: `the note is refused: ${note.message}` });
+          return;
+        }
+        const taken = this.options.note?.(note.value) ?? { refused: "this session takes no notes" };
+        if (taken !== true) {
+          this.drop(client, { reason: "protocol", text: taken.refused });
+          return;
+        }
+        if (client.state === "ready") client.stream.write(encodeNoted());
         return;
       }
       default:
@@ -576,6 +712,8 @@ export class SdkServer {
 /** What the sdk branch needs of the outside; every part has a real default except the engines. */
 export interface SdkHolderParts {
   engines?: EngineAdapters;
+  /** Serves the worker's MCP server over HTTP (TASK-M4CA); needed by a session whose input names one. */
+  mcpBridge?: McpBridgeStarter;
   bind?: SocketBinder;
   roots?: SocketRoots;
   timers?: AttachTimers;
@@ -592,6 +730,8 @@ export interface SdkHolderParts {
   watch?: { spawn?: WatchSpawner; timers?: WatchTimers };
   /** The process groups of the engine's descendants (`descendantGroupsOf`); a test gives its own. */
   descendantGroups?: (pid: number) => number[];
+  /** How long notes of cards are gathered before they are told (`CARD_NOTE_BATCH_MS`). */
+  noteBatchMs?: number;
 }
 
 export interface SdkHolderContext {
@@ -643,8 +783,17 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
   // ── state
   let seq = 0;
   let turn = 0;
-  let inTurn: { origin: "start" | "person" | "wake"; calledKodel: boolean } | undefined;
-  const queue: string[] = [];
+  let inTurn: { origin: "start" | "person" | "wake" | "engine"; calledKodel: boolean } | undefined;
+  /** The background work the engine said it started and has not said ended (`task.started`). */
+  const openTasks = new Set<string>();
+  const queue: { text: string; shown?: string }[] = [];
+  /**
+   * Notes of the person's decisions through this session's cards: gathered for `CARD_NOTE_BATCH_MS`, then told after
+   * the turn that runs, as a turn of their own when the session is idle (`docs/plans/agent_cards.md`).
+   */
+  const notes: CardNote[] = [];
+  let notesTimer: (() => void) | undefined;
+  let notesDue = false;
   let lastCall: number | undefined;
   let lastOutputAt: number | undefined;
   let engine: EngineSession | undefined;
@@ -695,7 +844,12 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
     }
     if (feedBytes <= limit) return;
     const ts = now();
-    const capped = capEventsLog(feed.map((f) => f.line).join(""), { seq: seq + 1, ts }, limit);
+    const markerId = newUuid(ts);
+    const capped = capEventsLog(
+      feed.map((f) => f.line).join(""),
+      { id: markerId, seq: seq + 1, ts },
+      limit,
+    );
     if (capped === undefined) return;
     seq++;
     // One rename: a reader that holds the old file reads it to its end, then finds the new one.
@@ -709,6 +863,7 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
     const keptLines = capped.text.split("\n").filter((l) => l !== "").length - 1;
     const markerEvent: SessionEvent = {
       v: SESSION_EVENT_VERSION,
+      id: markerId,
       seq,
       ts,
       type: "log.truncated",
@@ -748,7 +903,15 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
     if (isTurnEvent(event.type)) lastOutputAt = event.ts;
     server.broadcast(event);
   };
-  const head = () => ({ v: SESSION_EVENT_VERSION as 1, seq: ++seq, ts: now() });
+  const head = () => {
+    const ts = now();
+    return { v: SESSION_EVENT_VERSION as 2, id: newUuid(ts), seq: ++seq, ts };
+  };
+  /** The head of an event that repeats a place in the feed (`seq`) without taking a new one. */
+  const headAt = (at: number) => {
+    const ts = now();
+    return { v: SESSION_EVENT_VERSION as 2, id: newUuid(ts), seq: at, ts };
+  };
   const done = (text: string) => redactCompleted(text, rules);
   const label = (text: string) => redactCompleted(text, rules, LABEL_BYTES).text;
 
@@ -869,6 +1032,30 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
       case "turn.completed":
         turnCompleted(event);
         return;
+      case "task.started":
+        openTasks.add(event.task);
+        out({
+          ...head(),
+          type: "task.started",
+          task: label(event.task),
+          kind: label(event.kind),
+          ...(event.description !== undefined ? { description: done(event.description).text } : {}),
+        });
+        return;
+      case "task.completed":
+        // The end of work that never ran in the background (a subagent the turn waited for) says nothing.
+        if (!openTasks.delete(event.task)) return;
+        out({ ...head(), type: "task.completed", task: label(event.task), status: event.status });
+        return;
+      case "turn.begun":
+        // Only after kodel's first turn: claude says a turn begins for every turn, kodel's own included.
+        if (over || !started || turn === 0 || inTurn !== undefined) return;
+        clearIdle();
+        turn++;
+        inTurn = { origin: "engine", calledKodel: false };
+        out({ ...head(), type: "turn.started", turn, origin: "engine" });
+        out({ ...head(), type: "session.status", status: "working" });
+        return;
     }
   };
 
@@ -877,12 +1064,50 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
   const personSaid = (text: string): void => {
     out({ ...head(), type: "message.person", turn, ...done(text) });
   };
-  const beginTurn = (text: string, origin: "start" | "person" | "wake"): void => {
+  // ── the end of an idle session (`sdk.idle_stop_ms`): the next message continues it in a new session
+  let idleCancel: (() => void) | undefined;
+  const clearIdle = (): void => {
+    idleCancel?.();
+    idleCancel = undefined;
+  };
+  const armIdle = (): void => {
+    clearIdle();
+    const after = sdk.idle_stop_ms;
+    if (after === undefined || over) return;
+    idleCancel = timers.setTimeout(() => {
+      idleCancel = undefined;
+      if (over || inTurn !== undefined || queue.length > 0) return;
+      // Notes not told yet keep the session: told by its next turn, never lost to its end. So does background
+      // work the engine still runs: it begins a turn of its own when that work ends.
+      if (notes.length > 0 || openTasks.size > 0) {
+        armIdle();
+        return;
+      }
+      // A manager stays while an agent it started still works: its wake-up needs this holder.
+      if (managerWatcher?.holding() === true) {
+        armIdle();
+        return;
+      }
+      finish({ code: 0 });
+    }, after);
+  };
+  /**
+   * `shown`: the person's words the feed shows, when the engine gets more than them. `kodel`: kodel's own words at the
+   * head of the text (notes of cards), shown as kodel's and never as the person's.
+   */
+  const beginTurn = (
+    text: string,
+    origin: "start" | "person" | "wake",
+    shown?: string,
+    kodel?: string,
+  ): void => {
     if (over || engine === undefined) return;
+    clearIdle();
     turn++;
     inTurn = { origin, calledKodel: false };
     out({ ...head(), type: "turn.started", turn, origin });
-    if (origin === "person") personSaid(text);
+    if (kodel !== undefined) out({ ...head(), type: "message.kodel", turn, ...done(kodel) });
+    if (origin === "person") personSaid(shown ?? text);
     // A manager's first turn carries its rules and a recap; what the person said is what the feed shows of it.
     else if (origin === "start" && sdk.personText !== undefined) personSaid(sdk.personText);
     out({ ...head(), type: "session.status", status: "working" });
@@ -908,10 +1133,16 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
       status: event.status,
       ...(event.cost !== undefined ? { cost: event.cost } : {}),
       ...(event.tokens !== undefined ? { tokens: event.tokens } : {}),
+      ...(event.context !== undefined ? { context: event.context } : {}),
     });
     out({ ...head(), type: "session.status", status: event.status === "error" ? "error" : "idle" });
     if (over) return;
-    if (watcher !== undefined && turnEndsSession(ended.origin, event.status, ended.calledKodel)) {
+    if (
+      watcher !== undefined &&
+      ended.origin !== "engine" &&
+      openTasks.size === 0 &&
+      turnEndsSession(ended.origin, event.status, ended.calledKodel)
+    ) {
       finish({
         code: 1,
         error:
@@ -921,12 +1152,41 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
       });
       return;
     }
+    if (tellNotes()) return;
     const next = queue.shift();
-    if (next !== undefined) beginTurn(next, "person");
+    if (next !== undefined) beginTurn(next.text, "person", next.shown);
     else {
       watcher?.idle();
       managerWatcher?.idle();
+      armIdle();
     }
+  };
+
+  /**
+   * Tells the gathered notes once they are due and no turn runs: at the head of a person's message that waits, or as
+   * a turn of their own. Whether a turn began.
+   */
+  const tellNotes = (): boolean => {
+    if (!notesDue || notes.length === 0 || over || !started || inTurn !== undefined) return false;
+    const text = cardNotesText(notes.splice(0));
+    notesDue = false;
+    const next = queue.shift();
+    if (next !== undefined)
+      beginTurn(`${text}\n\n${next.text}`, "person", next.shown ?? next.text, text);
+    else beginTurn(text, "wake", undefined, text);
+    return true;
+  };
+  const takeNote = (note: CardNote): true | { refused: string } => {
+    if (over) return { refused: "the session is ending" };
+    notes.push(note);
+    if (notesTimer === undefined && !notesDue) {
+      notesTimer = timers.setTimeout(() => {
+        notesTimer = undefined;
+        notesDue = true;
+        tellNotes();
+      }, parts.noteBatchMs ?? CARD_NOTE_BATCH_MS);
+    }
+    return true;
   };
 
   const server = new SdkServer({
@@ -940,11 +1200,9 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
         for (const piece of pieces(stream.released)) {
           open.push(
             stream.type === "message.delta"
-              ? { v: 1, seq, ts: now(), type: "message.delta", turn: stream.turn, text: piece }
+              ? { ...headAt(seq), type: "message.delta", turn: stream.turn, text: piece }
               : {
-                  v: 1,
-                  seq,
-                  ts: now(),
+                  ...headAt(seq),
                   type: "tool.output.delta",
                   turn: stream.turn,
                   tool: stream.tool ?? "",
@@ -955,8 +1213,16 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
       }
       return [...kept, ...open];
     },
-    send: (text) => {
-      if (inTurn === undefined && started && !over) beginTurn(text, "person");
+    send: (text, host, shown) => {
+      if (host) {
+        // The host's turn (decision V13): only into an idle session, never queued behind a person's message
+        // nor steered into a turn that runs; the host asks again at its next look.
+        if (inTurn !== undefined || queue.length > 0 || !started || over) return 0;
+        beginTurn(text, "wake");
+        return Buffer.byteLength(text);
+      }
+      const queued = shown === undefined ? { text } : { text, shown };
+      if (inTurn === undefined && started && !over) beginTurn(text, "person", shown);
       else if (
         inTurn !== undefined &&
         !over &&
@@ -966,16 +1232,16 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
         // The engine takes it into the turn that runs; one it did not take waits for the turn's end.
         engine.steer(text).then(
           (taken) => {
-            if (taken && !over) personSaid(text);
+            if (taken && !over) personSaid(shown ?? text);
             if (taken || over) return;
-            if (inTurn === undefined && started) beginTurn(text, "person");
-            else queue.push(text);
+            if (inTurn === undefined && started) beginTurn(text, "person", shown);
+            else queue.push(queued);
           },
           () => {
-            if (!over) queue.push(text);
+            if (!over) queue.push(queued);
           },
         );
-      } else if (!over) queue.push(text);
+      } else if (!over) queue.push(queued);
       return Buffer.byteLength(text);
     },
     native: () => {
@@ -996,10 +1262,72 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
         }
       }
     },
+    // Only a manager of the node shows cards; its server is a child of this holder (`findOwnManagerSession`).
+    ...(sdk.wake?.kind === "children"
+      ? {
+          note: takeNote,
+          show: (card: CardShow) => {
+            if (over) return { refused: "the session is ending" };
+            const scrub = (value: unknown): unknown => {
+              if (typeof value === "string") return done(value).text;
+              if (Array.isArray(value)) return value.map(scrub);
+              if (typeof value === "object" && value !== null) {
+                // A key is text the agent chose as much as a value is: a secret may be put in either.
+                return Object.fromEntries(
+                  Object.entries(value).map(([k, v]) => [done(k).text, scrub(v)]),
+                );
+              }
+              return value;
+            };
+            const event: SessionEvent = {
+              ...head(),
+              type: "ui.show",
+              turn,
+              tool: card.tool,
+              uri: card.uri,
+              args: scrub(card.args) as Record<string, unknown>,
+              snapshot: scrub(card.snapshot) as Record<string, unknown>,
+              at: card.at,
+            };
+            try {
+              eventLine(event);
+            } catch (error) {
+              // the seq it took stays unused, as a refused event of an adapter leaves it
+              return { refused: `the card is refused: ${(error as Error).message}` };
+            }
+            out(event);
+            return { seq: event.seq };
+          },
+        }
+      : {}),
+    setModel: (model) => {
+      if (over || engine === undefined || !adapter.capabilities.setModel) return;
+      if (engine.setModel === undefined) return;
+      try {
+        engine.setModel(model);
+      } catch {
+        return; // the engine is going
+      }
+      out({ ...head(), type: "session.model", model: label(model) });
+    },
+    setEffort: (effort) => {
+      if (over || engine === undefined || !adapter.capabilities.setEffort) return;
+      if (engine.setEffort === undefined) return;
+      try {
+        engine.setEffort(effort);
+      } catch {
+        return; // the engine is going
+      }
+      out({ ...head(), type: "session.effort", effort });
+    },
   });
 
   // ── the end
   const cleanups: (() => void)[] = [];
+  let bridge: { url: string; token: string; close(): Promise<void> } | undefined;
+  // The session's hold of its area's container (TASK-M4CA), released at the end.
+  let heldArea: { release(): Promise<void> } | undefined;
+  const forwards: { close(): void }[] = [];
   let escalate: (() => void) | undefined;
   const timers = parts.timers ?? realAttachTimers;
   /**
@@ -1061,6 +1389,8 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
     if (endAs !== undefined || exited) return;
     if (how.error !== undefined) out({ ...head(), type: "error", message: done(how.error).text });
     endAs = { state: "exited", exitCode: how.code };
+    clearIdle();
+    notesTimer?.();
     watcher?.stop();
     managerWatcher?.stop();
     stopEngine();
@@ -1158,6 +1488,61 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
       return 1;
     }
 
+    // ── the sandbox and kodel's MCP endpoint (TASK-M4CA), both outside the engine
+    let sandbox: ProcessSandbox | undefined;
+    if (input.sandbox !== undefined) {
+      try {
+        sandbox = createSandbox(
+          { settings: input.sandbox.settings, stateBase: input.sandbox.stateBase, env: {} },
+          input.sandbox.homeDir === undefined ? {} : { homeDir: input.sandbox.homeDir },
+        );
+      } catch (error) {
+        leave({ reason: "holder_error", text: "the sandbox is not available" });
+        return failBoot("holder_error", (error as Error).message);
+      }
+    }
+    const area = input.sandbox?.area ?? input.cwd;
+    if (sandbox?.hold !== undefined) {
+      try {
+        heldArea = await sandbox.hold(area);
+      } catch (error) {
+        leave({ reason: "holder_error", text: "the sandbox's area could not be held" });
+        return failBoot("holder_error", (error as Error).message);
+      }
+    }
+    if (sdk.mcp !== undefined) {
+      if (parts.mcpBridge === undefined) {
+        leave({ reason: "holder_error", text: "kodel's MCP server could not be served" });
+        return failBoot("holder_error", "this holder cannot serve kodel's MCP server");
+      }
+      try {
+        const endpoint = (sandbox ?? noneSandbox).endpoint(area);
+        bridge = await parts.mcpBridge({
+          argv: sdk.mcp.argv,
+          env: { ...input.env, KODEL_ENGINE: "1", ...sdk.mcp.env },
+          cwd: input.cwd,
+          listen: endpoint.listen,
+          connect: endpoint.connect,
+        });
+      } catch (error) {
+        leave({ reason: "holder_error", text: "kodel's MCP server could not be served" });
+        return failBoot("holder_error", `kodel's MCP server: ${(error as Error).message}`);
+      }
+    }
+    const wrap: EngineWrap | undefined =
+      sandbox === undefined
+        ? undefined
+        : (request) => sandbox.wrap({ ...request, area, engine: sdk.engine });
+    const reachOf = sandbox?.reach?.bind(sandbox);
+    const reach =
+      reachOf === undefined
+        ? undefined
+        : async (port: number) => {
+            const forwarded = await reachOf(area, port);
+            forwards.push(forwarded);
+            return forwarded.port;
+          };
+
     // ── the engine
     let exitInfo: { code: number | null; signal: string | null } = { code: null, signal: null };
     let resolveExit: () => void = () => {};
@@ -1227,9 +1612,14 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
           env: input.env,
           permissions: sdk.permissions,
           ...(sdk.model !== undefined ? { model: sdk.model } : {}),
+          ...(sdk.effort !== undefined ? { effort: sdk.effort } : {}),
+          ...(sdk.readOnly === true ? { readOnly: true as const } : {}),
           ...(sdk.session !== undefined ? { session: sdk.session } : {}),
           ...(sdk.resume !== undefined ? { resume: sdk.resume } : {}),
           dir: input.dir,
+          ...(bridge === undefined ? {} : { mcp: { url: bridge.url, token: bridge.token } }),
+          ...(wrap === undefined ? {} : { wrap }),
+          ...(reach === undefined ? {} : { reach }),
         },
         listener,
       );
@@ -1320,17 +1710,34 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
           nativeId: label(ready.nativeId),
           permissions: sdk.permissions,
           ...(sdk.model !== undefined ? { model: label(sdk.model) } : {}),
+          ...(sdk.effort !== undefined ? { effort: sdk.effort } : {}),
           ...(ready.engineVersion !== undefined
             ? { engineVersion: label(ready.engineVersion) }
             : {}),
           capabilities: adapter.capabilities,
+          ...(ready.models !== undefined && ready.models.length > 0
+            ? {
+                models: ready.models.slice(0, 64).map((m) => ({
+                  id: label(m.id),
+                  label: label(m.label),
+                  ...(m.description === undefined ? {} : { description: label(m.description) }),
+                  ...(m.efforts === undefined ? {} : { efforts: m.efforts }),
+                  ...(m.default === undefined ? {} : { default: m.default }),
+                })),
+              }
+            : {}),
         });
         started = true;
         if (sdk.prompt !== "")
-          beginTurn(sdk.prompt, sdk.person_first === true ? "person" : "start");
+          beginTurn(
+            sdk.prompt,
+            sdk.person_first === true ? "person" : "start",
+            sdk.person_first === true ? sdk.personText : undefined,
+            sdk.kodelText,
+          );
         else {
           const next = queue.shift();
-          if (next !== undefined) beginTurn(next, "person");
+          if (next !== undefined) beginTurn(next.text, "person", next.shown);
         }
         watcher?.start();
         managerWatcher?.start();
@@ -1413,5 +1820,10 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
     managerWatcher?.stop();
     for (const cleanup of cleanups) cleanup();
     leave({ reason: "holder_error", text: "the holder ended" });
+    await bridge?.close().catch(() => {});
+    for (const forwarded of forwards) forwarded.close();
+    // A container lives as long as the last session that holds its area (TASK-M4CA); its files are the mounted
+    // folders. A private home of `disk` stays: the engine's conversation is kept there for the next session to resume.
+    await heldArea?.release().catch(() => {});
   }
 }

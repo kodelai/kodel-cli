@@ -802,7 +802,7 @@ describe("t45 a read trusts the journal, not the folder", () => {
     const read = await run.readAttachment({ name: "plan.md" });
     expect(read.attachment.state).toBe("changed");
     expect(read.content).toBeUndefined();
-    await appendFile(join(runDir(run), "journal.jsonl"), `${JSON.stringify({ v: 2 })}\n`);
+    await appendFile(join(runDir(run), "journal.jsonl"), `${JSON.stringify({ v: 3 })}\n`);
     expect(await run.sealStatus()).toBe("modified");
     // and nothing is written to a run that is over
     expect((await refusal(text(run, "plan.md", "late\n", "impl"))).code).toBe("NODE_NOT_RUNNING");

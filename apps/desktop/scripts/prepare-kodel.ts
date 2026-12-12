@@ -3,7 +3,8 @@
 //
 //   bin/kodel        the launcher (scripts/kodel-launcher.sh): runs bin/node with lib/kodel.js
 //   bin/node         Node, from the official release tarball, checked against kodel-bundle.json
-//   lib/kodel.js     the single-file build of packages/cli (and kodel-hook.js)
+//   lib/kodel.js     the single-file build of packages/cli (and kodel-hook.js, kodel-plugin-host.js)
+//   lib/plugins/     the plugins bundled with kodel (`builtin:<name>`)
 //   lib/node_modules/@lydell/node-pty[-<os>-<arch>]   from the npm registry, checked against bun.lock
 //   LICENSE.node     Node's license with the notices of what it bundles, shipped as it comes
 //   manifest.json    what went in and where it came from
@@ -15,12 +16,16 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
+  closeSync,
   copyFileSync,
   cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
+  readdirSync,
   readFileSync,
+  readSync,
   renameSync,
   rmSync,
   writeFileSync,
@@ -118,6 +123,57 @@ function run(command: string, args: string[], cwd?: string): string {
   return result.stdout;
 }
 
+/** The first bytes of a Mach-O file: 32- and 64-bit, either byte order, and a universal ("fat") binary. */
+const MACH_O = new Set(["feedface", "feedfacf", "cefaedfe", "cffaedfe", "cafebabe", "bebafeca"]);
+
+export function isMachO(head: Uint8Array): boolean {
+  if (head.length < 4) return false;
+  return MACH_O.has(Buffer.from(head.subarray(0, 4)).toString("hex"));
+}
+
+/** Every Mach-O file under `dir` (Node, node-pty's module and its spawn helper), sorted. */
+export function machOFiles(dir: string): string[] {
+  const found: string[] = [];
+  const walk = (at: string) => {
+    for (const entry of readdirSync(at, { withFileTypes: true })) {
+      const path = join(at, entry.name);
+      if (entry.isDirectory()) walk(path);
+      else if (entry.isFile()) {
+        const fd = openSync(path, "r");
+        const head = new Uint8Array(4);
+        const read = readSync(fd, head, 0, 4, 0);
+        closeSync(fd);
+        if (isMachO(head.subarray(0, read))) found.push(path);
+      }
+    }
+  };
+  walk(dir);
+  return found.sort();
+}
+
+/** The entitlements of the binaries the app carries: V8 needs its JIT under the hardened runtime. */
+export const NODE_ENTITLEMENTS = join(here, "src-tauri", "entitlements", "kodel-node.plist");
+
+/**
+ * Signs each Mach-O file of the bundle with `identity` (Developer ID), the hardened runtime, a secure timestamp and
+ * the entitlements V8 needs, before Tauri seals the app around them: notarization takes only an app whose every
+ * binary is signed so. Without an identity nothing is signed, and Node keeps the Node project's signature.
+ */
+export function codesignArgs(file: string, identity: string): string[] {
+  return [
+    "--force",
+    "--options",
+    "runtime",
+    // An ad-hoc signature (`-`, a local check of the release build) has no timestamp.
+    ...(identity === "-" ? [] : ["--timestamp"]),
+    "--entitlements",
+    NODE_ENTITLEMENTS,
+    "--sign",
+    identity,
+    file,
+  ];
+}
+
 function hostTriple(): string {
   // From src-tauri, so the toolchain pinned for the app answers.
   return run("rustc", ["--print", "host-tuple"], join(here, "src-tauri")).trim();
@@ -192,9 +248,11 @@ async function main(): Promise<void> {
     copyFileSync(join(here, "scripts", "kodel-launcher.sh"), join(out, "bin", "kodel"));
     chmodSync(join(out, "bin", "kodel"), 0o755);
 
-    for (const name of ["kodel.js", "kodel-hook.js"]) {
+    for (const name of ["kodel.js", "kodel-hook.js", "kodel-plugin-host.js"]) {
       copyFileSync(join(cliDir, "dist", name), join(out, "lib", name));
     }
+    // The plugins bundled with kodel (`from: builtin:<name>`) are found beside kodel.js.
+    cpSync(join(cliDir, "dist", "plugins"), join(out, "lib", "plugins"), { recursive: true });
     // kodel.js is an ES module; saying so spares Node the guess.
     writeFileSync(
       join(out, "lib", "package.json"),
@@ -212,6 +270,12 @@ async function main(): Promise<void> {
     // The darwin binary starts each child through this helper; it must stay executable.
     const helper = join(out, "lib", "node_modules", `${PTY_MODULE}-${os}-${arch}`, "spawn-helper");
     if (existsSync(helper)) chmodSync(helper, 0o755);
+
+    const identity = process.env.APPLE_SIGNING_IDENTITY;
+    if (os === "darwin" && identity) {
+      for (const file of machOFiles(out)) run("codesign", codesignArgs(file, identity));
+      console.log(`prepare-kodel: signed the binaries of the bundle as ${identity}`);
+    }
 
     writeFileSync(
       join(out, "manifest.json"),

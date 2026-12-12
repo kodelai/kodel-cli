@@ -19,9 +19,6 @@ export type RowId = { kind: "run"; id: string } | { kind: "task"; key: string };
 /** What the Sessions selection is on. The run itself is `Model.selected`; a task is never an id of a run. */
 export type Picked = { kind: "run" } | { kind: "task"; key: string };
 
-export const TASKS_OFF =
-  "Tasks are off: set tasks.enabled in the project config, then start kodel tui again.";
-
 export interface TasksState {
   /** Nothing until the first read answers. */
   load: TasksLoad | undefined;
@@ -211,10 +208,6 @@ export function backlogBlock(
     message("reading tasks…", dim);
     return { lines, ids };
   }
-  if (load.status === "off") {
-    message(TASKS_OFF, dim);
-    return { lines, ids };
-  }
   if (load.status === "error") {
     message(`Cannot read the tasks: ${load.message}`, red);
     return { lines, ids };
@@ -241,7 +234,6 @@ export function backlogBlock(
 export function tasksNotice(s: TasksState): string[] | undefined {
   const load = s.load;
   if (load === undefined) return [dim("  reading tasks…")];
-  if (load.status === "off") return wrapText(TASKS_OFF, 70).map((l) => dim(`  ${l}`));
   if (load.status === "error") {
     return wrapText(`Cannot read the tasks: ${load.message}`, 70).map((l) => red(`  ${l}`));
   }

@@ -14,7 +14,16 @@
  * without it.
  */
 import { readFile } from "node:fs/promises";
-import { type EnginesAgainstHead, enginesQuestion, type WorkerSettings } from "@kodel-ai/local";
+import {
+  type EnginesAgainstHead,
+  engineSignedIn,
+  enginesQuestion,
+  resolveBase,
+  sandboxReadiness,
+  sandboxSettingsOf,
+  type WorkerSettings,
+} from "@kodel-ai/local";
+import type { SandboxSettings } from "@kodel-ai/pipeline-core";
 import type { AgentContext, AgentProject } from "./agent-commands";
 import {
   type AgentProfile,
@@ -23,6 +32,7 @@ import {
   workerProgramOf,
 } from "./agent-profiles";
 import { probeProgram } from "./engine-probe";
+import { firstProblem } from "./manual-start";
 import { plain } from "./plain";
 import { probePty } from "./pty-loader";
 import type { PreflightResult } from "./worker-launcher";
@@ -102,6 +112,34 @@ export async function runAgentDoctor(input: AgentDoctorInput): Promise<boolean> 
     fix: "agents run on macOS and Linux: use one of them (WSL on Windows)",
   });
 
+  // The sandbox of the agents (TASK-M4CA): the person's mode, and whether its backend works here.
+  const base = resolveBase(environment);
+  let sandbox: SandboxSettings | undefined;
+  try {
+    sandbox = await sandboxSettingsOf(base, environment);
+  } catch (error) {
+    say({
+      check: "sandbox of the agents",
+      answer: "no",
+      value: reasonOf(error),
+      fix: `fix executor.sandbox in ${base}/projects.yaml`,
+    });
+  }
+  if (sandbox !== undefined) {
+    const ready = sandboxReadiness({ settings: sandbox, env: environment });
+    const set = ready.overridden === true ? ", set by KODEL_SANDBOX" : "";
+    say({
+      check: "sandbox of the agents",
+      answer: ready.ok ? "yes" : "no",
+      value: ready.ok
+        ? ready.mode === "none"
+          ? `none: the agents run with your rights${set}`
+          : `${ready.mode} (${ready.backend ?? "?"})${set}`
+        : `${ready.mode}: ${ready.reason ?? "unavailable"}`,
+      ...(ready.ok ? {} : { fix: ready.hint ?? "see docs/sandbox.md" }),
+    });
+  }
+
   // The block of check 6 is read first: the program of check 3 comes from it.
   const found: EnginesAgainstHead = await project
     .engines()
@@ -134,6 +172,7 @@ export async function runAgentDoctor(input: AgentDoctorInput): Promise<boolean> 
   });
 
   // 3. Each engine's program: found, its version (only printed: it never decides anything), signed in.
+  const unsigned: string[] = [];
   const which = ctx.which ?? ((name: string) => findOnPath(name, environment));
   const exec = ctx.exec ?? execChild;
   for (const p of engines) {
@@ -142,6 +181,17 @@ export async function runAgentDoctor(input: AgentDoctorInput): Promise<boolean> 
   }
 
   async function programRows(p: AgentProfile, program: string): Promise<void> {
+    if (sandbox !== undefined && sandbox.mode !== "none") {
+      const signed = engineSignedIn(base, p.name, environment);
+      // The start refuses an engine that is not signed in for the sandbox (opencode may sign in otherwise).
+      if (!signed && p.name !== "opencode") unsigned.push(p.name);
+      say({
+        check: `${p.name} signed in for the sandbox`,
+        // opencode may sign in by a provider's key the person keeps elsewhere: kodel cannot tell.
+        answer: signed ? "yes" : p.name === "opencode" ? "unknown" : "no",
+        ...(signed ? {} : { fix: `run \`kodel agent login ${p.name}\`` }),
+      });
+    }
     const probed = await probeProgram(program, {
       find: which,
       // Run only when the program is to be run (the block is the committed one, or the program is the profile's own).
@@ -291,12 +341,14 @@ export async function runAgentDoctor(input: AgentDoctorInput): Promise<boolean> 
     if (!config.ok) return { ok: false, reason: config.reason };
     try {
       const launcher = await project.launcher();
-      const pipelines = (await (await project.host()).list()).pipelines.length;
+      const found = await (await project.host()).list();
+      const problem = firstProblem(found.problems);
       return await launcher.preflight({
         dialog: config.value.dialog,
         taskLink: false,
         noTask: true,
-        pipelines,
+        pipelines: found.pipelines.length,
+        ...(problem === undefined ? {} : { pipelineProblem: problem }),
         worktreesDir: config.value.worktreesDir,
         ...(unattended ? { unattended: true } : {}),
       });
@@ -304,7 +356,16 @@ export async function runAgentDoctor(input: AgentDoctorInput): Promise<boolean> 
       return { ok: false, reason: reasonOf(error) };
     }
   };
-  const person = await verdict(false);
+  // The launcher's preflight does not sign in; the start itself refuses an engine that is not signed in for
+  // the sandbox, so the verdict says so rather than promise a start that fails.
+  const signedVerdict = (found: PreflightResult): PreflightResult =>
+    !found.ok || unsigned.length === 0
+      ? found
+      : {
+          ok: false,
+          reason: `${unsigned.join(", ")} not signed in for the sandbox: run \`kodel agent login ${unsigned[0]}\``,
+        };
+  const person = signedVerdict(await verdict(false));
   // Set apart from the checks: an empty line, and no indent.
   ctx.out("\n");
   say(

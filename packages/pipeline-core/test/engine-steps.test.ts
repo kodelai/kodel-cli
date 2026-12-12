@@ -28,8 +28,6 @@ import {
   type SessionStatus,
   START_ERROR_OUTCOME,
   unknownReason,
-  V1_STATE_KEYS,
-  V2_ONLY_EVENTS,
   validatePipeline,
 } from "../src";
 
@@ -539,73 +537,6 @@ describe("t42 an unknown outcome", () => {
   });
 });
 
-describe("t42 the stored format", () => {
-  test("t42_v1_run_engine_refused_unsupported_feature", () => {
-    expect(V1_STATE_KEYS).not.toContain("engineSession");
-    expect(V2_ONLY_EVENTS).toContain("engine_session_started");
-    const s = atReview(MCP).state;
-    const v1 = { ...s, v: 1 } as RunState;
-    expect(() => encodeRunState(v1)).toThrow();
-    expect(() =>
-      encodeJournalRecord({ v: 1, seq: 1, ts: 1, event: "engine_session_started" }),
-    ).toThrow();
-    // a change that brings an engine step into a run of format 1 is refused with the way up
-    const plain = parsePipeline("name: eng\nnodes:\n  - { slug: plan, kind: agent, prompt: x }\n");
-    const started = ok(decide(plain, undefined, start(), 1)).state;
-    const old = { ...started, v: 1 } as RunState;
-    const accept = decide(
-      spec(),
-      old,
-      { type: "pipeline_accepted", from: "h1", to: "h2", source: "file", before: plain },
-      2,
-      MCP,
-    );
-    expect(accept.ok).toBe(false);
-    if (!accept.ok) {
-      expect(accept.error.code).toBe("UNSUPPORTED_FORMAT_FEATURE");
-      expect(accept.error.message).toContain("kodel migrate");
-    }
-  });
-});
-
-describe("t42 runs without engine steps", () => {
-  const GOLDEN = new URL("../../../fixtures/golden/existing-runs/", import.meta.url).pathname;
-  /** sha256 over the sorted file names and contents of the golden, taken on main before T-42. */
-  const GOLDEN_SHA256 = "2b2620c054a3b7f7d320e7c433b8c06006d49146f470c18d4d46c4e563de548f";
-
-  test("t42_golden_is_pinned", async () => {
-    const { createHash } = await import("node:crypto");
-    const { readdirSync, readFileSync } = await import("node:fs");
-    const hash = createHash("sha256");
-    for (const name of readdirSync(GOLDEN).sort()) {
-      hash.update(`${name}\0`);
-      hash.update(readFileSync(`${GOLDEN}${name}`));
-      hash.update("\0");
-    }
-    // An edit of the golden fails here: it was written by the engine before engine steps
-    // (commit 2aeae3a, with `test/golden-scenarios.ts`), and is never written again by a later build.
-    expect(hash.digest("hex")).toBe(GOLDEN_SHA256);
-  });
-
-  test("t42_existing_runs_decide_the_same", async () => {
-    // The scripted runs (a consecutive pause and its resume, an accept on a consecutive pause, a join
-    // refused in a run of format 1, ticks, a plain run to its end), decided by this build without engine
-    // steps, by the MCP host and by a person's host: byte for byte what the build before them decided.
-    const { readFileSync } = await import("node:fs");
-    const { runScenarios } = await import("./golden-scenarios");
-    const core = await import("../src");
-    for (const options of [{}, MCP, HUMAN]) {
-      const now = runScenarios(core as never, options);
-      for (const [name, text] of Object.entries(now)) {
-        expect(text, `${name} ${JSON.stringify(options)}`).toBe(
-          readFileSync(`${GOLDEN}${name}.jsonl`, "utf8"),
-        );
-      }
-      expect(Object.keys(now).length).toBe(5);
-    }
-  });
-});
-
 describe("t42 the consumers of a failure's source, and the pins", () => {
   test("t42_every_source_consumer_has_session_row", async () => {
     // A run at an unknown outcome, through every reader of `lastFailure.source` / `node_finished.source`.
@@ -652,17 +583,23 @@ describe("t42 the consumers of a failure's source, and the pins", () => {
   test("t42_contract_snapshot", async () => {
     // The contract the agent sees did not change with engine steps: its version, and a hash of every
     // tool's name, description, read-only mark and arguments (with and without the task link). The
-    // values are those of 5M9D (contract 6: the mark is hashed, and `pipeline_next_step` is a write).
+    // values are those of 5M9D (contract 6: the mark is hashed, and `pipeline_next_step` is a write),
+    // with the words of `pipeline_next_step` that name the `stopped` answer (stop after the step), the
+    // `summary` of `pipeline_complete_step` as a note to the person (the task feed shows it at the gate), and
+    // `task_link_run` on a server whose runs can be tied to tasks (contract 11, TASK-FGVA), and `workspace` of
+    // `pipeline_start` where runs are tied to tasks (contract 13, TASK-WS), and `pipeline_propose_plugin` (contract 14,
+    // TASK-YX58), and `pipeline_ask` with the rounds of `pipeline_complete_step` (contract 17, TASK-F8Y4), whose answers
+    // may be the person's own words (`other`, still contract 17: not released yet).
     const { createHash } = await import("node:crypto");
     const { CONTRACT_VERSION, HISTORY_TOOLS, toolsFor } = await import("../src/mcp");
     const { toolsFingerprint } = await import("../src");
-    expect(CONTRACT_VERSION).toBe(9);
+    expect(CONTRACT_VERSION).toBe(17);
     const hash = (taskLink: boolean) =>
       createHash("sha256")
         .update(toolsFingerprint([...toolsFor({ taskLink }), ...HISTORY_TOOLS]))
         .digest("hex");
-    expect(hash(false)).toBe("5fcb9db034a712520d5908b06f4daf87c4323b08cabda355df69567df92d9f7e");
-    expect(hash(true)).toBe("56ba0ebfe32a180a610546f7016d00df086c22b9a370757deea527081ca40cc7");
+    expect(hash(false)).toBe("2b047ccd4f325d37ce5aa6de8f9b18e2d3184e4fae62a94d5bb4889eee8c3243");
+    expect(hash(true)).toBe("af65c7e7f5ff166b3cdd05fd0539eb3a19f2f79938bedaa0ddf7ad02063c6b2d");
   });
 
   test("t42_error_codes_unchanged", async () => {
@@ -712,6 +649,33 @@ describe("t42 the consumers of a failure's source, and the pins", () => {
       "HISTORY_UNAVAILABLE",
       // NE3N: a cancel of a run that has completed or failed.
       "RUN_FINISHED",
+      "UNKNOWN_WORKSPACE",
+      "PATH_REFUSED",
+      "FILE_NOT_FOUND",
+      "SECRET_IN_RECORD",
+      "STALE_EPOCH",
+      "ARCHIVE_INVALID",
+      "PLUGIN_NOT_FOUND",
+      "PLUGIN_UNTRUSTED",
+      "PLUGIN_API_UNSUPPORTED",
+      "PLUGIN_INVALID",
+      "PLUGIN_FAILED",
+      "GATE_COMMENTS_UNDECIDED",
+      "NOT_AT_GATE",
+      "CONNECTOR_UNAVAILABLE",
+      "CONNECTOR_NOT_IN_STEP",
+      // The code host surface of plugins (the bundled GitHub plugin).
+      "CODE_AUTH_FAILED",
+      "CODE_RATE_LIMITED",
+      "CODE_NOT_FOUND",
+      "CODE_ADAPTER_FAILED",
+      "TEMPLATE_AMBIGUOUS",
+      "WORKSPACE_SETUP_FAILED",
+      "INVALID_ASK",
+      "QUESTION_OPEN",
+      "AMBIGUOUS_STEP",
+      "FINDINGS_UNANSWERED",
+      "RECHECK_NOT_ALLOWED",
     ]);
   });
 });

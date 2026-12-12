@@ -249,3 +249,56 @@ test("node-client reads the node's stream over the IPC and reconnects with the l
     ["last-event-id", "1"],
   ]);
 });
+
+test("the wait a client asks for goes to node_fetch as its timeout, not to the node as a header", async () => {
+  const calls: Call[] = [];
+  mockIPC((cmd, args) => {
+    calls.push({ cmd, args: args as Record<string, unknown> });
+    return {
+      status: 200,
+      headers: [],
+      body: '{"ok":true,"path":"/Users/me/repo","url":"https://h/o/repo.git"}',
+    };
+  });
+  const client = createNodeClient({
+    baseUrl: NODE_ORIGIN,
+    auth: { kind: "transport" },
+    fetch: ipcFetch(),
+  });
+  expect(await client.cloneProject({ url: "https://h/o/repo.git", path: "/Users/me" })).toEqual({
+    path: "/Users/me/repo",
+    url: "https://h/o/repo.git",
+  });
+  const request = calls[0]?.args.request as {
+    path: string;
+    headers: [string, string][];
+    timeoutMs?: number;
+  };
+  expect(request.path).toBe("/v1/projects/clone");
+  expect(request.timeoutMs).toBe(120_000);
+  expect(request.headers.map(([name]) => name)).toEqual(["content-type"]);
+});
+
+test("a remote node's calls and streams name it, and this machine's name none", async () => {
+  const calls: Call[] = [];
+  mockIPC((cmd, args) => {
+    calls.push({ cmd, args: args as Record<string, unknown> });
+    if (cmd === "node_stream_open") return { id: 1, status: 200, headers: [] };
+    return { status: 200, headers: [], body: "{}" };
+  });
+  await ipcFetch(undefined, "build-box")(`${NODE_ORIGIN}/v1/projects`);
+  const stream = await ipcFetch(undefined, "build-box")(`${NODE_ORIGIN}/v1/events`, {
+    headers: { accept: "text/event-stream" },
+  });
+  await stream.body?.cancel();
+  await ipcFetch(undefined, "local")(`${NODE_ORIGIN}/v1/projects`);
+  expect(calls[0]).toEqual({
+    cmd: "node_fetch",
+    args: { request: { node: "build-box", method: "GET", path: "/v1/projects", headers: [] } },
+  });
+  expect(calls[1]?.cmd).toBe("node_stream_open");
+  expect(calls[1]?.args.node).toBe("build-box");
+  expect(calls[1]?.args.path).toBe("/v1/events");
+  const local = calls.find((c, i) => i > 1 && c.cmd === "node_fetch");
+  expect(local?.args).toEqual({ request: { method: "GET", path: "/v1/projects", headers: [] } });
+});

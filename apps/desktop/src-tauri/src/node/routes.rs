@@ -2,11 +2,13 @@
 //! (`packages/cli/src/web/scope.ts`) and its health check, nothing else. Not the pairing, not the MCP endpoints,
 //! not the page's own files. A test reads that table and fails when the two part.
 
-/// How a route answers: a JSON body read whole, or a stream of server-sent events read as it comes.
+/// How a route answers: a JSON body read whole, a stream of server-sent events read as it comes, or two-way bytes
+/// after an upgrade, which Rust opens itself ([`crate::node::tunnel`]) and the window never asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Json,
     Stream,
+    Tunnel,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,6 +26,14 @@ const fn json(method: &'static str, path: &'static str) -> Route {
     }
 }
 
+const fn tunnel(path: &'static str) -> Route {
+    Route {
+        method: "GET",
+        path,
+        kind: Kind::Tunnel,
+    }
+}
+
 const fn stream(path: &'static str) -> Route {
     Route {
         method: "GET",
@@ -36,39 +46,177 @@ const fn stream(path: &'static str) -> Route {
 pub const ROUTES: &[Route] = &[
     json("GET", "/healthz"),
     json("GET", "/v1/node"),
+    // Whether the node can work on its own: it only reads, so a remote node answers it too.
+    json("GET", "/v1/node/readiness"),
     json("GET", "/v1/projects"),
+    // Start/Stop of the queue, of the node or of a project: any paired device, a remote node's too.
+    json("POST", "/v1/node/autostart"),
+    json("POST", "/v1/projects/{id}/autostart"),
     json("GET", "/v1/inbox"),
     stream("/v1/events"),
+    // Another device brought in from the window: a one-time code (TASK-PSBC). `POST /v1/pair` stays out.
+    json("POST", "/v1/pair/code"),
+    // Adding a project from the window, on this machine's node or a remote one (TASK-PSBC).
+    json("POST", "/v1/projects/check"),
+    json("POST", "/v1/projects/clone"),
+    json("POST", "/v1/projects"),
+    // Taking a broken project off the node, from the list of the projects it cannot open.
+    json("DELETE", "/v1/projects/{id}"),
+    // The node's own settings (the folder clones go into) and its sign-in to GitHub: a person's, like the above.
+    json("GET", "/v1/node/settings"),
+    json("POST", "/v1/node/settings"),
+    json("GET", "/v1/node/github"),
+    json("POST", "/v1/node/github/connect"),
+    json("POST", "/v1/node/github/disconnect"),
+    json("GET", "/v1/node/github/repos"),
+    // The node's update of its own kodel, where its person started it with --self-update.
+    json("GET", "/v1/node/update"),
+    json("POST", "/v1/node/update"),
+    // The person's settings of a project, kept by the node.
+    json("GET", "/v1/projects/{id}/settings"),
+    json("POST", "/v1/projects/{id}/settings"),
+    // The plugins of a project (TASK-PC62): added, set up and turned on from the window.
+    json("GET", "/v1/projects/{id}/plugins"),
+    json("POST", "/v1/projects/{id}/plugins"),
+    json("DELETE", "/v1/projects/{id}/plugins/{plugin}"),
+    json("POST", "/v1/projects/{id}/plugins/{plugin}/update"),
+    json("POST", "/v1/projects/{id}/plugins/{plugin}/options"),
+    json("POST", "/v1/projects/{id}/plugins/{plugin}/trust"),
+    json("POST", "/v1/projects/{id}/plugins/{plugin}/untrust"),
+    // The node's MCP connectors (TASK-YX58): its catalog, approvals, secrets, a project's grants.
+    json("GET", "/v1/node/connectors"),
+    json("POST", "/v1/node/connectors"),
+    json("DELETE", "/v1/node/connectors/{connector}"),
+    json("POST", "/v1/node/connectors/{connector}/probe"),
+    json("POST", "/v1/node/connectors/{connector}/approve"),
+    json("POST", "/v1/node/connectors/{connector}/unapprove"),
+    json("POST", "/v1/node/connectors/{connector}/manager"),
+    json("DELETE", "/v1/node/connectors/{connector}/manager"),
+    // The node's MCP access: its switch and the tokens of MCP clients, made, changed and revoked from the window.
+    json("GET", "/v1/node/mcp-access"),
+    json("POST", "/v1/node/mcp-access"),
+    json("POST", "/v1/node/mcp-tokens"),
+    json("POST", "/v1/node/mcp-tokens/{token}"),
+    json("DELETE", "/v1/node/mcp-tokens/{token}"),
+    json("GET", "/v1/node/plugins/proposals"),
+    json("DELETE", "/v1/node/plugins/proposals/{proposal}"),
+    json("GET", "/v1/node/plugins/dev"),
+    json("POST", "/v1/node/plugins/dev"),
+    json("GET", "/v1/node/plugins/dev/{plugin}"),
+    json("POST", "/v1/node/plugins/dev/{plugin}/accept"),
+    json("GET", "/v1/node/plugins/dev/{plugin}/versions"),
+    json("POST", "/v1/node/plugins/dev/{plugin}/restore"),
+    json("GET", "/v1/node/plugins/dev/{plugin}/sessions"),
+    json("POST", "/v1/node/plugins/dev/{plugin}/sessions"),
+    json("GET", "/v1/node/plugins/dev/{plugin}/sessions/{session}"),
+    stream("/v1/node/plugins/dev/{plugin}/sessions/{session}/events"),
+    json(
+        "POST",
+        "/v1/node/plugins/dev/{plugin}/sessions/{session}/send",
+    ),
+    json(
+        "POST",
+        "/v1/node/plugins/dev/{plugin}/sessions/{session}/interrupt",
+    ),
+    json(
+        "POST",
+        "/v1/node/plugins/dev/{plugin}/sessions/{session}/stop",
+    ),
+    json("GET", "/v1/node/secrets"),
+    json("POST", "/v1/node/secrets"),
+    json("DELETE", "/v1/node/secrets/{name}"),
+    json("GET", "/v1/projects/{id}/connectors"),
+    json("POST", "/v1/projects/{id}/connectors/{connector}/grant"),
+    json("DELETE", "/v1/projects/{id}/connectors/{connector}/grant"),
+    // What `kodel plugin doctor` says (the board's banner), and the policies of a task source, which the node keeps
+    // outside a plugin's trust and only a person changes.
+    json("GET", "/v1/projects/{id}/plugins/doctor"),
+    json("POST", "/v1/projects/{id}/sources/{source}/policies"),
+    // The secrets of a project (TASK-PSBC): set and removed from the window, never read back.
+    json("GET", "/v1/projects/{id}/secrets"),
+    json("POST", "/v1/projects/{id}/secrets"),
+    json("DELETE", "/v1/projects/{id}/secrets/{name}"),
+    // The project's pipelines (`docs/pipelines.md`): read, checked by the engine, saved by the person; the agent's
+    // proposals accepted or dropped by the person.
+    json("GET", "/v1/projects/{id}/pipelines"),
+    json("POST", "/v1/projects/{id}/pipelines"),
+    json("POST", "/v1/projects/{id}/pipelines/check"),
+    json("GET", "/v1/projects/{id}/pipelines/{name}"),
+    json("GET", "/v1/projects/{id}/pipelines/{name}/versions/{n}"),
+    json("GET", "/v1/projects/{id}/proposals/{name}"),
+    json("POST", "/v1/projects/{id}/proposals/{name}/accept"),
+    json("POST", "/v1/projects/{id}/proposals/{name}/discard"),
     json("GET", "/v1/projects/{id}/me"),
     json("GET", "/v1/projects/{id}/runs"),
     json("GET", "/v1/projects/{id}/runs/{run}"),
     json("GET", "/v1/projects/{id}/runs/{run}/diff"),
+    // The run's feed (`@kodel-ai/run-feed`): its rail and agent sessions, and its stream.
+    json("GET", "/v1/projects/{id}/runs/{run}/feed"),
+    stream("/v1/projects/{id}/runs/{run}/feed/events"),
     json("GET", "/v1/projects/{id}/runs/{run}/ask"),
     json("POST", "/v1/projects/{id}/runs/{run}/ask"),
     json("POST", "/v1/projects/{id}/runs/{run}/comments"),
     json("DELETE", "/v1/projects/{id}/runs/{run}/comments"),
     json("POST", "/v1/projects/{id}/runs/{run}/decisions/check"),
     json("POST", "/v1/projects/{id}/runs/{run}/decisions"),
+    json("POST", "/v1/projects/{id}/runs/{run}/answers/check"),
+    json("POST", "/v1/projects/{id}/runs/{run}/answers"),
+    json("POST", "/v1/projects/{id}/runs/{run}/ack/check"),
+    json("POST", "/v1/projects/{id}/runs/{run}/ack"),
     json("POST", "/v1/projects/{id}/runs/{run}/cancel/check"),
     json("POST", "/v1/projects/{id}/runs/{run}/cancel/decide"),
+    json("POST", "/v1/projects/{id}/runs/{run}/stop"),
+    json("GET", "/v1/projects/{id}/runs/{run}/task/draft"),
+    json("POST", "/v1/projects/{id}/runs/{run}/task"),
+    // A run as a person follows it (`@kodel-ai/run-feed`): the task screen.
+    json("GET", "/v1/projects/{id}/runs/{run}/feed"),
+    stream("/v1/projects/{id}/runs/{run}/feed/events"),
     json("GET", "/v1/projects/{id}/runs/{run}/agent"),
     stream("/v1/projects/{id}/runs/{run}/agent/events"),
     json("POST", "/v1/projects/{id}/runs/{run}/agent/stop"),
+    json("POST", "/v1/projects/{id}/runs/{run}/agent/restart"),
     json("POST", "/v1/projects/{id}/runs/{run}/agent/interrupt"),
     json("POST", "/v1/projects/{id}/runs/{run}/agent/send"),
+    json("POST", "/v1/projects/{id}/runs/{run}/agent/question"),
+    json("GET", "/v1/projects/{id}/repositories"),
+    json("POST", "/v1/projects/{id}/repositories"),
+    json("POST", "/v1/projects/{id}/repositories/{name}"),
+    json("DELETE", "/v1/projects/{id}/repositories/{name}"),
+    json("GET", "/v1/projects/{id}/forwards"),
+    json("POST", "/v1/projects/{id}/forwards/{forward}/link"),
+    json("POST", "/v1/projects/{id}/forwards/{forward}/close"),
+    json("POST", "/v1/projects/{id}/forwards/{forward}/share"),
+    json("POST", "/v1/projects/{id}/forwards/{forward}/unshare"),
+    // The tunnel to a forwarded port of a remote node: opened by Rust, refused to the window (`check`).
+    tunnel("/v1/projects/{id}/forwards/{forward}/tunnel"),
+    json("GET", "/v1/projects/{id}/workspaces"),
+    json("DELETE", "/v1/projects/{id}/workspaces/{ws}"),
+    json("GET", "/v1/projects/{id}/workspaces/{ws}"),
+    json("GET", "/v1/projects/{id}/workspaces/{ws}/tree"),
+    json("GET", "/v1/projects/{id}/workspaces/{ws}/view"),
+    json("GET", "/v1/projects/{id}/workspaces/{ws}/changes"),
+    json("GET", "/v1/projects/{id}/workspaces/{ws}/log"),
+    json("GET", "/v1/projects/{id}/workspaces/{ws}/commits/{sha}"),
     json("GET", "/v1/projects/{id}/workers"),
     json("POST", "/v1/projects/{id}/workers"),
     json("GET", "/v1/projects/{id}/workers/{wid}"),
     stream("/v1/projects/{id}/workers/{wid}/events"),
     json("POST", "/v1/projects/{id}/workers/{wid}/send"),
     json("POST", "/v1/projects/{id}/workers/{wid}/interrupt"),
+    json("POST", "/v1/projects/{id}/workers/{wid}/model"),
     json("POST", "/v1/projects/{id}/workers/{wid}/stop"),
+    json("GET", "/v1/projects/{id}/workers/{wid}/task/draft"),
+    json("POST", "/v1/projects/{id}/workers/{wid}/task"),
     json("GET", "/v1/projects/{id}/engines"),
     json("GET", "/v1/projects/{id}/tasks"),
     json("POST", "/v1/projects/{id}/tasks"),
     json("GET", "/v1/projects/{id}/tasks/{key}"),
     json("POST", "/v1/projects/{id}/tasks/{key}/comments"),
     json("POST", "/v1/projects/{id}/tasks/{key}/start"),
+    // Publishing a local task to another source, from its card (TS3).
+    json("POST", "/v1/projects/{id}/tasks/{key}/publish"),
+    // The person's approval of a task an agent made or changed, as `kodel task approve` gives it.
+    json("POST", "/v1/projects/{id}/tasks/{key}/approve"),
     // Manager sessions of the node (TASK-W6WY).
     json("GET", "/v1/managers/engines"),
     json("GET", "/v1/managers"),
@@ -77,7 +225,18 @@ pub const ROUTES: &[Route] = &[
     stream("/v1/managers/{manager}/events"),
     json("POST", "/v1/managers/{manager}/send"),
     json("POST", "/v1/managers/{manager}/interrupt"),
+    json("POST", "/v1/managers/{manager}/options"),
+    json("GET", "/v1/node/manager"),
+    json("POST", "/v1/node/manager"),
     json("POST", "/v1/managers/{manager}/stop"),
+    // The voice of manager conversations (docs/voice.md): what was said with it, and the node's providers.
+    json("GET", "/v1/managers/{manager}/voice/talks"),
+    json("GET", "/v1/node/voice"),
+    json("POST", "/v1/node/voice"),
+    json("POST", "/v1/node/voice/{provider}"),
+    json("DELETE", "/v1/node/voice/{provider}"),
+    json("POST", "/v1/node/voice/{provider}/sample"),
+    json("POST", "/v1/node/voice/{provider}/models"),
 ];
 
 /// Why a request is not sent.
@@ -135,7 +294,10 @@ pub fn check(method: &str, target: &str) -> Result<&'static Route, Refusal> {
                     .all(|(want, got)| want.starts_with('{') || want == got)
         }
     });
-    found.ok_or(Refusal::NotAllowed)
+    match found {
+        Some(route) if route.kind != Kind::Tunnel => Ok(route),
+        _ => Err(Refusal::NotAllowed),
+    }
 }
 
 fn segments(path: &str) -> Vec<&str> {
@@ -191,6 +353,16 @@ mod tests {
             Kind::Stream
         );
         assert_eq!(
+            check("GET", "/v1/projects/a/runs/b/feed").unwrap().kind,
+            Kind::Json
+        );
+        assert_eq!(
+            check("GET", "/v1/projects/a/runs/b/feed/events?from=kw-b%3A12")
+                .unwrap()
+                .kind,
+            Kind::Stream
+        );
+        assert_eq!(
             check("POST", "/v1/managers/km-1/send").unwrap().path,
             "/v1/managers/{manager}/send"
         );
@@ -201,6 +373,7 @@ mod tests {
         for (method, target) in [
             ("POST", "/v1/pair"),
             ("POST", "/mcp"),
+            ("POST", "/v1/node/mcp"),
             ("GET", "/v1/projects/etude/mcp"),
             ("GET", "/"),
             ("GET", "/app.js"),
@@ -310,15 +483,60 @@ mod tests {
         Some((device, streams))
     }
 
-    /// The node's local-only calls (`LOCAL_ONLY_ROUTES` in scope.ts: engines, check, add, remove, serve, settings).
-    /// They are in the node's table, but the window's allow-list takes them in with TASK-WAMV.
-    const LOCAL_ONLY_NOT_IN_THE_WINDOW_YET: &[&str] = &[
-        "GET /v1/engines",
-        "POST /v1/projects/check",
-        "POST /v1/projects",
-        "DELETE /v1/projects/{id}",
-        "POST /v1/projects/{id}/serve",
-        "POST /v1/projects/{id}/settings",
+    /// The person's commands (`ADMIN_ROUTES` in scope.ts) the window does not make yet: it checks, clones, adds and
+    /// removes a project and reads and changes its settings, and takes the others in with TASK-WAMV.
+    const ADMIN_NOT_IN_THE_WINDOW_YET: &[&str] = &["GET /v1/engines"];
+
+    /// The WebSockets of the node (`UPGRADE_ROUTES` in scope.ts): the window's requests go through Rust as HTTP, which
+    /// carries no WebSocket yet, so the voice of a manager is the web page's only (`docs/voice.md`).
+    const UPGRADES_NOT_IN_THE_WINDOW: &[&str] =
+        &["GET /v1/managers/{manager}/voice", "GET /v1/voice"];
+
+    #[test]
+    fn psbc_a_remote_node_is_asked_what_this_machine_s_node_is() {
+        // A paired device has the rights of the node's socket (TASK-PSBC): one allow-list for every node.
+        for (method, target) in [
+            ("POST", "/v1/projects/clone"),
+            ("POST", "/v1/projects"),
+            ("POST", "/v1/projects/etude/settings"),
+            ("POST", "/v1/projects/etude/secrets"),
+            ("DELETE", "/v1/projects/etude/secrets/GITHUB_TOKEN"),
+            ("POST", "/v1/projects/etude/plugins/github-issues/trust"),
+            ("POST", "/v1/pair/code"),
+            ("GET", "/v1/node/settings"),
+            ("POST", "/v1/node/github/connect"),
+            ("GET", "/v1/node/github/repos"),
+        ] {
+            assert!(check(method, target).is_ok(), "{method} {target}");
+        }
+        assert_eq!(check("POST", "/v1/pair"), Err(Refusal::NotAllowed));
+    }
+
+    #[test]
+    fn tws_the_window_never_opens_a_tunnel_itself() {
+        let forward = "a".repeat(32);
+        assert_eq!(
+            check(
+                "GET",
+                &format!("/v1/projects/etude/forwards/{forward}/tunnel")
+            ),
+            Err(Refusal::NotAllowed)
+        );
+        assert!(
+            check(
+                "POST",
+                &format!("/v1/projects/etude/forwards/{forward}/link")
+            )
+            .is_ok()
+        );
+    }
+
+    /// The routes of the window the node does not serve yet: the feed of a run, whose side of the node is written
+    /// beside the task screen. Each one either is not in scope.ts, or is there as the window has it; once the node
+    /// serves them all, this list goes.
+    const IN_THE_WINDOW_BEFORE_THE_NODE: &[&str] = &[
+        "GET /v1/projects/{id}/runs/{run}/feed",
+        "GET /v1/projects/{id}/runs/{run}/feed/events",
     ];
 
     #[test]
@@ -327,26 +545,45 @@ mod tests {
             panic!("packages/cli/src/web/scope.ts must be readable from the checkout");
         };
         assert!(device.len() > 20, "read too few routes: {device:?}");
-        for local in LOCAL_ONLY_NOT_IN_THE_WINDOW_YET {
+        for admin in ADMIN_NOT_IN_THE_WINDOW_YET {
             assert!(
-                device.contains(*local),
-                "scope.ts no longer has {local}: drop it from LOCAL_ONLY_NOT_IN_THE_WINDOW_YET"
+                device.contains(*admin),
+                "scope.ts no longer has {admin}: drop it from ADMIN_NOT_IN_THE_WINDOW_YET"
+            );
+        }
+        for upgrade in UPGRADES_NOT_IN_THE_WINDOW {
+            assert!(
+                device.contains(*upgrade),
+                "scope.ts no longer has {upgrade}: drop it from UPGRADES_NOT_IN_THE_WINDOW"
             );
         }
         let device: BTreeSet<String> = device
             .into_iter()
-            .filter(|r| !LOCAL_ONLY_NOT_IN_THE_WINDOW_YET.contains(&r.as_str()))
+            .filter(|r| {
+                !ADMIN_NOT_IN_THE_WINDOW_YET.contains(&r.as_str())
+                    && !UPGRADES_NOT_IN_THE_WINDOW.contains(&r.as_str())
+            })
+            .collect();
+        // A route the node does not serve yet is left out of the window's side; one it serves is compared as any
+        // other.
+        let early = |r: &str| IN_THE_WINDOW_BEFORE_THE_NODE.contains(&r) && !device.contains(r);
+        let early_streams: Vec<String> = IN_THE_WINDOW_BEFORE_THE_NODE
+            .iter()
+            .filter(|r| !streams.contains(**r))
+            .map(|r| (*r).to_owned())
             .collect();
         let ours: BTreeSet<String> = ROUTES
             .iter()
             .filter(|r| r.path != "/healthz")
             .map(|r| format!("{} {}", r.method, r.path))
+            .filter(|r| !early(r))
             .collect();
         assert_eq!(ours, device, "the allow-list and scope.ts part");
         let our_streams: BTreeSet<String> = ROUTES
             .iter()
             .filter(|r| r.kind == Kind::Stream)
             .map(|r| format!("{} {}", r.method, r.path))
+            .filter(|r| !early_streams.contains(r))
             .collect();
         assert_eq!(our_streams, streams, "the streams and STREAM_ROUTES part");
     }

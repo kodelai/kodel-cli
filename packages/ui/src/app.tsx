@@ -1,79 +1,29 @@
 /** @jsxImportSource preact */
 /** The screens of one node: pairing, the list of runs (kept current by the node's event stream) and a run. */
+
+import type { Me } from "@kodel-ai/node-client";
+import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { useClient } from "./context";
-import { Icon, type IconName } from "./icons";
-import { RunsTab } from "./list";
-import { useNodeData } from "./node-data";
-import { groupRuns, isWaiting } from "./projects";
-import { nameOf, RunScreen, StepScreen } from "./run";
-import { TaskScreen, TasksTab } from "./tasks";
-import { Modal, Toast } from "./ui";
-import { useWide, Workspace } from "./workspace";
+import { type NodeData, useNodeData } from "./node-data";
+import { pairCodeOf } from "./pair-link";
+import { PLAIN_TEXT } from "./prompt";
+import { VoiceTalkProvider } from "./voice";
+import { useWide } from "./wide";
+import { Workspace } from "./workspace";
 
-type TabName = "runs" | "pipelines" | "tasks" | "stats";
-type Route =
-  | { kind: "tab"; tab: TabName }
-  | { kind: "run"; id: string }
-  | { kind: "step"; id: string; index: number | "journal" }
-  | { kind: "task"; key: string }
-  | { kind: "pair"; code: string };
-
-const TABS: { tab: TabName; label: string; icon: IconName }[] = [
-  { tab: "runs", label: "Runs", icon: "inbox" },
-  { tab: "pipelines", label: "Pipelines", icon: "route" },
-  { tab: "tasks", label: "Tasks", icon: "tasks" },
-  { tab: "stats", label: "Stats", icon: "chart" },
-];
-
-function routeOf(hash: string): Route {
-  const pair = /^#pair=([A-Za-z0-9_-]+)$/.exec(hash);
-  if (pair?.[1]) return { kind: "pair", code: pair[1] };
-  const step = /^#\/run\/([^/]+)\/(?:step\/(\d+)|(journal))$/.exec(hash);
-  if (step?.[1]) {
-    return {
-      kind: "step",
-      id: decodeURIComponent(step[1]),
-      index: step[3] ? "journal" : Number(step[2]),
-    };
-  }
-  const task = /^#\/task\/([^/?]+)(?:\?project=[^&]*)?$/.exec(hash);
-  if (task?.[1]) return { kind: "task", key: decodeURIComponent(task[1]) };
-  const run = /^#\/run\/([^/]+)$/.exec(hash);
-  if (run?.[1]) return { kind: "run", id: decodeURIComponent(run[1]) };
-  const tab = TABS.find((t) => hash === `#/${t.tab}`);
-  return { kind: "tab", tab: tab?.tab ?? "runs" };
-}
-
-function TabBar(props: { current: TabName; waiting: number }) {
-  return (
-    <nav class="tabbar">
-      {TABS.map((t) => (
-        <a key={t.tab} href={`#/${t.tab}`} class={t.tab === props.current ? "on" : ""}>
-          <span class="tab-icon">
-            <Icon name={t.icon} />
-            {t.tab === "runs" && props.waiting > 0 ? (
-              <span class="badge">{props.waiting}</span>
-            ) : null}
-          </span>
-          {t.label}
-        </a>
-      ))}
-    </nav>
-  );
-}
-
-function Soon(props: { title: string }) {
-  return (
-    <div class="screen">
-      <header class="bar">
-        <div class="bar-title">
-          <h1>{props.title}</h1>
-        </div>
-      </header>
-      <p class="empty">Coming next.</p>
-    </div>
-  );
+/**
+ * The pairing code of the page's address, followed as it changes: a `#pair=` link opened in a tab that is already
+ * open changes only the hash, and the screen that pairs must show without a reload.
+ */
+function usePairCode(): string | undefined {
+  const [code, setCode] = useState(() => pairCodeOf(location.hash));
+  useEffect(() => {
+    const onHash = () => setCode(pairCodeOf(location.hash));
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
+  return code;
 }
 
 function guessName(): string {
@@ -126,7 +76,11 @@ function PairScreen(props: { code?: string; onPaired: () => void }) {
       </p>
       <label>
         Device name
-        <input value={name} onInput={(e) => setName((e.target as HTMLInputElement).value)} />
+        <input
+          {...PLAIN_TEXT}
+          value={name}
+          onInput={(e) => setName((e.target as HTMLInputElement).value)}
+        />
       </label>
       {error ? <p class="bad">{error}</p> : null}
       <button type="button" class="btn primary wide" disabled={busy} onClick={pair}>
@@ -136,153 +90,133 @@ function PairScreen(props: { code?: string; onPaired: () => void }) {
   );
 }
 
-/** A screen by the place it is at: where the list was scrolled is kept per screen. */
-const routeKey = (r: Route) =>
-  r.kind === "tab"
-    ? r.tab
-    : r.kind === "run"
-      ? `run:${r.id}`
-      : r.kind === "step"
-        ? `step:${r.id}:${r.index}`
-        : r.kind === "task"
-          ? `task:${r.key}`
-          : "pair";
+/** The rights of a device on a node with no project: none, as nothing is there to act on. */
+const NO_PROJECT_ME: Me = {
+  device: { id: "", name: "" },
+  project: "",
+  source: "project",
+  canDecide: false,
+  canComment: false,
+  canAsk: false,
+  canCommentTask: false,
+  canCreateTask: false,
+  canPublishTask: false,
+  canApproveTask: false,
+  canCancel: false,
+  canStartTask: false,
+  canStopAgent: false,
+  canChat: false,
+};
 
-export function App() {
+export interface AppProps {
+  /**
+   * The node the screens show, where the app opens one of several (the desktop): what is read from a node is read
+   * again from scratch when it changes, and nothing of one node shows on another.
+   */
+  node?: string;
+  /**
+   * In place of what the node says, while it cannot be asked (the desktop's notices: connecting, not running). A wide
+   * screen keeps the frame of the workspace around it, so that a switch of node changes only what the node fills in.
+   */
+  notice?: ComponentChildren;
+}
+
+/** What `NodeSource` read, and of which node. */
+interface Got {
+  node: string | undefined;
+  data: NodeData;
+}
+
+/**
+ * Reads the node (`useNodeData`) and hands what it read up to `App`. It is keyed by the node: another node starts its
+ * reads afresh, while the frame `App` draws stays where it is.
+ */
+function NodeSource(props: { node: string | undefined; onData: (got: Got) => void }) {
   const data = useNodeData();
-  const { me, projects, project, runs, inbox, live, now, unreachable, noProject, toast } = data;
-  const { choose, whoami, notify } = data;
+  // A new object on each render: it goes up only when one of its members changed.
+  useLayoutEffect(() => props.onData({ node: props.node, data }), Object.values(data));
+  return null;
+}
+
+export function App(props: AppProps = {}) {
+  // One voice talk per device, above the screens: it goes on when another screen opens, and ends when the window shows
+  // another node (`voice.tsx`). No key here: the frame stays the same elements through a switch of node.
+  return (
+    <VoiceTalkProvider>
+      <AppOfNode {...props} />
+    </VoiceTalkProvider>
+  );
+}
+
+function AppOfNode(props: AppProps) {
+  const [got, setGot] = useState<Got | undefined>();
+  const fresh = props.notice === undefined && got?.node === props.node ? got?.data : undefined;
+  // What was read of this node while it answered stays while it does not (a restart after an update, the network):
+  // the screens, the panels and the words typed in them keep their places under the notice, and once the node answers
+  // again they stay until it has said who this device is. A node that refuses the device, or has no project now, is
+  // shown as it is.
+  const shown = useRef<Got | undefined>(undefined);
+  if (fresh?.me) shown.current = { node: props.node, data: fresh };
+  const last = shown.current;
+  const kept = last !== undefined && last.node === props.node ? last.data : undefined;
+  const settled = fresh !== undefined && (fresh.me !== undefined || fresh.noProject);
+  const keep = kept !== undefined && !settled;
+  return (
+    <>
+      {props.notice === undefined ? (
+        <NodeSource key={props.node ?? ""} node={props.node} onData={setGot} />
+      ) : null}
+      {keep ? (
+        <Screens node={props.node} data={kept} notice={undefined} offline={props.notice} />
+      ) : (
+        <Screens node={props.node} data={fresh} notice={props.notice} />
+      )}
+    </>
+  );
+}
+
+/** The middle while the node is asked: it shows only when the wait lasts. */
+const LOADING = <p class="empty ws-late">Loading…</p>;
+
+function Screens(props: {
+  node: string | undefined;
+  data: NodeData | undefined;
+  notice: ComponentChildren | undefined;
+  /** The node does not answer and `data` is what it said last: this goes over the middle. */
+  offline?: ComponentChildren;
+}) {
+  const { node, data, notice } = props;
   const wide = useWide();
-  const [route, setRoute] = useState<Route>(routeOf(location.hash));
-  const scrolls = useRef(new Map<string, number>());
-  const shown = useRef(routeKey(route));
-  const [more, setMore] = useState(false);
-
-  useEffect(() => {
-    history.scrollRestoration = "manual";
-    const onHash = () => {
-      // Where the screen being left was scrolled, so that coming back finds the same place.
-      scrolls.current.set(shown.current, window.scrollY);
-      setRoute(routeOf(location.hash));
-    };
-    window.addEventListener("hashchange", onHash);
-    return () => window.removeEventListener("hashchange", onHash);
-  }, []);
-
-  useLayoutEffect(() => {
-    const key = routeKey(route);
-    shown.current = key;
-    window.scrollTo(0, scrolls.current.get(key) ?? 0);
-  }, [route]);
-
-  if (route.kind === "pair" && !me) {
-    return <PairScreen code={route.code} onPaired={whoami} />;
+  const pairCode = usePairCode();
+  // Only an app that opens one of several nodes keeps the frame while it asks one: the web UI, with its one node,
+  // shows a device that is not paired the pairing screen and no frame before it.
+  const framed = node !== undefined;
+  if (data === undefined) {
+    if (wide && framed) return <Workspace node={node} pending={notice ?? LOADING} />;
+    return <>{notice ?? LOADING}</>;
+  }
+  const { me, unreachable, noProject, whoami } = data;
+  if (pairCode !== undefined && !me) {
+    return <PairScreen key={pairCode} code={pairCode} onPaired={whoami} />;
+  }
+  // A phone gets the workspace too, folded to one column (docs/ui.md, "Phone").
+  if (me === undefined && noProject) {
+    return <Workspace node={node} data={{ ...data, me: NO_PROJECT_ME }} empty />;
   }
   if (me === undefined) {
-    return unreachable ? (
-      <div class="pair">
-        <h1>Can't reach Kodel</h1>
-        <p class="muted">
-          Is <code>kodel daemon</code> running? Trying again…
-        </p>
-      </div>
-    ) : noProject ? (
-      <div class="pair">
-        <h1>No project yet</h1>
-        <p class="muted">
-          On the computer, run <code>kodel project add</code> in a project: the node serves it here.
-        </p>
-      </div>
-    ) : (
-      <p class="empty">Loading…</p>
-    );
+    if (unreachable) {
+      const place = (
+        <div class="pair">
+          <h1>Can't reach Kodel</h1>
+          <p class="muted">
+            Is <code>kodel daemon</code> running? Trying again…
+          </p>
+        </div>
+      );
+      return wide && framed ? <Workspace node={node} pending={place} /> : place;
+    }
+    return wide && framed ? <Workspace node={node} pending={LOADING} /> : LOADING;
   }
   if (me === null) return <PairScreen onPaired={whoami} />;
-  if (wide) return <Workspace data={{ ...data, me }} />;
-
-  const sessions = project === undefined ? undefined : runs.get(project)?.sessions;
-  const waiting = inbox.filter(isWaiting).length;
-  const tab: TabName = route.kind === "tab" ? route.tab : route.kind === "task" ? "tasks" : "runs";
-  document.title = waiting > 0 ? `(${waiting}) Kodel` : "Kodel";
-
-  return (
-    <div class="app">
-      {route.kind === "task" ? (
-        <TaskScreen
-          taskKey={route.key}
-          sessions={sessions}
-          me={me}
-          now={now}
-          notify={notify}
-          nameOf={nameOf}
-        />
-      ) : route.kind === "step" ? (
-        <StepScreen
-          id={route.id}
-          index={route.index}
-          title={nameOf(sessions?.find((s) => s.id === route.id))}
-        />
-      ) : route.kind === "run" ? (
-        <RunScreen
-          id={route.id}
-          session={sessions?.find((s) => s.id === route.id)}
-          me={me}
-          now={now}
-          notify={notify}
-        />
-      ) : (
-        <>
-          {tab === "runs" ? (
-            <RunsTab
-              groups={groupRuns(projects, runs)}
-              current={me.project}
-              inbox={inbox}
-              now={now}
-              live={live}
-              onProject={choose}
-              onMore={() => setMore(true)}
-            />
-          ) : tab === "tasks" && me.canTasks ? (
-            <TasksTab me={me} onMore={() => setMore(true)} notify={notify} />
-          ) : (
-            <Soon title={TABS.find((t) => t.tab === tab)?.label ?? ""} />
-          )}
-          <TabBar current={tab} waiting={waiting} />
-        </>
-      )}
-      {more ? (
-        <Modal
-          title={me.project}
-          onClose={() => setMore(false)}
-          actions={
-            <button type="button" class="btn" onClick={() => setMore(false)}>
-              Close
-            </button>
-          }
-        >
-          <div class="sheet-row">
-            <span>Connection</span>
-            <span class="muted">{live ? "live" : "offline"}</span>
-          </div>
-          <div class="sheet-row">
-            <span>This device</span>
-            <span class="muted">{me.device.name}</span>
-          </div>
-          {me.source === "demo" ? (
-            <div class="sheet-row">
-              <span>Data</span>
-              <span class="muted">sample runs</span>
-            </div>
-          ) : null}
-          <div class="sheet-row">
-            <span>Unpair</span>
-            <span class="muted">
-              <code>kodel web revoke {me.device.id}</code> on the computer
-            </span>
-          </div>
-        </Modal>
-      ) : null}
-      {toast ? <Toast text={toast.text} ok={toast.ok} /> : null}
-    </div>
-  );
+  return <Workspace node={node} data={{ ...data, me }} offline={props.offline} />;
 }

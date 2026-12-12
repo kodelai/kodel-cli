@@ -182,14 +182,19 @@ describe("accepting a proposal", () => {
     expect(started.status).toBe("started");
   });
 
-  test("tNN_accepting_a_new_pipeline_works_in_a_project_with_no_pipelines_folder", async () => {
+  test("pe1_a_project_with_no_pipelines_keeps_an_accepted_one_on_the_machine", async () => {
     await rm(join(dir, ".kodel", "pipelines"), { recursive: true });
     await propose(pipeline("fresh"));
     const view = await host().pipelineProposal("fresh");
     expect(await host().acceptPipelineProposal("fresh", view?.hash ?? "")).toMatchObject({
       ok: true,
     });
-    expect(await pipelineFiles()).toEqual(["fresh.yaml"]);
+    const place = await host().pipelinePlace();
+    expect(place).toMatchObject({ store: "home", chosen: false });
+    expect(await readdir(place.homeDir)).toEqual(["fresh.yaml"]);
+    // Nothing in the repository, and the version is kept with who it came from.
+    expect(await readdir(join(dir, ".kodel")).then((n) => n.includes("pipelines"))).toBe(false);
+    expect(await host().pipelineVersions("fresh")).toMatchObject([{ n: 1, by: "agent" }]);
   });
 
   test("tNN_accepting_a_change_replaces_the_existing_file", async () => {

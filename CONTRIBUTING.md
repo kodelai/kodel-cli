@@ -6,7 +6,7 @@ short version.
 
 ## Reporting a problem
 
-Open an [issue](https://github.com/kodelai/kodel-cli/issues/new/choose). Include the output of
+Open an [issue](https://github.com/kodelai/kodel/issues/new/choose). Include the output of
 `kodel --version`, the coding agent you use, your operating system and, if you can, what
 `kodel status <run>` shows. For a security problem, follow [SECURITY.md](SECURITY.md) instead.
 

@@ -1,0 +1,25 @@
+{"v":2,"id":"00000000-0000-7000-8000-000000000000","seq":1,"ts":1700000000000,"type":"session.started","engine":"claude","nativeId":"00000000-0000-4000-8000-000000000000","permissions":"dontAsk","model":"opus","engineVersion":"1.0.0","capabilities":{"interrupt":true,"steer":false,"setModel":true,"setEffort":true,"rewind":false,"fork":false,"compact":false,"turnDiff":false,"todo":false,"usageLimits":true,"nativeAttach":"sequential"}}
+{"v":2,"id":"00000000-0000-7000-8000-000000000000","seq":2,"ts":1700000000000,"type":"turn.started","turn":1,"origin":"start"}
+{"v":2,"id":"00000000-0000-7000-8000-000000000000","seq":3,"ts":1700000000000,"type":"session.status","status":"working"}
+{"v":2,"id":"00000000-0000-7000-8000-000000000000","seq":4,"ts":1700000000000,"type":"tool.started","turn":1,"tool":"kodel_1_0","name":"mcp__kodel__pipeline_next_step","summary":"run r_000000000_0000"}
+{"v":2,"id":"00000000-0000-7000-8000-000000000000","seq":5,"ts":1700000000000,"type":"tool.completed","turn":1,"tool":"kodel_1_0","ok":true}
+{"v":2,"id":"00000000-0000-7000-8000-000000000000","seq":6,"ts":1700000000000,"type":"permission.denied","turn":1,"name":"Bash","by":"holder","detail":"kodel gate approve r_000000000_0000"}
+{"v":2,"id":"00000000-0000-7000-8000-000000000000","seq":7,"ts":1700000000000,"type":"message.completed","turn":1,"text":"The plan is written: [REDACTED:github-token] stays out."}
+{"v":2,"id":"00000000-0000-7000-8000-000000000000","seq":8,"ts":1700000000000,"type":"usage.limits","windows":[{"name":"five_hour","used":0.25,"resets_at":1700018000000},{"name":"seven_day","used":0.1}]}
+{"v":2,"id":"00000000-0000-7000-8000-000000000000","seq":9,"ts":1700000000000,"type":"turn.completed","turn":1,"status":"ok","cost":{"usd":0.42},"tokens":{"input":1200,"output":310,"cache_read":800}}
+{"v":2,"id":"00000000-0000-7000-8000-000000000000","seq":10,"ts":1700000000000,"type":"session.status","status":"idle"}
+{"v":2,"id":"00000000-0000-7000-8000-000000000000","seq":11,"ts":1700000000000,"type":"session.model","model":"sonnet"}
+{"v":2,"id":"00000000-0000-7000-8000-000000000000","seq":12,"ts":1700000000000,"type":"session.effort","effort":"high"}
+{"v":2,"id":"00000000-0000-7000-8000-000000000000","seq":13,"ts":1700000000000,"type":"turn.started","turn":2,"origin":"person"}
+{"v":2,"id":"00000000-0000-7000-8000-000000000000","seq":14,"ts":1700000000000,"type":"message.person","turn":2,"text":"go on"}
+{"v":2,"id":"00000000-0000-7000-8000-000000000000","seq":15,"ts":1700000000000,"type":"session.status","status":"working"}
+{"v":2,"id":"00000000-0000-7000-8000-000000000000","seq":16,"ts":1700000000000,"type":"tool.started","turn":2,"tool":"tool_2_0","name":"Read"}
+{"v":2,"id":"00000000-0000-7000-8000-000000000000","seq":17,"ts":1700000000000,"type":"tool.completed","turn":2,"tool":"tool_2_0","ok":true,"summary":"plan.md"}
+{"v":2,"id":"00000000-0000-7000-8000-000000000000","seq":18,"ts":1700000000000,"type":"error","message":"the engine went away"}
+{"v":2,"id":"00000000-0000-7000-8000-000000000000","seq":19,"ts":1700000000000,"type":"turn.completed","turn":2,"status":"error"}
+{"v":2,"id":"00000000-0000-7000-8000-000000000000","seq":20,"ts":1700000000000,"type":"ui.show","turn":2,"tool":"show_run","uri":"ui://kodel/run","args":{"run":"r_0mxaxhwbv_3och"},"snapshot":{"project":"demo-shop","run_id":"r_0mxaxhwbv_3och","pipeline":"dev","status":"failed","total_s":12,"work_s":10,"waiting_s":0,"steps":[{"node":"plan","gate":false,"attempts":1,"seconds":10}],"waiting":[]},"at":1700000000000}
+{"v":2,"id":"00000000-0000-7000-8000-000000000000","seq":21,"ts":1700000000000,"type":"turn.started","turn":3,"origin":"wake"}
+{"v":2,"id":"00000000-0000-7000-8000-000000000000","seq":22,"ts":1700000000000,"type":"message.kodel","turn":3,"text":"Kodel: from your card, the person approved plan-approval of r_0mxaxhwbv_3och (demo-shop) at 22:13 UTC. Read manager_inbox before you act on anything else it showed."}
+{"v":2,"id":"00000000-0000-7000-8000-000000000000","seq":23,"ts":1700000000000,"type":"task.started","task":"a5c2e8f41b09d7a36","kind":"local_agent","description":"critic: tests"}
+{"v":2,"id":"00000000-0000-7000-8000-000000000000","seq":24,"ts":1700000000000,"type":"task.completed","task":"a5c2e8f41b09d7a36","status":"completed"}
+{"v":2,"id":"00000000-0000-7000-8000-000000000000","seq":25,"ts":1700000000000,"type":"turn.started","turn":4,"origin":"engine"}

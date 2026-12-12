@@ -17,7 +17,9 @@ import {
 } from "@kodel-ai/local";
 import { AGENT_HUMAN_COMMANDS } from "../src/agent-commands";
 import { runCli } from "../src/cli";
+import { CONNECTOR_HUMAN_COMMANDS } from "../src/connector-commands";
 import { HUMAN_ONLY_COMMANDS, INSIDE_SESSION_REFUSAL } from "../src/human-only";
+import { PLUGIN_HUMAN_COMMANDS } from "../src/plugin-commands";
 
 const RUN = "r_0mw53d7fj_none";
 const SESSION = "a_000000001_0000";
@@ -25,25 +27,55 @@ const SESSION = "a_000000001_0000";
 /** Arguments that take each command of the registry to its guard, and no further than a harmless refusal. */
 const ARGS: Record<string, string[]> = {
   gate: ["gate", "approve", RUN],
+  answer: ["answer", RUN],
   resume: ["resume", RUN],
   migrate: ["migrate", RUN],
   ack: ["ack", RUN],
   seal: ["seal", RUN],
+  "run stop": ["run", "stop", RUN],
   "run cancel": ["run", "cancel", RUN, "--reason", "a duplicate"],
+  "run link": ["run", "link", RUN, "KDL-NONE"],
   "pipeline changes apply": ["pipeline", "changes", "apply", RUN],
   "pipeline changes discard": ["pipeline", "changes", "discard", RUN],
   "pipeline changes restore": ["pipeline", "changes", "restore", RUN],
   "pipeline proposals apply": ["pipeline", "proposals", "apply", "none"],
   "pipeline proposals discard": ["pipeline", "proposals", "discard", "none"],
   "task approve": ["task", "approve", "KDL-NONE"],
+  "task publish": ["task", "publish", "KDL-NONE", "--to", "none"],
   "web pair": ["web", "pair"],
   "web revoke": ["web", "revoke", "none"],
   "web token add": ["web", "token", "add", "--name", "laptop"],
   "web token revoke": ["web", "token", "revoke", "none"],
   "daemon stop": ["daemon", "stop"],
-  "project add": ["project", "add", "--serve"],
+  "project add": ["project", "add"],
   "project rm": ["project", "rm", "none"],
-  "project serve": ["project", "serve", "on", "none"],
+  "project pause": ["project", "pause", "none"],
+  "project resume": ["project", "resume", "none"],
+  "plugin add": ["plugin", "add", "/nowhere", "--prefix", "ACM"],
+  "plugin update": ["plugin", "update", "none"],
+  "plugin rm": ["plugin", "rm", "none"],
+  "secret set": ["secret", "set", "TOKEN"],
+  "secret rm": ["secret", "rm", "TOKEN"],
+  "plugin trust": ["plugin", "trust", "none"],
+  "plugin untrust": ["plugin", "untrust", "none"],
+  "plugin policy": ["plugin", "policy", "none", "--autostart", "off"],
+  "plugin accept": ["plugin", "accept", "none"],
+  "plugin dev new": ["plugin", "dev", "new", "none"],
+  "plugin dev restore": ["plugin", "dev", "restore", "none", "--to", "v1"],
+  "workspace rm": ["workspace", "rm", "ws_none"],
+  "workspace add-repo": ["workspace", "add-repo", "ws_none", "lib"],
+  "port link": ["port", "link", "0".repeat(32)],
+  "port close": ["port", "close", "0".repeat(32)],
+  "port share": ["port", "share", "0".repeat(32)],
+  "port unshare": ["port", "unshare", "0".repeat(32)],
+  "project repo add": ["project", "repo", "add", "lib", "https://example.com/lib.git"],
+  "project repo rm": ["project", "repo", "rm", "lib"],
+  "connector add": ["connector", "add", "none", "--url", "https://example.com/mcp"],
+  "connector rm": ["connector", "rm", "none"],
+  "connector approve": ["connector", "approve", "none"],
+  "connector unapprove": ["connector", "unapprove", "none"],
+  "connector grant": ["connector", "grant", "none"],
+  "connector revoke": ["connector", "revoke", "none"],
   "agent stop": ["agent", "stop", SESSION],
   "agent rm": ["agent", "rm", SESSION],
   // A name that is not valid: outside a session the command stops there, before it starts anything.
@@ -53,6 +85,7 @@ const ARGS: Record<string, string[]> = {
   // There is no such agent to continue: outside a session the command stops there.
   "agent start": ["agent", "start", "--resume", "none"],
   "agent prune": ["agent", "prune", "--dry-run"],
+  "agent login": ["agent", "login", "no-such-engine"],
 };
 
 let dir: string;
@@ -119,9 +152,21 @@ describe("t47 a person's commands inside an agent session", () => {
     // The registry is what the CLI guards: one call of the guard per command, and the screen (`tui`).
     const source = (file: string) => readFileSync(join(import.meta.dir, "../src", file), "utf8");
     expect(source("cli.ts").match(/^\s+requireHuman\(\);$/gm)?.length).toBe(
-      HUMAN_ONLY_COMMANDS.length - AGENT_HUMAN_COMMANDS.length + 1,
+      HUMAN_ONLY_COMMANDS.length -
+        AGENT_HUMAN_COMMANDS.length -
+        PLUGIN_HUMAN_COMMANDS.length -
+        CONNECTOR_HUMAN_COMMANDS.length +
+        1,
     );
-    expect(source("agent-commands.ts").match(/ctx\.requireHuman\(\);/g)?.length).toBe(
+    // One call per command of `kodel plugin` and of `kodel secret` (set and rm; ls only names them).
+    expect(source("plugin-commands.ts").match(/ctx\.requireHuman\(\);/g)?.length).toBe(
+      PLUGIN_HUMAN_COMMANDS.length,
+    );
+    expect(source("connector-commands.ts").match(/ctx\.requireHuman\(\);/g)?.length).toBe(
+      CONNECTOR_HUMAN_COMMANDS.length,
+    );
+    // `agent login --token-stdin` asks it with `pipedInput`: a call all the same.
+    expect(source("agent-commands.ts").match(/ctx\.requireHuman\(/g)?.length).toBe(
       AGENT_HUMAN_COMMANDS.length,
     );
     expect(INSIDE_SESSION_REFUSAL).toBe(

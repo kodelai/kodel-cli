@@ -179,10 +179,11 @@ describe("the engine under test comes from outside (TASK-FHXB, D-8)", () => {
   test("fhxb_engine_binary_and_version_come_from_outside", async () => {
     const root = mkdtempSync(join(tmpdir(), "kd-engine-bin-"));
     try {
-      const old = fakeAt(root, "0.0.1");
+      // D-8 revised (TASK-ZDXQ): an sdk worker needs claude 2.1.332 (`sdkMinVersion`); above it, any version starts.
+      const old = fakeAt(root, "2.1.332");
       const young = fakeAt(root, "99.0.0");
       for (const [program, version] of [
-        [old, "0.0.1"],
+        [old, "2.1.332"],
         [young, "99.0.0"],
       ] as const) {
         const binDir = join(root, `bin-${version}`);
@@ -224,7 +225,7 @@ describe("the engine under test comes from outside (TASK-FHXB, D-8)", () => {
         });
         expect(
           await launcher.preflight({ dialog: false, taskLink: false, noTask: true, pipelines: 1 }),
-        ).toEqual({ ok: true });
+        ).toMatchObject({ ok: true });
       }
 
       // Without the variable, the engine's own name on PATH.

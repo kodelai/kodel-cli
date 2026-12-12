@@ -234,6 +234,50 @@ describe("task_dxn6 gate-decision: commit", () => {
 
 const worse_ = (): ChangeReport => ({ kind: "unavailable", reason: "x" });
 
+describe("t_approve_comments gate-decision: an approval of a step with comments", () => {
+  const shown = { csv: "place,problem\na.ts,too big", count: 1 };
+
+  test("t_approve_comments_without_a_choice_the_person_is_asked", async () => {
+    const error = await refused(
+      prepareGateDecision(fake({ comments: shown }), { decision: "approve" }),
+    );
+    expect(error.code).toBe("comments_undecided");
+    expect(error.comments).toEqual(shown);
+    expect(error.message).toContain("--with-comments");
+    // none recorded: nothing to ask
+    const none = await prepareGateDecision(fake(), { decision: "approve" });
+    expect(none.commentsChoice).toBeUndefined();
+  });
+
+  test("t_approve_comments_carried_or_dropped_is_shown_and_written", async () => {
+    const choices: unknown[] = [];
+    const run = fake({ comments: shown });
+    run.decideHuman = async (...args: unknown[]) => {
+      choices.push(args[6]);
+      return OK;
+    };
+    const carry = await prepareGateDecision(run, { decision: "approve", comments: "carry" });
+    expect(carry.questions[0]).toContain("will go to the next step with the approval");
+    await commitGateDecision(run, carry, undefined, { recheck: true });
+    const drop = await prepareGateDecision(run, { decision: "approve", comments: "drop" });
+    expect(drop.questions[0]).toContain("1 comment(s) recorded at this step will be dropped.");
+    await commitGateDecision(run, drop, undefined);
+    expect(choices).toEqual(["carry", "drop"]);
+  });
+
+  test("t_approve_comments_with_recheck_comments_that_changed_are_refused", async () => {
+    const prepared = await prepareGateDecision(fake({ comments: shown }), {
+      decision: "approve",
+      comments: "carry",
+    });
+    const changed = fake({ comments: { csv: `${shown.csv}\nb.ts,more`, count: 2 } });
+    expect(
+      (await refused(commitGateDecision(changed, prepared, undefined, { recheck: true }))).message,
+    ).toContain("changed while you were reading");
+    expect(changed.calls).not.toContain("decide");
+  });
+});
+
 describe("task_dxn6 gate-decision: resume", () => {
   test("a run of another checkout is refused before anything else", async () => {
     const run = fake({ foreign: "/other", pending: true, pauses: ["check"], status: "paused" });
@@ -261,5 +305,21 @@ describe("task_dxn6 gate-decision: resume", () => {
     const fine = fake({ pauses: ["check"], status: "paused" });
     await commitResume(fine, prepared, { recheck: true });
     expect(fine.calls).toContain("resume");
+  });
+});
+
+describe("ghcode: the commit a person saw at a gate", () => {
+  test("ghcode_the_head_given_to_the_check_reaches_the_write", async () => {
+    const run = fake();
+    let seen: string | undefined;
+    run.decideHuman = async (...args) => {
+      seen = args[7];
+      return OK;
+    };
+    const head = "d".repeat(40);
+    const prepared = await prepareGateDecision(run, { decision: "approve", node: "g", head });
+    expect(prepared.head).toBe(head);
+    await commitGateDecision(run, prepared, undefined);
+    expect(seen).toBe(head);
   });
 });

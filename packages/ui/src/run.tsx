@@ -9,6 +9,7 @@ import {
   type AskRef,
   type CancelAnswer,
   type Comment,
+  type CommentsChoice,
   type DecisionRef,
   formatAge,
   type GateDetail,
@@ -19,16 +20,19 @@ import {
   type WebDiff,
   type WebDiffRow,
 } from "@kodel-ai/node-client";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { AskNoteSheet, AskPanel } from "./ask";
+import { agentExitedText, agentStoppedClock } from "./board-model";
 import { ChatPanel } from "./chat";
 import { useClient } from "./context";
 import { Icon } from "./icons";
 import { BlockView, blocksOf, Markdown } from "./md";
+import { QuestionPin } from "./question-answer";
+import { commentsQuestion } from "./review-model";
+import { RestartButton } from "./start";
+import { TaskLinkDialog, type TaskLinkOps } from "./task-link";
 import { AgentTimeline, Entries } from "./timeline";
 import { duration, Modal, Prose, TextBox } from "./ui";
-
-const SEVERITIES = ["blocker", "critical", "major", "minor", "info"] as const;
 
 type Notify = (text: string, ok: boolean) => void;
 
@@ -188,7 +192,7 @@ function anchorOf(location: string): string {
   return `${range[1]}:${range[3]}${range[4] === " (removed lines)" ? " (removed line)" : ""}`;
 }
 
-function DiffRows(props: {
+export function DiffRows(props: {
   diff: WebDiff | undefined;
   comments: Comment[];
   picked?: Map<number, WebDiffRow> | undefined;
@@ -251,7 +255,6 @@ function DiffRows(props: {
             </div>
             {notes.map((c, j) => (
               <div key={j} class="d-comment">
-                <span class={`sev sev-${c.severity}`}>{c.severity}</span>
                 <Prose text={c.description} />
               </div>
             ))}
@@ -347,7 +350,6 @@ function RenderedDiff(props: {
                 </div>
                 {notes.map((c, n) => (
                   <div key={n} class="d-comment">
-                    <span class={`sev sev-${c.severity}`}>{c.severity}</span>
                     <Prose text={c.description} />
                   </div>
                 ))}
@@ -600,13 +602,12 @@ function CommentSheet(props: {
   onSave: (c: Comment) => Promise<void>;
 }) {
   const [text, setText] = useState(props.text ?? "");
-  const [severity, setSeverity] = useState<string>("major");
   const [busy, setBusy] = useState(false);
   const save = async () => {
     if (text.trim() === "") return;
     setBusy(true);
     try {
-      await props.onSave({ severity, location: props.place, description: text.trim() });
+      await props.onSave({ location: props.place, description: text.trim() });
       props.onClose();
     } catch {
       // The notice says why; the text stays to try again.
@@ -635,18 +636,6 @@ function CommentSheet(props: {
       }
     >
       <code class="sheet-place">{props.place}</code>
-      <div class="sevs">
-        {SEVERITIES.map((s) => (
-          <button
-            type="button"
-            key={s}
-            class={`sev sev-${s} ${severity === s ? "on" : ""}`}
-            onClick={() => setSeverity(s)}
-          >
-            {s}
-          </button>
-        ))}
-      </div>
       <TextBox value={text} placeholder="What should change?" onInput={setText} />
     </Modal>
   );
@@ -802,6 +791,8 @@ const tabs = new Map<string, RunTab>();
 
 type Asking =
   | { step: "reason"; reason: string }
+  /** An Approve of a gate with comments: what becomes of them. */
+  | { step: "comments"; count: number }
   | {
       step: "confirm";
       decision: "approve" | "reject" | "resume";
@@ -847,6 +838,8 @@ export function RunScreen(props: {
   const [instructions, setInstructions] = useState(false);
   const [canceling, setCanceling] = useState(false);
   const [stopping, setStopping] = useState<number | undefined>();
+  /** The flow of a stop of the run after its step that waits for the person's second tap. */
+  const [holding, setHolding] = useState<number | undefined>();
   // The tabs stick right under the header, whatever height the header has on this screen.
   const root = useRef<HTMLDivElement>(null);
   const head = useRef<HTMLElement>(null);
@@ -921,7 +914,11 @@ export function RunScreen(props: {
     }
   };
 
-  const ask = async (decision: "approve" | "reject" | "resume", reason?: string) => {
+  const ask = async (
+    decision: "approve" | "reject" | "resume",
+    reason?: string,
+    comments?: CommentsChoice,
+  ) => {
     if (!picked) return;
     setBusy(true);
     try {
@@ -932,8 +929,12 @@ export function RunScreen(props: {
         picked.attempt === undefined
           ? { ...picked, attempt: detail.attempt }
           : picked;
-      const { flow, result } = await api.check(id, ref, decision, reason);
+      const { flow, result } = await api.check(id, ref, decision, reason, comments);
       if (!result.ok) {
+        if (result.code === "GATE_COMMENTS_UNDECIDED") {
+          setAsking({ step: "comments", count: result.comments ?? 0 });
+          return;
+        }
         if (result.needsReason) setAsking({ step: "reason", reason: reason ?? "" });
         else setAsking(undefined);
         props.notify(result.message, false);
@@ -994,7 +995,54 @@ export function RunScreen(props: {
     }
   };
 
+  const holdAsk = async () => {
+    setBusy(true);
+    try {
+      const r = await api.stopRun(id);
+      if (r.step === "confirm") setHolding(r.flow);
+    } catch (e) {
+      props.notify((e as Error).message, false);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const holdConfirmed = async () => {
+    if (holding === undefined) return;
+    setBusy(true);
+    try {
+      const r = await api.stopRun(id, holding);
+      setHolding(undefined);
+      if (r.step === "done") {
+        const { result } = r;
+        props.notify(
+          result.status === "refused"
+            ? result.reason
+            : result.status === "marked"
+              ? "The run stops after its current step"
+              : "The run stopped after its step",
+          result.status !== "refused",
+        );
+      }
+    } catch (e) {
+      setHolding(undefined);
+      props.notify((e as Error).message, false);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const [linking, setLinking] = useState<"link" | "create" | undefined>();
+  const linkOps = useMemo<TaskLinkOps>(
+    () => ({ draft: () => api.runTaskDraft(id), link: (input) => api.linkRunTask(id, input) }),
+    [api, id],
+  );
+  const linkable = me.canLinkTask === true && session !== undefined && !session.taskKey;
+
   const waiting = session?.status === "waiting";
+  const holdable =
+    me.canStopRun === true &&
+    session?.stopAfterStep === undefined &&
+    (waiting || session?.status === "running");
   const cancelable = me.canCancel && (waiting || session?.status === "running");
   const decidable = waiting && picked !== undefined && me.canDecide;
   const changes = detail?.changes;
@@ -1034,6 +1082,39 @@ export function RunScreen(props: {
             >
               <Icon name="tasks" />
             </a>
+          ) : null}
+          {linkable ? (
+            <>
+              <button
+                type="button"
+                class="text-btn"
+                id="run-link-task"
+                onClick={() => setLinking("link")}
+                title="Tie this run, started without a task, to a task"
+              >
+                Link to task
+              </button>
+              <button
+                type="button"
+                class="text-btn"
+                id="run-create-task"
+                onClick={() => setLinking("create")}
+                title="Make a task from what this run did, and tie the run to it"
+              >
+                Create task from this
+              </button>
+            </>
+          ) : null}
+          {holdable ? (
+            <button
+              type="button"
+              class="text-btn"
+              disabled={busy}
+              onClick={holdAsk}
+              title="Let the agent finish the step it is on, then hold the run until it is resumed"
+            >
+              Stop after step
+            </button>
           ) : null}
           {me.canStopAgent && (session?.status === "running" || session?.status === "waiting") ? (
             <button type="button" class="text-btn" disabled={busy} onClick={stopAsk}>
@@ -1076,6 +1157,68 @@ export function RunScreen(props: {
             is closed with it. The daemon does not start the agent again.
           </p>
         </Modal>
+      ) : null}
+
+      {linking !== undefined ? (
+        <TaskLinkDialog
+          what={`run ${nameOf(session) ?? id}`}
+          mode={linking}
+          ops={linkOps}
+          onClose={() => setLinking(undefined)}
+          onDone={(notice) => {
+            setLinking(undefined);
+            props.notify(notice.text, notice.ok);
+          }}
+        />
+      ) : null}
+
+      {holding !== undefined ? (
+        <Modal
+          title="Stop the run after its step?"
+          onClose={() => setHolding(undefined)}
+          actions={
+            <>
+              <button type="button" class="btn" onClick={() => setHolding(undefined)}>
+                Cancel
+              </button>
+              <button type="button" class="btn primary" disabled={busy} onClick={holdConfirmed}>
+                Stop after step
+              </button>
+            </>
+          }
+        >
+          <p class="muted small">
+            The agent finishes the step it is on and is told to stop; no next step is started. A
+            gate or a pause that waits stays as it is. Resume the run to go on.
+          </p>
+        </Modal>
+      ) : null}
+
+      {session?.status === "running" && session.agentExited !== undefined ? (
+        <div class="warn-line bad" id="run-agent-exited">
+          <span>
+            The run's agent ended outside a wait ({agentExitedText(session)}). Nothing goes on with
+            the run until its agent is started again or the run is canceled.
+          </span>
+          {me.canRestartAgent === true ? (
+            <RestartButton runId={id} project={undefined} notify={props.notify} class="text-btn" />
+          ) : null}
+        </div>
+      ) : null}
+
+      {session?.status === "running" && session.agentStopped !== undefined ? (
+        <div class="warn-line" id="run-agent-stopped">
+          <span>
+            Waiting for you: the agent ended its turn at {agentStoppedClock(session)} without
+            handing in its step. Nothing wakes it: write to it in the run's feed.
+          </span>
+        </div>
+      ) : null}
+
+      {session?.stopAfterStep === "marked" ? (
+        <div class="warn-line">Stops after its current step, as asked.</div>
+      ) : session?.stopAfterStep === "stopped" ? (
+        <div class="warn-line">Stopped after its step, as asked. Resume it to go on.</div>
       ) : null}
 
       {refs.length > 1 ? (
@@ -1175,7 +1318,6 @@ export function RunScreen(props: {
                   {detail.comments.map((c, i) => (
                     <div key={`${i}:${c.location}`} class="comment">
                       <div class="comment-head">
-                        <span class={`sev sev-${c.severity}`}>{c.severity}</span>
                         <code class="muted">{c.location}</code>
                         {canComment ? (
                           <button
@@ -1303,7 +1445,24 @@ export function RunScreen(props: {
           <span class="muted">Sample data: decisions aren't written</span>
         </div>
       ) : null}
-      {!chosen && decidable ? (
+      {!chosen && waiting && picked?.kind === "question"
+        ? (() => {
+            const question = session?.questions?.find((q) => q.node === picked.node);
+            return question ? (
+              <div class="actionbar">
+                <QuestionPin
+                  key={question.id}
+                  runId={id}
+                  question={question}
+                  canDecide={me.canDecide}
+                  notify={props.notify}
+                  onAnswered={() => void load()}
+                />
+              </div>
+            ) : null;
+          })()
+        : null}
+      {!chosen && decidable && picked.kind !== "question" ? (
         <div class="actionbar">
           {picked.kind === "pause" ? (
             <button
@@ -1419,6 +1578,45 @@ export function RunScreen(props: {
             value={asking.reason}
             onInput={(r) => setAsking({ step: "reason", reason: r })}
           />
+        </Modal>
+      ) : null}
+
+      {asking?.step === "comments" ? (
+        <Modal
+          title="Approve"
+          onClose={() => setAsking(undefined)}
+          actions={
+            <>
+              <button
+                type="button"
+                class="btn"
+                id="run-comments-cancel"
+                onClick={() => setAsking(undefined)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                class="btn"
+                id="run-comments-drop"
+                disabled={busy}
+                onClick={() => ask("approve", undefined, "drop")}
+              >
+                Delete
+              </button>
+              <button
+                type="button"
+                class="btn primary"
+                id="run-comments-carry"
+                disabled={busy}
+                onClick={() => ask("approve", undefined, "carry")}
+              >
+                Send to the agent
+              </button>
+            </>
+          }
+        >
+          <p>{commentsQuestion(asking.count)}</p>
         </Modal>
       ) : null}
 

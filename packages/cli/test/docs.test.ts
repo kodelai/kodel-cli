@@ -27,7 +27,8 @@ import { CODEX_CAPABILITIES } from "../src/codex-worker";
 import { HUMAN_ONLY_COMMANDS, INSIDE_SESSION_REFUSAL } from "../src/human-only";
 import { OPENCODE_CAPABILITIES, opencodeTampered } from "../src/opencode-worker";
 import { AGENT_TEXT_LIMIT } from "../src/web/agent";
-import { SCOPE } from "../src/web/scope";
+import { ADMIN_ROUTES, SCOPE } from "../src/web/scope";
+import { byVersion } from "./engine-protocol";
 
 const REPO = join(import.meta.dir, "../../..");
 const read = (path: string) => readFileSync(join(REPO, path), "utf8");
@@ -231,14 +232,15 @@ describe("the docs of worker: sdk (TASK-FHXB, AC-17)", () => {
       );
       expect(row("`usageLimits`")[i], engine).toMatch(yesNo(caps.usageLimits));
       expect(row("`nativeAttach`")[i], engine).toMatch(new RegExp(`^\`${caps.nativeAttach}\``));
-      for (const off of ["setModel", "rewind", "fork", "compact", "turnDiff", "todo"] as const) {
+      expect(row("`setModel`")[i], engine).toMatch(yesNo(caps.setModel));
+      for (const off of ["rewind", "fork", "compact", "turnDiff", "todo"] as const) {
         expect(caps[off], `${engine} ${off}`).toBe(false);
       }
       const versions = readdirSync(join(REPO, "fixtures/engine-streams", engine));
       expect(versions.length, engine).toBeGreaterThan(0);
-      for (const version of versions) {
-        expect(row("Checked version")[i], engine).toBe(version.replace(/^v/, ""));
-      }
+      // The version the table names is the newest recorded one.
+      const newest = [...versions].sort(byVersion).at(-1) ?? "";
+      expect(row("Checked version")[i], engine).toBe(newest.replace(/^v/, ""));
     }
     const engines = flat(enginesText);
     for (const word of [
@@ -341,7 +343,7 @@ describe("vakc the docs name the monitor", () => {
       "`vakc_run_events_named_losses`",
       // The exit codes, the contract, the config key, the decisions, the gaps of the tests.
       "| 3 | the project config changed or kodel was updated",
-      "The MCP contract version is 9",
+      "The MCP contract version is 10",
       "**Contract 9**",
       "`agent_hints: { wait: false }` turns it off together with the offer of `kodel wait`",
       "is **replaced by TASK-VAKC**",
@@ -372,15 +374,11 @@ describe("vakc the docs name the monitor", () => {
 });
 
 describe("projects from the window (AC-14)", () => {
-  // The six calls of the desktop's onboarding: a person's commands, open only to a local call.
-  const ROUTES = [
-    "GET /v1/engines",
-    "POST /v1/projects/check",
-    "POST /v1/projects",
-    "DELETE /v1/projects/{id}",
-    "POST /v1/projects/{id}/serve",
-    "POST /v1/projects/{id}/settings",
-  ];
+  // The calls of the desktop's onboarding: a person's commands, open to the socket and to a paired device. The code's own list, so the
+  // documentation is held to whatever it holds.
+  // The update of the node's own kodel is a person's command too, served by the self-update with an audit line of its
+  // own rather than through the admin adapter (`docs/daemon.md`, "Updating the node").
+  const ROUTES: string[] = [...ADMIN_ROUTES, "GET /v1/node/update", "POST /v1/node/update"];
 
   test("onboard_docs_and_instructions_name_the_new_routes", () => {
     // The table of "Projects of this machine" in docs/web.md is the routes of the code, no more and no less.
@@ -401,17 +399,17 @@ describe("projects from the window (AC-14)", () => {
     // Fixed phrases of each document of AC-14.
     const phrases: Record<string, string[]> = {
       "docs/web.md": [
-        "`403 local_only`",
-        "A paired phone may not add a project",
+        "a paired device has the rights of the node's socket",
+        "A paired device is the person",
         "A known gap",
         "`ssh -L`",
         "`X-Forwarded-For`, `Forwarded`, `X-Real-IP` and `Via`",
         "without `--url`",
-        "by the socket alone",
-        "`kodel project add`",
+        "`POST /v1/pair/code`",
+        "`kodel project add|rm|pause|resume`",
         "`POST /v1/projects/<project>/settings`",
-        "**single edit**",
-        "the page opened at `127.0.0.1`",
+        "`GET /v1/projects/<project>/settings`",
+        "It never touches the project's config or",
       ],
       "docs/daemon.md": [
         "## Projects from the window",
@@ -419,32 +417,30 @@ describe("projects from the window (AC-14)", () => {
         "the same lines `kodel init --yes` writes",
         "`git init`",
         "The config is not committed by kodel",
-        "A single edit, byte for byte",
-        "`decisions`, `storage`, `project_id`, `serve`, `mcp`, `engines`",
-        "the only place where kodel edits a config you wrote",
-        "TASK-WAMV",
-        "sends no event",
-        "Turning tasks on wakes up what you set before",
-        "(dormant ones) start to act",
+        "Checked before it is written",
+        "no call edits a config you wrote",
+        "It moves no task",
         "an agent in a sandbox that can reach the socket included",
-        "switch the task tracker of a registered project",
+        "change where the tasks of a registered project are kept",
       ],
       "docs/tasks.md": [
-        "### Turning them on from the window",
-        "`decisions.agent.start_task`",
-        "`approval: any`",
+        "## Where tasks are kept",
+        "Tasks are **always on**",
         "<root>/.kodel/tasks/",
-        "Dormant settings of yours start to act",
+        "Changing `store` moves no file",
+        "is refused with a message that names it",
       ],
       "docs/serve.md": [
-        "Only the person turns serve on",
-        "only records it in the registry",
-        "`serve.enabled: true`",
+        "Whether the node starts tasks on its own is the node's, not the repository's",
+        "A pause stops only new starts",
+        "`serve.enabled` of an older config is passed over",
       ],
       "docs/mcp-roles.md": ["are changed only by the person"],
       "docs/decisions.md": ["are changed only by the person, never by an agent's tool"],
       "AGENTS.md": [
-        "Six calls of the node's API are the person's commands",
+        "Eight calls of the node's API are the person's commands",
+        "never use a device's credential",
+        "Never pause or resume a queue yourself",
         "the socket and these calls are not for the agent",
         "`KODEL_REQUIRE_NODE=1`",
         "which no agent tool offers and no agent may make",
@@ -454,11 +450,11 @@ describe("projects from the window (AC-14)", () => {
       const text = flat(read(doc));
       for (const word of words) expect(text.includes(flat(word)), `${doc}: ${word}`).toBe(true);
     }
-    // `local_only` is the code a remote device gets, and it is named where the contract is.
-    expect(flat(web)).toContain("`local_only`");
+    // A remote device is no longer refused (TASK-PSBC): the old code is gone from the contract.
+    expect(flat(web)).not.toContain("local_only");
 
     // The instructions of every server say the socket and the calls are not for the agent; the manager's
-    // server names the six paths (the read-only one shares its text) (rule 5 of the others names none: it may hold no `projects/`).
+    // server names the seven paths (the read-only one shares its text) (rule 5 of the others names none: it may hold no `projects/`).
     for (const text of [
       serverInstructions({}),
       serverInstructions({ role: "worker" }),
@@ -472,15 +468,18 @@ describe("projects from the window (AC-14)", () => {
     for (const path of [
       "GET /v1/engines",
       "POST /v1/projects/check",
+      "POST /v1/projects/clone",
       "POST /v1/projects`",
       "DELETE /v1/projects/{id}",
       "POST /v1/projects/{id}/serve",
-      "POST /v1/projects/{id}/settings",
+      "POST /v1/projects/{id}/settings`",
     ]) {
       expect(looker, path).toContain(path);
     }
-    // The header of the config parser says the one edit the node makes.
-    expect(flat(read("packages/local/src/config.ts"))).toContain("one allow-listed edit");
+    // TASK-SCVH: the node writes no config of the person's; their settings of a project are kept apart.
+    expect(flat(read("packages/local/src/config.ts"))).toContain(
+      "the node does not write it either",
+    );
   });
 });
 
@@ -515,7 +514,7 @@ describe("the docs of the sessions a person starts by hand (the Worker mode)", (
       "`worker.json`",
       "`sdk.person_first: true`",
       "the `v` stays 1",
-      "`fixtures/session-formats/v1/worker.json`",
+      "`fixtures/session-formats/v2/worker.json`",
       "this build's `prune` keeps the record while the folder is there",
     ]) {
       expect(formats, words).toContain(flat(words));

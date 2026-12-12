@@ -281,7 +281,10 @@ describe("making the place", () => {
     await symlink(outside, join(real, "projects", "demo-bbbb2222"));
     const leaving = homePlace({ root: "/p", projectId: "demo-bbbb2222", base: linked });
     await expect(ensurePlace(leaving)).rejects.toThrow(StoragePathsError);
-    await expect(ensurePlace(leaving)).rejects.toThrow(await realpath(real));
+    // The real base is read before the place is made: a promise that rejects while another is awaited, with no
+    // handler yet, fails the test as unhandled.
+    const realBase = await realpath(real);
+    await expect(ensurePlace(leaving)).rejects.toThrow(realBase);
     // a link to nowhere is an error of the file system with its code, not a pass
     await symlink(join(dir, "nowhere"), join(real, "projects", "demo-cccc3333"));
     await expect(

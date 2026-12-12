@@ -7,7 +7,9 @@
  * hours, so the run is looked at again just before anything is written.
  */
 import type { DecidedVia } from "@kodel-ai/pipeline-core";
+import { gateChangesText } from "../decide-text";
 import {
+  type CommentsChoice,
   commitGateDecision,
   commitResume,
   DecisionRefused,
@@ -30,8 +32,12 @@ export interface DecisionRequest {
   decision: "approve" | "reject" | "resume";
   /** The reason typed for a rejection. */
   reason?: string;
+  /** What an approval does with the comments recorded at the gate; asked for when it has some. */
+  comments?: CommentsChoice;
   /** Set by the node's local socket (`web/handler.ts`), never by a screen: the journal marks the decision. */
   source?: DecidedVia;
+  /** The commit the person was shown at the gate (40 hex digits); an approval records it. */
+  head?: string;
 }
 
 /** A run as the loop needs it: the checks and the writes, and the wait for the work they start. */
@@ -107,13 +113,31 @@ export function createDecisionTools(
         offerIgnore: false,
         ...(request.reason === undefined ? {} : { reason: request.reason }),
         ...(request.ref.attempt === undefined ? {} : { expectAttempt: request.ref.attempt }),
+        ...(request.comments === undefined ? {} : { comments: request.comments }),
+        ...(request.head === undefined ? {} : { head: request.head }),
       });
       remember(request.flow, { kind: "gate", run, prepared });
       const [first = "", ...rest] = prepared.questions;
       const lead = prepared.foreign ? `${foreignText(prepared.runId, prepared.foreign)}\n` : "";
-      return { ok: true, questions: [`${lead}${first}`, ...rest] };
+      const found = prepared.found;
+      const warnings = [
+        prepared.foreign ? foreignText(prepared.runId, prepared.foreign) : undefined,
+        (found.kind === "changes" && Object.keys(found.files).length > 0) ||
+        found.kind === "unavailable"
+          ? gateChangesText(found)
+          : undefined,
+      ].filter((w): w is string => w !== undefined);
+      return { ok: true, questions: [`${lead}${first}`, ...rest], warnings };
     } catch (error) {
       if (error instanceof DecisionRefused) {
+        if (error.code === "comments_undecided") {
+          return {
+            ok: false,
+            message: error.message,
+            code: "GATE_COMMENTS_UNDECIDED",
+            comments: error.comments?.count ?? 0,
+          };
+        }
         return error.code === "needs_reason"
           ? { ok: false, message: error.message, needsReason: true }
           : { ok: false, message: error.message };
@@ -135,10 +159,17 @@ export function createDecisionTools(
       try {
         const done =
           entry.kind === "gate"
-            ? await commitGateDecision(entry.run, entry.prepared, request.reason, {
-                recheck: true,
-                ...(request.source === undefined ? {} : { source: request.source }),
-              })
+            ? await commitGateDecision(
+                entry.run,
+                request.head === undefined
+                  ? entry.prepared
+                  : { ...entry.prepared, head: request.head },
+                request.reason,
+                {
+                  recheck: true,
+                  ...(request.source === undefined ? {} : { source: request.source }),
+                },
+              )
             : await commitResume(entry.run, entry.prepared, {
                 recheck: true,
                 ...(request.source === undefined ? {} : { source: request.source }),
@@ -146,8 +177,15 @@ export function createDecisionTools(
         if (!done.ok)
           return { ok: false, message: `${done.error.code}: ${plain(done.error.message)}` };
         const node = plain(request.ref.node);
+        // The comments that went to the agent: all of them with a Send back, with an Approve only when carried.
+        const sent =
+          entry.kind === "gate" &&
+          (entry.prepared.decision === "reject" || entry.prepared.commentsChoice === "carry")
+            ? (entry.prepared.comments?.count ?? 0)
+            : 0;
         return {
           ok: true,
+          sent,
           message:
             request.decision === "resume"
               ? `Resumed at «${node}».${"warning" in done && typeof done.warning === "string" ? ` ${plain(done.warning)}` : ""}`

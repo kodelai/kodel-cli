@@ -1,5 +1,22 @@
 # How the project is found
 
+## A project of the node
+
+A project registered with the node (`kodel project add`, or adding it in the window) keeps everything in its folder
+under the state base, `~/.kodel/projects/<id>/` (`KODEL_STATE_DIR` moves it): its config (`config.yaml`, the same
+format as `.kodel/config.yaml` without `storage` and `project_id`), its settings, its pipelines, its runs, its
+proposals and its tasks. Nothing in its checkout is read as its config. Adding a checkout that has a
+`.kodel/config.yaml` takes that file in once, without its `storage` and `project_id` lines; after that the checkout's
+file is not read, and it can be removed from the repository. A checkout without one gets `version: 1`.
+
+The node keeps a copy of its registry as plain lines, `~/.kodel/roots` (`<id>`, a tab, the checkout's path), written
+at every change of the registry and when the node starts. A command, the MCP server and the hook look there first: the
+project is the registered checkout that holds the current folder (the deepest one when checkouts nest), and a linked
+worktree of it counts as its main checkout. `--root` naming a registered checkout gives the project of the node too.
+Only the person writes the folder of a project: an agent never does (`AGENTS.md`).
+
+A folder that no node knows is found as before, by its marker:
+
 A **project** is a folder with a committed `.kodel/config.yaml` (`kodel init` writes it). Its runs,
 tasks, pipelines and config live in the `.kodel` folder there, except that with `storage: home` in the config the
 runs, the proposals made outside a run, `start.lock` and the session index live under

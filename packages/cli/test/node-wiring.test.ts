@@ -2,8 +2,8 @@
  * The node through its real wiring (TASK-JEGN): `runNode` with `openProjectRuntime` and the real serve
  * cycle (`createServeDaemon`) over real projects and runs, with a launcher without processes. Two
  * projects resumed and noted each once; a restart that finds a live worker and starts nothing; a cycle
- * that hung across a resume by the person's path and starts nothing when it wakes; a config change that
- * rebuilds a project's MCP tools (a spawned `kodel daemon run --mcp`); and `--demo`, which writes no
+ * that hung across a resume by the person's path and starts nothing when it wakes; the node's manager served
+ * to a token as far as it allows (a spawned `kodel daemon run --mcp`); and `--demo`, which writes no
  * registry and no record. What needs a socket is skipped with its reason where none can be bound.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
@@ -216,6 +216,7 @@ function realOpen(projects: Map<string, Wired>) {
       }),
       platform: process.platform,
       environment: {},
+      base: stateDir,
       launcher: { exec: process.execPath, args: [] },
       version: "0.0.0-test",
       log,
@@ -291,7 +292,7 @@ describe("jegn the node through its real wiring", () => {
         worker(note, { state: "lost", label: "lost (holder gone)", since: Date.now() }),
       );
       runs.set(id, { resume, note });
-      await addProject(stateDir, { root, id, serve: true });
+      await addProject(stateDir, { root, id });
     }
     const controller = new AbortController();
     const node = startNode(projects, controller.signal);
@@ -348,7 +349,7 @@ describe("jegn the node through its real wiring", () => {
       worker(runId, { state: "running", label: "running", started, terminal: true }),
     );
     expect((await (await openRun(host, runId)).decideHuman("review", "approved")).ok).toBe(true);
-    await addProject(stateDir, { root, id: "one", serve: true });
+    await addProject(stateDir, { root, id: "one" });
     const projects = new Map<string, Wired>([["one", { root, launcher }]]);
     for (const round of ["first", "after the restart"]) {
       const controller = new AbortController();
@@ -401,7 +402,7 @@ describe("jegn a hung cycle through the real wiring", () => {
     const launcher = new FakeLauncher();
     const runId = await decidedAfterExit(root, launcher, "resumed by the person");
     const daemonHost = new HungLockHost({ root, heartbeatMs: 0, environment: {} });
-    await addProject(stateDir, { root, id: "one", serve: true });
+    await addProject(stateDir, { root, id: "one" });
     const projects = new Map<string, Wired>([["one", { root, launcher, host: () => daemonHost }]]);
     const controller = new AbortController();
     const node = startNode(projects, controller.signal);
@@ -418,7 +419,7 @@ describe("jegn a hung cycle through the real wiring", () => {
       if (decision === undefined) throw new Error("no decision");
       const { resumeWorker } = createWorkerOptions({
         host: hostOf(root),
-        tasks: { status: "off" },
+        tasks: { status: "error", message: "none" },
         launcher,
         dialog: false,
         root,
@@ -462,7 +463,7 @@ const connect = async (url: URL, token: string) => {
   return { client, transport };
 };
 
-describe("jegn a config change through the node's MCP", () => {
+describe("mcpa a token's rights through the node's MCP", () => {
   let child: ChildProcess | undefined;
   afterEach(() => {
     child?.kill("SIGKILL");
@@ -470,17 +471,24 @@ describe("jegn a config change through the node's MCP", () => {
   });
 
   daemonTest(
-    "jegn_config_change_rebuilds_one_project_tools",
+    "mcpa_a_token_decides_a_gate_and_loses_it_at_the_next_call",
     async () => {
-      const config = (gate: boolean) =>
-        `version: 1\nworktree:\n  mode: off\ndecisions:\n  agent:\n    gate: ${gate}\n`;
-      const root = makeProject(config(true));
-      const host = hostOf(root);
+      // decisions.agent says nothing of gates: over MCP the token decides, as the person set it in the window.
+      const root = makeProject("version: 1\nworktree:\n  mode: off\n");
+      await addProject(stateDir, { root, id: "proj" });
+      const folder = join(stateDir, "projects", "proj");
+      const host = new LocalPipelineHost({
+        root,
+        storeRoot: folder,
+        heartbeatMs: 0,
+        environment: { KODEL_STATE_DIR: stateDir },
+      });
       const runId = await startRun(host, "decided by the agent");
       const other = await startRun(host, "left for the person");
-      await addProject(stateDir, { root, id: "proj" });
+      const journalOf = async (_root: string, id: string): Promise<JournalRecord[]> =>
+        (await openRun(host, id)).journal();
       const tokens = new TokenStore(join(stateDir, "web"));
-      const { token } = await tokens.add({ name: "laptop", readOnly: false });
+      const { token, info } = await tokens.add({ name: "laptop", rights: "all", projects: "all" });
       const main = join(import.meta.dir, "..", "src", "main.ts");
       child = spawn("bun", [main, "daemon", "run", "--mcp", "--port", "0", "--host", "127.0.0.1"], {
         env: { ...withoutEngine(process.env), KODEL_STATE_DIR: stateDir },
@@ -493,103 +501,60 @@ describe("jegn a config change through the node's MCP", () => {
       child.stderr?.on("data", (d: Buffer) => {
         out += d.toString();
       });
-      let base = "";
+      let address = "";
       await until(
         "the node's address",
         () => {
-          const m = /MCP \(manager tools\): (\S+)\/v1\/projects\/<id>\/mcp/.exec(out);
-          base = m?.[1] ?? "";
-          return base !== "";
+          address = /MCP \(the node's manager\): (\S+\/v1\/node\/mcp)/.exec(out)?.[1] ?? "";
+          return address !== "";
         },
         20_000,
       );
-      const url = new URL(`${base}/v1/projects/proj/mcp`);
-      // The project is built only at the node's first look: until then it has no endpoint.
-      let old: Awaited<ReturnType<typeof connect>> | undefined;
-      await until(
-        "the project's endpoint",
-        async () => {
-          old = await connect(url, token).catch(() => undefined);
-          return old !== undefined;
-        },
-        20_000,
-      );
-      if (old === undefined) throw new Error("no session");
-      const sid = old.transport.sessionId ?? "";
-      expect(sid).not.toBe("");
-      const before = (await old.client.listTools()).tools.map((t) => t.name);
-      expect(before).toContain("pipeline_decide_gate");
-      // A decision made on that session is the agent's, and the journal says so.
-      const decided = await old.client.callTool({
-        name: "pipeline_decide_gate",
-        arguments: {
-          run_id: runId,
-          node_slug: "review",
-          attempt: 1,
-          decision: "approved",
-          instruction: "approve it",
-          // What changed is not what this test is about.
-          confirm_unverified: true,
-        },
-      });
-      const text = (decided.content as { text?: string }[])[0]?.text ?? "";
-      expect(text).not.toContain('"ok":false');
-      const line = (await journalOf(root, runId)).findLast((r) => r.event === "gate_decided");
-      expect(line?.decided_by).toBe("agent");
-
-      // The person turns the agent's gate decisions off.
-      writeFileSync(join(root, ".kodel", "config.yaml"), config(false));
-      const changedAt = Date.now();
-      await until(
-        "the project is built again",
-        () => out.includes("proj: the config changed; the project is built again"),
-        20_000,
-      );
-      // Within two cycles of the node (5 s each), with room for a slow machine.
-      expect(Date.now() - changedAt).toBeLessThan(2 * 5_000 + 3_000);
-      // The old session is gone: a new call on it is refused, and the client must connect again.
-      let refused = 0;
-      await until("the old session is refused", async () => {
-        const answer = await fetch(url, {
-          method: "POST",
-          headers: {
-            "content-type": "application/json",
-            accept: "application/json, text/event-stream",
-            authorization: `Bearer ${token}`,
-            "mcp-session-id": sid,
-          },
-          body: JSON.stringify({ jsonrpc: "2.0", id: 9, method: "tools/list" }),
-        });
-        refused = answer.status;
-        return refused === 404;
-      });
-      expect(refused).toBe(404);
-      await old.client.close().catch(() => undefined);
-      // A new session is served by the new build: no decision tool, and nothing decided by it.
-      const fresh = await connect(url, token);
-      const after = (await fresh.client.listTools()).tools.map((t) => t.name);
-      expect(after).not.toContain("pipeline_decide_gate");
-      expect(after).toContain("manager_inbox");
-      // An unknown tool is an error answer or a thrown protocol error, by the SDK's version.
-      const late = await fresh.client
-        .callTool({
+      const url = new URL(address);
+      const opened = await connect(url, token);
+      const listed = (await opened.client.listTools()).tools.map((t) => t.name);
+      expect(listed).toContain("pipeline_decide_gate");
+      const decide = (run: string) =>
+        opened.client.callTool({
           name: "pipeline_decide_gate",
           arguments: {
-            run_id: other,
+            project: "proj",
+            run_id: run,
             node_slug: "review",
             attempt: 1,
             decision: "approved",
             instruction: "approve it",
+            // What changed is not what this test is about.
             confirm_unverified: true,
           },
-        })
-        .then(
-          (answer) => answer.isError === true,
-          () => true,
-        );
-      expect(late).toBe(true);
-      await fresh.client.close();
+        });
+      // The project is opened at the node's first look: until then it is not in the registry's view.
+      let text = "";
+      await until(
+        "the decision",
+        async () => {
+          text = ((await decide(runId)).content as { text?: string }[])[0]?.text ?? "";
+          return !text.includes("node_starting") && !text.includes("UNKNOWN_PROJECT");
+        },
+        20_000,
+      );
+      expect(text).not.toContain('"ok": false');
+      const line = (await journalOf(root, runId)).findLast((r) => r.event === "gate_decided");
+      expect(line?.decided_by).toBe("agent");
+
+      // The person takes "Decide gates" away in the window: the same session is refused at its next call.
+      await tokens.update(info.id, { rights: ["tasks"] });
+      const late = ((await decide(other)).content as { text?: string }[])[0]?.text ?? "";
+      expect(late).toContain("NOT_ALLOWED");
       expect((await journalOf(root, other)).some((r) => r.event === "gate_decided")).toBe(false);
+      await opened.client.close();
+      // A new session does not list it at all.
+      const fresh = await connect(url, token);
+      const after = (await fresh.client.listTools()).tools.map((t) => t.name);
+      expect(after).not.toContain("pipeline_decide_gate");
+      expect(after).toContain("task_create");
+      await fresh.client.close();
+      expect(out).toContain(`token ${info.id} "laptop" called pipeline_decide_gate in proj`);
     },
     90_000,
   );

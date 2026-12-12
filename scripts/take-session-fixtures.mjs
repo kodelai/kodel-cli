@@ -27,7 +27,7 @@ const required = process.env.KODEL_REQUIRE_PTY === "1";
 const entry = new URL("../packages/local/src/session-holder-entry.ts", import.meta.url).pathname;
 const artifact = new URL("../packages/cli/dist/kodel.js", import.meta.url).pathname;
 const host = new URL("../tests/pty/host.mjs", import.meta.url).pathname;
-const out = new URL("../fixtures/session-formats/v1/", import.meta.url).pathname;
+const out = new URL("../fixtures/session-formats/v2/", import.meta.url).pathname;
 const uid = typeof process.getuid === "function" ? process.getuid() : 0;
 
 const temps = [];
@@ -57,7 +57,13 @@ const maskFor = (adapter, root) => (value) => {
     .replace(/"value":"[^"]*"/g, '"value":"MASKED"')
     .replace(/"boot":"[^"]*"/g, '"boot":"MASKED"')
     .replace(/"build":"[^"]*"/g, '"build":"MASKED"')
-    .replace(/"machine":"[^"]*"/g, '"machine":"MASKED"');
+    .replace(/"machine":"[^"]*"/g, '"machine":"MASKED"')
+    // The global ids a host makes (an event's id, the project's uuid) are new every time.
+    .replace(
+      /"id":"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"/g,
+      '"id":"00000000-0000-7000-8000-000000000000"',
+    )
+    .replace(/"project":"[0-9a-f-]{36}"/g, '"project":"00000000-0000-7000-8000-000000000001"');
   return JSON.parse(masked);
 };
 
@@ -184,7 +190,7 @@ async function pipesPart() {
   // The tombstone a reader writes when no holder ever answered: the same record, written by a reader.
   put(
     "status-lost.json",
-    mask({ v: 1, state: "lost", by: "reader", reason: "no_status", since: 1 }),
+    mask({ v: 2, state: "lost", by: "reader", reason: "no_status", since: 1 }),
   );
   statusRecordSchema.parse(read(done.id, "status.json"));
 }
@@ -261,7 +267,7 @@ async function ptyPart() {
     }
     spawnSync(holder.exec, holder.args, {
       input: frameInput({
-        v: 1,
+        v: 2,
         dir: join(adapter.place.dir, id),
         argv: ["kodel-fixture-no-such-command"],
         cwd: root,
@@ -281,6 +287,48 @@ async function ptyPart() {
     }
   }
 }
+
+/**
+ * Events a scripted session cannot make: a card a manager of the node shows (`ui.show`, over the channel of its
+ * children), the turn its card's note wakes (`origin: wake`, `message.kodel`), and claude's background work with the
+ * turn it begins by itself. Recorded once from a real manager session and appended after the feed, numbered on, so
+ * that the golden holds every type of the feed.
+ */
+const MANAGER_TAIL = [
+  {
+    type: "ui.show",
+    turn: 2,
+    tool: "show_run",
+    uri: "ui://kodel/run",
+    args: { run: "r_0mxaxhwbv_3och" },
+    snapshot: {
+      project: "demo-shop",
+      run_id: "r_0mxaxhwbv_3och",
+      pipeline: "dev",
+      status: "failed",
+      total_s: 12,
+      work_s: 10,
+      waiting_s: 0,
+      steps: [{ node: "plan", gate: false, attempts: 1, seconds: 10 }],
+      waiting: [],
+    },
+    at: 1700000000000,
+  },
+  { type: "turn.started", turn: 3, origin: "wake" },
+  {
+    type: "message.kodel",
+    turn: 3,
+    text: "Kodel: from your card, the person approved plan-approval of r_0mxaxhwbv_3och (demo-shop) at 22:13 UTC. Read manager_inbox before you act on anything else it showed.",
+  },
+  {
+    type: "task.started",
+    task: "a5c2e8f41b09d7a36",
+    kind: "local_agent",
+    description: "critic: tests",
+  },
+  { type: "task.completed", task: "a5c2e8f41b09d7a36", status: "completed" },
+  { type: "turn.started", turn: 4, origin: "engine" },
+];
 
 /** Why the sdk part cannot be taken here (its holder binds a unix socket), or `undefined`. */
 async function sdkProblem() {
@@ -320,7 +368,7 @@ async function sdkPart() {
   const token = ["ghp_", "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"].join("");
   const script = {
     engineVersion: "1.0.0",
-    capabilities: { usageLimits: true },
+    capabilities: { usageLimits: true, setModel: true, setEffort: true },
     turns: [
       {
         steps: [
@@ -386,10 +434,29 @@ async function sdkPart() {
     put("session-sdk.json", mask(read(live.id, "session.json")));
     put("status-running-sdk.json", mask(read(live.id, "status.json")));
     await turns(live.id, 1);
+    // A person picks another model between the turns: the feed says so.
+    await adapter.setModel(live.id, "sonnet");
+    for (let i = 0; i < 200 && !feedOf(live.id).some((e) => e.type === "session.model"); i++) {
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    // And how hard it reasons.
+    await adapter.setEffort(live.id, "high");
+    for (let i = 0; i < 200 && !feedOf(live.id).some((e) => e.type === "session.effort"); i++) {
+      await new Promise((r) => setTimeout(r, 50));
+    }
     await adapter.send(live.id, "go on");
     await adapter.wait(live.id, { timeoutMs: 15000 });
     put("status-exited-sdk.json", mask(read(live.id, "status.json")));
-    putLines("events-sdk.jsonl", feedOf(live.id).map(mask));
+    const feed = feedOf(live.id).map(mask);
+    const last = feed.at(-1);
+    const tail = MANAGER_TAIL.map((event, i) => ({
+      v: last.v,
+      id: last.id,
+      seq: last.seq + 1 + i,
+      ts: last.ts,
+      ...event,
+    }));
+    putLines("events-sdk.jsonl", [...feed, ...tail]);
 
     // A session a person stopped after its first turn.
     const stopped = await adapter.start(sdkSpec());

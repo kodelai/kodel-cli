@@ -31,7 +31,8 @@ export interface AgentCursor {
 /** One stream of the agent's events; it ends when the holder closes it, or at once for a session that is over. */
 export interface AgentStream {
   agent: AgentView;
-  onEvent(listener: (event: SessionEvent) => void): void;
+  /** `session`: the session an event is of, when not `agent.id` (an earlier session of a continued conversation). */
+  onEvent(listener: (event: SessionEvent, session?: string) => void): void;
   onEnd(listener: () => void): void;
   close(): void;
 }
@@ -58,7 +59,7 @@ export function parseCursor(text: string | null | undefined): AgentCursor | unde
 }
 
 /** Every string of a value, redacted; keys and other values as they are. */
-function redactDeep(value: unknown, redact: (text: string) => string): unknown {
+export function redactDeep(value: unknown, redact: (text: string) => string): unknown {
   if (typeof value === "string") return redact(value);
   if (Array.isArray(value)) return value.map((v) => redactDeep(v, redact));
   if (typeof value === "object" && value !== null) {

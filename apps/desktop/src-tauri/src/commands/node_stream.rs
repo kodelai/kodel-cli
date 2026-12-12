@@ -1,5 +1,6 @@
-//! `node_stream_open` and `node_stream_close`: a stream of the node (`GET /v1/events`, a run's agent events)
-//! over its unix socket, its body handed to the window through a `tauri::ipc::Channel` as it comes.
+//! `node_stream_open` and `node_stream_close`: a stream of a node (`GET /v1/events`, a run's agent events) over
+//! this machine's socket or from a remote node, its body handed to the window through a `tauri::ipc::Channel` as
+//! it comes.
 //!
 //! Rust only carries the bytes. Parsing the events, `Last-Event-ID` and the reconnect stay in the frontend
 //! (`fetchEvents` of `@kodel-ai/node-client`), which reads this stream as the body of a `fetch` answer: the
@@ -12,7 +13,6 @@
 
 use std::time::Duration;
 
-use http_body_util::BodyExt;
 use serde::Serialize;
 use tauri::State;
 use tauri::ipc::Channel;
@@ -20,8 +20,9 @@ use tauri::ipc::Channel;
 use crate::commands::node_fetch::allowed;
 use crate::error::{CommandError, NODE_STREAM_BROKEN, NODE_TOO_MANY_STREAMS};
 use crate::node::client::{self, Utf8Chunks};
+use crate::node::remotes::LOCAL_ID;
 use crate::node::routes::Kind;
-use crate::node::{MAX_STREAMS, Node};
+use crate::node::{MAX_STREAMS, Node, Streams};
 
 /// How long `open` waits for the head of the node's answer.
 pub const OPEN_TIMEOUT: Duration = Duration::from_secs(10);
@@ -43,23 +44,34 @@ pub struct StreamAnswer {
 
 #[tauri::command]
 pub async fn node_stream_open(
-    node: State<'_, Node>,
+    state: State<'_, Node>,
+    node: Option<String>,
     path: String,
     headers: Option<Vec<(String, String)>>,
     channel: Channel<StreamMessage>,
 ) -> Result<StreamAnswer, CommandError> {
     allowed("GET", &path, Kind::Stream)?;
-    let socket = node.socket()?;
-    let streams = node.streams().clone();
-    let Some(id) = streams.reserve() else {
+    let streams = state.streams().clone();
+    let Some(id) = streams.reserve(node.as_deref().unwrap_or(LOCAL_ID)) else {
         return Err(CommandError::new(
             NODE_TOO_MANY_STREAMS,
             format!("the window holds {MAX_STREAMS} streams of the node already"),
         ));
     };
+    // Gives the place back if the stream does not open, the call is dropped included; an open stream keeps it.
+    struct Release(Streams, u32);
+    impl Drop for Release {
+        fn drop(&mut self) {
+            self.0.release(self.1);
+        }
+    }
+    let _release = Release(streams.clone(), id);
+    // Its place is held before the credential is read, so a forget or a new pairing that ends the node's streams
+    // reaches this one too.
+    let target = state.target(node.as_deref()).await?;
     let headers = headers.unwrap_or_default();
-    let open = client::send(
-        socket,
+    let open = client::send_to(
+        &target,
         client::Outgoing {
             method: "GET",
             target: &path,
@@ -81,7 +93,14 @@ pub async fn node_stream_open(
         pump(open, &channel, cut_off).await;
         done.ended(id);
     });
-    streams.insert(id, task.abort_handle(), cut);
+    if !streams.insert(id, task.abort_handle(), cut) {
+        // Closed while it opened (a new page, its node forgotten): nobody reads it.
+        task.abort();
+        return Err(CommandError::new(
+            NODE_STREAM_BROKEN,
+            "the stream was closed while it opened",
+        ));
+    }
     let _ = go.send(());
     Ok(StreamAnswer {
         id,
@@ -111,7 +130,7 @@ async fn pump(
                 }
                 return;
             }
-            frame = body.frame() => frame,
+            frame = body.chunk() => frame,
         };
         let message = match frame {
             None => {
@@ -129,11 +148,8 @@ async fn pump(
                 });
                 return;
             }
-            Some(Ok(frame)) => match frame.into_data() {
-                Ok(data) => StreamMessage::Chunk {
-                    text: text.push(&data),
-                },
-                Err(_) => continue,
+            Some(Ok(data)) => StreamMessage::Chunk {
+                text: text.push(&data),
             },
         };
         if matches!(&message, StreamMessage::Chunk { text } if text.is_empty()) {

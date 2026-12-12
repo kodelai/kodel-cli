@@ -52,7 +52,7 @@ describe("the comments in a rejection", () => {
   const reason = [
     "Please fix the tests.",
     "",
-    "Comments (CSV):",
+    "The person's comments on this gate. Address every one:",
     "severity,location,description",
     'major,a.ts:1,"has, a comma"',
     'minor,b.ts,"say ""hi"" and',
@@ -70,9 +70,25 @@ describe("the comments in a rejection", () => {
   });
 
   test("the columns are found by their names, in whatever order", () => {
-    const found = parseCommentsCsv("Comments (CSV):\ndescription,severity,location\nwhy,info,x.ts");
+    const found = parseCommentsCsv(
+      "The person's comments on this gate. Address every one:\ndescription,severity,location\nwhy,info,x.ts",
+    );
     expect(found?.rows).toEqual([{ severity: "info", location: "x.ts", description: "why" }]);
     expect(found?.text).toBe("");
+    // A gate's comments have no severity: a place and what to change, the quoted text first.
+    const plain = parseCommentsCsv(
+      [
+        "No.",
+        "",
+        "The person's comments on this gate. Address every one:",
+        "location,description",
+        'x.ts:3,"""a word"" — why"',
+      ].join("\n"),
+    );
+    expect(plain?.text).toBe("No.");
+    expect(plain?.rows).toEqual([
+      { severity: "", location: "x.ts:3", description: '"a word" — why' },
+    ]);
   });
 
   test("a reason without comments is just words", () => {

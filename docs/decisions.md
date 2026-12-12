@@ -11,9 +11,11 @@ decisions:
   agent:
     gate: false            # the agent may approve or reject a gate when the person tells it to
     pipeline_change: false # the agent may accept a change of a run's pipeline when told to
+    answer_question: false # the agent may answer a step's question when told to (never accept a check)
     cancel_run: false      # a manager may cancel a run when told to (never a worker or a server with no role)
     start_task: false      # a manager may start a task's run and agent when told to
     stop_agent: false      # a manager may stop the agent of a run when told to
+    exec: false            # a manager may run any command line in a working copy (read only as committed)
 ```
 
 The server reads the block when it starts, so a change applies the next time the agent connects. If the
@@ -22,6 +24,45 @@ dialog off, without an error; a command that reads the config names the problem.
 the window"); `decisions.agent` does not reach them. Only the person edits this block:
 a project should tell its agent not to (this repository does, in `AGENTS.md`), since a switch the agent
 can turn on for itself protects nothing.
+
+## Comments at a gate
+
+Every gate takes comments while it waits: rows of its `results` columns, recorded by the person from the
+web page or the TUI, or by the agent in the person's name with `pipeline_report_result`. The web page and
+the TUI record a comment as `location` (`path:8-10`, `path`, `attachment:plan.md@1:7-9`) and
+`description`; a gate that declares no `results` takes exactly those two columns, and a gate that declares
+its own takes theirs only if it has those two:
+
+```yaml
+results:
+  columns:
+    location:    location
+    description: text
+```
+
+A comment has no rank: the agent addresses every one. On the web page a person comments on text they
+select in a file's window; the comment keeps the lines of the source the selection covers, and the
+selected text leads its description as a quote, `"<quote>" — <comment>`, so the agent reads the words
+the person meant in the same row. A rejection always sends the comments back: the step it returns to
+reads them after the person's reason, under `The person's comments on this gate. Address every one:`.
+
+An approval of a gate that has comments is an explicit choice, and no client makes it for the person:
+
+- **carry** (`kodel gate approve <run> --with-comments`, "Send to the agent" on the web page, `s` in the
+  TUI): every step the approval leads into gets them in its prompt, as a block of its own, `The person's
+  comments on the gate "<slug>" (approved). Address every one:` followed by the rows as CSV. All of them get it when the approval forks
+  the run into several branches. Only the next attempt of each of those steps gets them: they are
+  dropped when that attempt ends, whatever its outcome.
+- **drop** (`--drop-comments`, "Delete", `d`): the approval leaves them behind; the steps after it see
+  nothing of them.
+
+An approval of a gate with comments that says neither is refused with `GATE_COMMENTS_UNDECIDED`
+(`details.count` says how many there are); nothing is decided. `kodel gate approve` without a flag asks
+at the terminal, and the dialog (`decisions.dialog`) and the manager's `pipeline_decide_gate`
+(`comments: carry | drop`) take the choice the same way. A comment recorded between the look and the
+write refuses the decision; look again. The journal's `gate_decided` record says what was done:
+`comments: {count, choice: "carried", to: [<steps>]}` or `{count, choice: "dropped"}`. The comments are
+redacted on the way into the run's state, like every text that comes from outside.
 
 ## Cancelling a run
 
@@ -48,6 +89,33 @@ kodel. With `decisions.agent.cancel_run` a manager's server (`--role manager`, n
 serves `manager_cancel_run`; it cancels only the runs of its own checkout, and its answer tells the agent
 to show the remove commands to the person, never to run them.
 
+## Stopping a run after its step
+
+A run whose agent should finish what it is doing and then stand (you want to look at it, or its project is about to
+move to another host, or to another executor) is stopped by a person with `kodel run stop <run>`, or the "Stop
+after step" button on the run's page in the web UI. Each asks for a confirmation. Nothing is ended and nothing
+is lost:
+
+- The agent at work finishes its step and hands it in as usual; the engine checks it. Instead of the next step it
+  is told to stop (the answer `stopped`), and ends its turn. A background agent of `worker: sdk` ends its session
+  then, as it does at the end of a run.
+- Every step that settles from then on, whatever its kind (an agent's, a command, a gate the person decides), holds
+  its route: the run pauses there with a pause of its own reason, `stop`. Engine work that is going (a command, a
+  check) runs to its end first. A fork that was about to fire fires later, once.
+- An open agent step no worker holds may have nobody at it: it is set aside at once, so a run with no agent at work
+  stands right away. An agent that was in fact working it can still hand it in.
+- A gate or a pause that already waits stays as it is; deciding it is held like any other step.
+- `kodel resume <run>` (or Resume in the TUI and the web UI) lifts the mark: every `stop` pause goes, the steps set
+  aside are handed out again and the held routes are taken. No step gets more attempts: a stop is no failure.
+  Resumed before any step settled, it only takes the mark off. `kodel daemon` resumes the run's background agent
+  after it, as after any pause.
+
+The stop is a person's command (Principle 6): no agent's tool marks a run, and `run stop` refuses inside an agent's
+session like `resume`. The host has the same call for itself (`stopAfterStep` of a run in `@kodel-ai/local`), with a
+reason, for a later move of a project or a change of executor. The journal keeps `stop_marked` (with
+`set_aside` and the reason), the `run_paused` and `run_resumed` lines of reason `stop`, and `stop_cleared` for a mark
+taken off before anything stood (`docs/run-formats.md`, "Stop after the step").
+
 ## `decisions.dialog`
 
 A client that can show a form (MCP elicitation) is asked there when a call would answer `waiting`, and
@@ -65,6 +133,7 @@ and in the `tell_the_person` of the matching `waiting` answer:
 | --- | --- | --- |
 | `gate` | `pipeline_decide_gate` | approves or rejects the step a run waits at |
 | `pipeline_change` | `pipeline_accept_change` | accepts the change of the run's pipeline that waits, named by its `change_hash` |
+| `answer_question` | `pipeline_answer_question` | answers the question a step asks the person (`docs/questions.md`) |
 | `cancel_run` | `manager_cancel_run` | ends a run that will not go on as canceled (only on `kodel mcp --role manager`) |
 
 The agent is told to call a tool only when the person has said so in the chat, and to pass their words
@@ -74,7 +143,8 @@ against an agent that ignores its instructions: turn one on only where you accep
 The gate tool takes the step's `node_slug` and `attempt` from the `waiting` answer (every gate answer
 has both). What the engine does check is the same as for the command: the run is waiting at that step
 and attempt, no other change of the pipeline holds the run, a rejection has a reason (or recorded
-comments), an approval when the engine could not tell what changed needs `confirm_unverified`, and a
+comments), an approval of a gate with comments says what becomes of them (`comments`, "Comments at a
+gate" above), an approval when the engine could not tell what changed needs `confirm_unverified`, and a
 change is taken only if it is still the version named by `change_hash`. The waiting text offers
 `pipeline_accept_change` only for a change that has a hash and was not refused.
 
@@ -84,6 +154,13 @@ with, the tools answer `waiting` and decide nothing; while the agent is applying
 started for it. The check is for the whole server, not per run: a form open for one run holds the agent's
 decisions on every run until it is answered. A state changed outside kodel is refused for the agent as
 for anyone: only `ack` accepts it, and that stays with the person.
+
+`pipeline_answer_question` takes the `run_id`, the step's `node_slug`, the open `question_id`, the option the
+person chose for each question (a question left out takes its recommendation), their `reply`, and their words as
+`instruction`. It is served on a manager and on a server with no role, never on a worker. When the engine asks
+because a check failed its last round (`docs/agent-checks.md`), `accept` is refused: accepting a check that still
+fails is a decision about trust, so it stays with the person, and the agent may only choose `round` or `back`. On
+the node's MCP access the tool needs the token's right to decide gates (`docs/web.md`).
 
 A decision made this way is written to the journal with `decided_by: agent` and the `instruction`
 (redacted like any other text; at most 1000 characters, and 2000 for the `reason`). `kodel report` lists such decisions, gates and accepted changes of the
@@ -105,12 +182,21 @@ the person on this machine, and each exists only under its own key:
 | switch | tool | what it does |
 | --- | --- | --- |
 | `start_task` | `manager_start_task` | starts the run of a task and a background agent for it, as `s` does in the TUI |
+| `start_task` | `manager_session_start` | opens a session with no run (the Worker mode, `docs/web.md`) on a task or a text, as the window does |
+| `start_task` | `manager_session_send` | sends a message to a running session started by hand |
 | `stop_agent` | `manager_stop_agent` | stops the background agent of a run; the run stays open |
+| `stop_agent` | `manager_session_stop` | stops a session started by hand; its worktree and branch stay |
+
+The sessions started by hand are read by every manager without a key (`manager_sessions`, `manager_session_log`). A
+start of a session where the engine's block in the working copy differs from the commit, which the window asks the
+person to confirm, is refused to a manager (`why: confirm`): no key lets an agent confirm engine settings. A session a
+manager opened says so in its record (`started: {by: agent, via: manager}`, the manager's session as `parent`), and a
+stop by a manager is marked `via: manager`; a message carries no mark, and the session has no journal.
 
 What `start_task` gives the agent: **a start without `kodel task approve`**. `task approve` only holds back what
 `kodel daemon` starts on its own (`docs/tasks.md`); a task an agent wrote, and not yet approved, is started by the
 tool all the same, and a dependency that is closed but waits for approval counts as done. With `force: true` it also
-gives a start **past the limits (`serve.max_runs`, `serve.max_workers`) and against the links of the task** (a task
+gives a start **past the limits (the project's `agents.max_runs` and `agents.max`, the executor's `max_agents`; `docs/serve.md`, "The limits") and against the links of the task** (a task
 it waits for that is not done, a task it conflicts with that has a run). `force` goes past those warnings only: a
 task that already has a run, a closed task, an environment that cannot start it and a run made without an agent are
 refused whatever `force` says. The tool's instructions tell the agent to pass `force` only when the person said so in
@@ -127,13 +213,34 @@ a manager. A person's own start (`s`, the web UI's Start) is marked `by: person`
 agent again (the stop is a person's for them). The answer says how to go on.
 
 The web UI's Start and Stop agent buttons need none of these keys: a person at a paired page is not an agent
-(`docs/web.md`). The two keys are shared by every manager server of the project, the one an agent starts over
-stdio and the one `kodel daemon run --mcp` gives a token without `--read-only`.
+(`docs/web.md`). The two keys are shared by every manager server of the project on its machine (and by a manager session of the node, which reads them as committed), the one an agent starts over
+stdio among them. A client of the node's MCP access (`/v1/node/mcp`) is not gated by them: what its token may do is
+set by the person in the window for that token (`docs/web.md`, "MCP access").
 
 **An older kodel refuses a config with these keys.** The block is strict, so a build from before `start_task` and
 `stop_agent` answers `CONFIG_INVALID` for the whole project config, not only for the new tools: with the keys in the
 file, every command of that build that reads the config fails, until the keys are taken out. Keep them out of a
 config that an older kodel also reads.
+
+### `exec`: a manager that runs any command
+
+`exec` gives a manager (`--role manager`, and the manager of the node; never a worker or a server with no role)
+`manager_exec`: any command line, run by the shell in one of the project's working copies (`docs/mcp-roles.md`, "The
+workspace tools"). The project's **named** commands need no key: `manager_run_command` runs only what the `commands`
+block of the committed config names, for example
+
+```yaml
+commands:
+  build: bun run build
+  test: bun test
+```
+
+`exec` is read **only as committed** (`HEAD` of the checkout), on the manager of one project as on the manager of the
+node, when the server starts and again at every call: a key turned on only in the working copy, where a worker's shell
+could have written it, gives nothing. A command can write anything the person's user can; the tool's text tells the
+manager to look and check with it and to leave changes to the code to a session (`manager_session_start`), but kodel
+cannot hold it to that, which is why this switch is the person's. Every command, named or not, leaves a line in the
+audit and, in a run's worktree, the journal event `manager_command` (`docs/run-formats.md`).
 
 There is no switch for `ack`, `resume` or `seal`: they stay with a person, and the config refuses a key
 for them. An agent that can propose a change of the pipeline and also accept it can weaken the checks
@@ -147,7 +254,7 @@ a server started with `--role worker`, and any server under `KODEL_ENGINE` (a ba
 with `kodel agent exec` or `kodel agent start`), decides nothing for the person whatever this block says, and its texts have no word of the
 tools. On a manager the tools point to `manager_inbox`, their answer is a short state of the run and no step, and the
 journal marks the decision `decided_via: manager`; `kodel daemon` then resumes the run's worker as after a person's
-decision. `manager_start_task` and `manager_stop_agent` follow the same rule under their own keys. The `mcp.roles` block cannot give the worker a decision tool or either of them, and it can give a manager the tools that work
+decision. `manager_start_task`, `manager_stop_agent` and the three acting session tools follow the same rule under their own keys. The `mcp.roles` block cannot give the worker a decision tool or either of them, and it can give a manager the tools that work
 a run: such a manager, with `decisions.agent` on, approves the gates of its own work, which is what a server with no
 role already allows (`docs/mcp-roles.md`).
 
@@ -328,7 +435,7 @@ A manager session of the node (`docs/daemon.md`) decides in **several projects**
 read from one config at start. They are, at every call and in the project asked about, the keys of `decisions.agent`
 **as committed** (`HEAD` of the checkout): a key turned on only in the working copy, where a worker's shell could have
 written it, gives the manager nothing, and a project whose config is not in git gives it no right at all. The keys mean
-what they mean for the manager of one project (`start_task`, `stop_agent`; `force` only on the person's word in the
+what they mean for the manager of one project (`start_task`, `stop_agent`, `exec`; `force` only on the person's word in the
 conversation); the other keys are not served to a manager of the node in this build. Everything else of 5M9D holds:
 the servers of the agents a run is worked with decide nothing, and a manager's server starts only inside the process
 of a live manager session.

@@ -129,7 +129,9 @@ describe("jspb_report_per_check", () => {
     kind = "command",
   ): JournalRecord =>
     ({
-      v: 2,
+      v: 3,
+      id: "00000000-0000-7000-8000-000000000000",
+      epoch: 1,
       seq: next(),
       ts: last * 1000,
       event: "check_finished",
@@ -143,7 +145,9 @@ describe("jspb_report_per_check", () => {
     }) as JournalRecord;
   const note = (category: string, check?: string): JournalRecord =>
     ({
-      v: 2,
+      v: 3,
+      id: "00000000-0000-7000-8000-000000000000",
+      epoch: 1,
       seq: next(),
       ts: last * 1000,
       event: "feedback_reported",

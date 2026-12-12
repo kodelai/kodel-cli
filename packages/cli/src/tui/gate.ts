@@ -17,10 +17,13 @@ import type {
   Attempt,
   ChangeSummary,
   CheckLine,
+  CodeCheckView,
   Comment,
   DecisionRef,
+  DiffOptions,
   DiffState,
   Finding,
+  GateCode,
   GateDetail,
   LogEntry,
   Metrics,
@@ -48,9 +51,14 @@ export interface GateRun {
   /** The report of the run: what the engine measured of the agent's use is in it. */
   report?(): Promise<{ usage: UsageReport }>;
   agentLog?(): Promise<LogEntry[] | undefined>;
-  diffOf?(path: string): Promise<{ text: string; truncated: boolean } | undefined>;
+  diffOf?(
+    path: string,
+    options?: DiffOptions,
+  ): Promise<{ text: string; truncated: boolean } | undefined>;
   /** The attachments of the run, on a host that keeps them (T-45). */
   gateAttachments?(node: string): Promise<GateAttachments>;
+  /** The commit the run's worktree is at: what an approval of a gate names. */
+  head?(): Promise<string | undefined>;
   listAttachments?(input?: { name?: string }): Promise<AttachmentInfo[]>;
   readAttachment?(input: {
     name: string;
@@ -59,6 +67,7 @@ export interface GateRun {
   attachmentDiff?(
     name: string,
     version?: number,
+    options?: { full?: boolean; since?: { node: string; attempt: number } },
   ): Promise<{ text: string; truncated: boolean } | undefined>;
   reportResult?(
     node: string,
@@ -97,7 +106,7 @@ export async function loadRunDetail(
   const run = await source.open(runId);
   if (!run) return undefined;
   // A paused step has no card of this kind.
-  if (pick?.kind === "pause") return undefined;
+  if (pick?.kind === "pause" || pick?.kind === "question") return undefined;
   const [state, journal, next] = await Promise.all([run.state(), run.journal(), run.inspect()]);
   if ("waiting" in next) {
     if (next.waiting.reason !== "gate") return undefined;
@@ -155,7 +164,7 @@ async function build(
   const attempt = gate?.attempt ?? active?.attempt ?? 1;
   const since = journal.findLast((r) => r.event === "gate_waiting" && r.node === node)?.ts;
 
-  const [changed, afterGate, comments, reports, said, tokens, spoken, attachments] =
+  const [changed, afterGate, comments, reports, said, tokens, spoken, attachments, head] =
     await Promise.all([
       run.changesSinceStart().catch((e: unknown) => unavailable(e)),
       waiting
@@ -170,7 +179,9 @@ async function build(
         .catch(() => undefined),
       run.agentLog?.().catch(() => undefined),
       readAttachments(run, node).catch(() => undefined),
+      waiting ? run.head?.().catch(() => undefined) : undefined,
     ]);
+  const code = codeOf(spec, journal);
   const visits = visitsOf(spec, journal, reports, node, gate ? attempt : undefined, now);
   const metrics = metricsOf(visits, state, now, tokens);
   return {
@@ -190,7 +201,84 @@ async function build(
     metrics,
     ...(spoken && spoken.length > 0 ? { agentLog: spoken } : {}),
     journal: logLines(journal, now, journal.length),
+    ...(head === undefined ? {} : { head }),
+    ...(code === undefined ? {} : { code }),
   };
+}
+
+const isRecord = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+
+const CHECK_STATUSES = new Set(["queued", "in_progress", "completed"]);
+
+/**
+ * The pull request and the checks of the run from its journal: what the latest attempt of a `pr` step and of a `ci`
+ * step found (`command_finished`, its `result` and `outcome`). Read without asking the code host: the gate shows what
+ * the engine judged. What a record holds is read field by field, so a record that is not as expected shows less.
+ */
+export function codeOf(spec: PipelineSpec, journal: JournalRecord[]): GateCode | undefined {
+  const kinds = new Map(spec.nodes.map((n) => [n.slug, n.kind]));
+  const latest = (kind: string) =>
+    journal.findLast(
+      (r) =>
+        r.event === "command_finished" &&
+        typeof r.node === "string" &&
+        kinds.get(r.node) === kind &&
+        isRecord(r.result),
+    );
+  const out: GateCode = {};
+  const pr = latest("pr");
+  const p = pr?.result as Record<string, unknown> | undefined;
+  if (
+    p &&
+    typeof p.number === "number" &&
+    typeof p.url === "string" &&
+    typeof p.head_sha === "string"
+  ) {
+    out.pr = {
+      number: p.number,
+      url: p.url,
+      head_sha: p.head_sha,
+      ...(typeof p.draft === "boolean" ? { draft: p.draft } : {}),
+      ...(typeof p.mergeable === "boolean" || p.mergeable === null
+        ? { mergeable: p.mergeable as boolean | null }
+        : {}),
+    };
+  }
+  const ci = latest("ci");
+  const c = ci?.result as Record<string, unknown> | undefined;
+  if (c && typeof c.head_sha === "string" && Array.isArray(c.checks)) {
+    const checks: CodeCheckView[] = [];
+    for (const one of c.checks) {
+      if (
+        !isRecord(one) ||
+        typeof one.name !== "string" ||
+        !CHECK_STATUSES.has(String(one.status))
+      ) {
+        continue;
+      }
+      checks.push({
+        name: one.name,
+        status: one.status as CodeCheckView["status"],
+        ...(typeof one.conclusion === "string" ? { conclusion: one.conclusion } : {}),
+        required: one.required === true,
+        ...(typeof one.url === "string" ? { url: one.url } : {}),
+      });
+    }
+    out.ci = {
+      head_sha: c.head_sha,
+      outcome:
+        typeof ci?.outcome === "string" ? ci.outcome : ci?.passed === true ? "passed" : "failed",
+      checks,
+      reruns: typeof c.reruns === "number" ? c.reruns : 0,
+    };
+  }
+  if (out.pr === undefined && out.ci === undefined) return undefined;
+  const at = (r: JournalRecord | undefined) => (r === undefined ? -1 : journal.lastIndexOf(r));
+  const later = at(pr) > at(ci) ? out.pr?.head_sha : out.ci?.head_sha;
+  const pushed = later ?? out.pr?.head_sha ?? out.ci?.head_sha;
+  if (pushed !== undefined) out.pushed = pushed;
+  return out;
 }
 
 /**
@@ -251,9 +339,13 @@ function summarize(found: Changes): ChangeSummary {
 }
 
 const commentOf = (row: Record<string, unknown>): Comment => ({
-  severity: String(row.severity ?? ""),
   location: String(row.location ?? ""),
   description: String(row.description ?? ""),
+});
+
+const findingOf = (row: Record<string, unknown>): Finding => ({
+  severity: String(row.severity ?? ""),
+  ...commentOf(row),
 });
 
 /** The agent's words at the gate: its log first; failing that, the last summary a step handed in. */
@@ -281,7 +373,7 @@ async function readReports(run: GateRun, journal: JournalRecord[]): Promise<Map<
       if (!report) return;
       out.set(`${r.node}:${r.attempt}`, {
         completeness: report.completeness,
-        findings: report.rows.map(commentOf),
+        findings: report.rows.map(findingOf),
       });
     }),
   );
@@ -499,19 +591,28 @@ function metricsOf(
   };
 }
 
-/** The diff of one file, or why there is none. A failing read is an answer, not a crash. */
+/**
+ * The diff of one file, or why there is none. A failing read is an answer, not a crash. From where the run began, or
+ * from where it reached the gate `since` (what changed after the person last looked there); `full`: with the whole
+ * file as context, so the new text can be read from it.
+ */
 export async function loadDiff(
   source: GateSource,
   runId: string,
   path: string,
+  options: DiffOptions = {},
 ): Promise<DiffState> {
   try {
     const run = await source.open(runId);
     // A version of an attachment is asked for under a key no project path can be (`ATTACHMENT_KEY`).
     const version = path.startsWith(ATTACHMENT_KEY) ? parseAttachmentKey(path) : undefined;
     const found = path.startsWith(ATTACHMENT_KEY)
-      ? version && (await run?.attachmentDiff?.(version.name, version.version))
-      : await run?.diffOf?.(path);
+      ? version &&
+        (await run?.attachmentDiff?.(version.name, version.version, {
+          ...(options.full ? { full: true } : {}),
+          ...(options.since ? { since: options.since } : {}),
+        }))
+      : await run?.diffOf?.(path, options);
     return found
       ? { kind: "text", text: found.text, truncated: found.truncated }
       : { kind: "missing" };

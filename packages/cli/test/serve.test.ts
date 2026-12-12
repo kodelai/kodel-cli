@@ -33,10 +33,13 @@ import {
   openTaskService,
   ownProcessGroup,
   PipesSessionAdapter,
+  projectHome,
+  readProjectSettings,
   type ServeCycleResult,
   type ServeDaemon,
   servePlace,
   serveTasksOf,
+  writeProjectSettings,
 } from "@kodel-ai/local";
 import type { AgentDecider } from "@kodel-ai/pipeline-core/mcp";
 import {
@@ -61,6 +64,7 @@ import type { WebApi } from "../src/web/handler";
 import { serveLauncherOf, serveWorkerOf } from "../src/worker-factory";
 import { createSessionWorkerLauncher, execChild } from "../src/worker-launcher-session";
 import { FakeLauncher } from "./fake-launcher";
+import { writeKdlTasks } from "./task-settings";
 
 const ONE = [
   "name: one",
@@ -89,8 +93,7 @@ const posix = test.skipIf(process.platform === "win32");
 
 // The workers of these tests are today's `claude -p` (a script stands for it): the project says so,
 // in the committed config and in every rewrite of it (the block is used only as committed).
-const TASKS =
-  "tasks:\n  enabled: true\n  adapters:\n    local:\n      prefix: KDL\nengines:\n  claude:\n    worker: print\n";
+const TASKS = "engines:\n  claude:\n    worker: print\n";
 const SERVE_ON = "serve:\n  enabled: true\n  start:\n    - pipeline: one\n";
 
 let dir: string;
@@ -113,10 +116,13 @@ function project(config: string) {
   git("commit", "-q", "-m", "initial");
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   stateDir = realpathSync(mkdtempSync(join(tmpdir(), "kodel-serve-state-")));
   made.push(stateDir);
   project(`worktree:\n  mode: off\n${TASKS}`);
+  // The tasks of the project, as the test's own reads and the commands (under `stateDir`) find them.
+  await writeKdlTasks(dir);
+  await writeKdlTasks(dir, { KODEL_STATE_DIR: stateDir });
 });
 afterEach(() => {
   for (const d of made.splice(0)) rmSync(d, { recursive: true, force: true });
@@ -160,7 +166,6 @@ async function cli(
 
 async function seedTask(title: string): Promise<string> {
   const opened = await openTaskService({ storeRoot: storeRoot() });
-  if (!opened) throw new Error("tasks are off");
   const made_ = await opened.service.create({ title });
   if (!made_.ok) throw new Error("could not seed the task");
   return (made_.task as { key: string }).key;
@@ -197,7 +202,7 @@ async function until(what: string, done: () => boolean): Promise<void> {
 }
 
 /** This project in the registry of the state base, with its serve switch on. */
-const register = () => addProject(stateDir, { root: dir, id: "one", serve: true });
+const register = () => addProject(stateDir, { root: dir, id: "one" });
 
 /**
  * `runNode` as `kodel daemon run` calls it, with a web server that binds no port (the sandbox of the
@@ -272,7 +277,9 @@ function realRuntime(opened: string[]) {
         redact: (text) => text,
       }),
       platform: process.platform,
-      environment: {},
+      // the node's own environment: its state base is where the registry and the project's identity are
+      environment: { KODEL_STATE_DIR: stateDir },
+      base: stateDir,
       launcher: { exec: process.execPath, args: [] },
       version: "0.0.0-test",
       log,
@@ -337,7 +344,14 @@ describe("t44 kodel serve refuses what a restart does not fix", () => {
       // The node starts and serves the web over the project, but runs no serve cycle there.
       await until("the project is seen", () => node.projects()[0]?.state === "idle");
       expect(node.projects()).toEqual([
-        { id: "one", path: dir, state: "idle", serve: true, reason: "no agents run on Windows" },
+        expect.objectContaining({
+          id: "one",
+          uuid: expect.any(String),
+          path: dir,
+          state: "idle",
+          reason: "no agents run on Windows",
+          autostart: { on: false, setting: true, why: "no agents run on Windows" },
+        }),
       ]);
       expect(built).toEqual(["one"]);
       expect(node.web.started).toBe(1);
@@ -493,15 +507,15 @@ describe("t44 kodel serve stops cleanly", () => {
     const opened: string[] = [];
     const controller = new AbortController();
     const node = startNode({ signal: controller.signal, open: realRuntime(opened) });
-    await until("the project is idle", () => node.projects()[0]?.state === "idle");
+    // Every registered project has its cycle: the node's autostart is on by default (TASK-ZDXQ).
+    await until("the project is active", () => node.projects()[0]?.state === "active");
     expect(existsSync(nodeFile())).toBe(true);
     expect(existsSync(recordFile())).toBe(true);
-    expect(node.projects()[0]?.reason).toBe("serve.enabled is not true in the config");
     // The config outside the serve block changes: the project is built again, and the node goes on.
     writeFileSync(join(storeRoot(), "config.yaml"), `worktree:\n  mode: auto\n${TASKS}`);
     await until("the project is built again", () => opened.length === 2);
     expect(node.out()).toContain("one: the config changed; the project is built again");
-    await until("the project is idle again", () => node.projects()[0]?.state === "idle");
+    await until("the project is active again", () => node.projects()[0]?.state === "active");
     controller.abort();
     expect(await node.exit).toBe(0);
     expect(node.out()).toContain(`state base: ${stateDir}`);
@@ -574,9 +588,25 @@ describe("t44 kodel serve stops cleanly", () => {
 describe("t44 kodel serve --status", () => {
   test("t44_serve_status_acts_on_nothing", async () => {
     writeFileSync(join(storeRoot(), "config.yaml"), `worktree:\n  mode: auto\n${TASKS}${SERVE_ON}`);
-    const orphanKey = await seedTask("A task with a run and no agent");
-    await seedTask("A task the next cycle starts");
-    const h = host();
+    // A registered project keeps its config, tasks and runs in its folder under the state base, where the
+    // command reads them.
+    await register();
+    const folder = join(stateDir, "projects", "one");
+    const nodeEnv = { KODEL_STATE_DIR: stateDir };
+    const seed = async (title: string) => {
+      const opened = await openTaskService({ storeRoot: folder, root: dir, env: nodeEnv });
+      const made_ = await opened.service.create({ title });
+      if (!made_.ok) throw new Error("could not seed the task");
+      return (made_.task as { key: string }).key;
+    };
+    const orphanKey = await seed("A task with a run and no agent");
+    await seed("A task the next cycle starts");
+    const h = new LocalPipelineHost({
+      root: dir,
+      storeRoot: folder,
+      heartbeatMs: 0,
+      environment: nodeEnv,
+    });
     const orphan = await h.start({
       pipeline: "one",
       task: "A task with a run and no agent",
@@ -584,7 +614,6 @@ describe("t44 kodel serve --status", () => {
       task_key: orphanKey,
       caller: { name: "kodel-tui", version: "0.0.0-test" },
     });
-    await register();
     const place = servePlace({ base: stateDir, root: dir });
     const record = await acquireServeRecord(place, { now: Date.now(), build: "test" });
     await record.writeCycle({ state: "active", cycle_at: Date.now() });
@@ -594,7 +623,7 @@ describe("t44 kodel serve --status", () => {
       let out = "";
       await printServeStatus({
         root: dir,
-        dataDir: storeRoot(),
+        dataDir: folder,
         host: h,
         launcher,
         place,
@@ -605,7 +634,9 @@ describe("t44 kodel serve --status", () => {
       });
       expect(out).toContain(`serve: active (pid ${process.pid}, since`);
       expect(out).toContain(`state base:  ${stateDir}`);
-      expect(out).toContain("limits:      working 0 of 1, alive 0, runs with a worker 0 of 1");
+      expect(out).toContain(
+        "limits:      working 0 (agents.max none, the executor's max_agents 4), sessions started by hand 0, alive 0, runs with a worker 0 of 1",
+      );
       expect(out).toContain("rule 1:      pipeline one, approval required");
       // What the next cycle would do is not shown here (TASK-H9QP).
       expect(out).not.toContain("next cycle");
@@ -631,7 +662,7 @@ describe("t44 kodel serve --status", () => {
     let off = "";
     await printServeStatus({
       root: dir,
-      dataDir: storeRoot(),
+      dataDir: folder,
       host: h,
       launcher: new FakeLauncher(),
       place,
@@ -641,13 +672,13 @@ describe("t44 kodel serve --status", () => {
       },
     });
     expect(off).toContain(
-      "serve: off (kodel daemon does not serve this project (no node runs, the project is not registered, or its serve is off))",
+      "serve: off (kodel daemon does not serve this project (no node runs, or the project is not registered))",
     );
   }, 30_000);
 });
 
-describe("t44 kodel serve --status when serve is off", () => {
-  test("t44_serve_status_disabled_says_what_it_would_do", async () => {
+describe("t44 kodel serve --status with serve.enabled, which is no longer read", () => {
+  test("t44_zdxq_serve_status_says_serve_enabled_is_not_read", async () => {
     writeFileSync(
       join(storeRoot(), "config.yaml"),
       `worktree:\n  mode: auto\n${TASKS}serve:\n  enabled: false\n  start:\n    - pipeline: one\n    - pipeline: one\n      match:\n        priority: [high]\n        approval: any\n`,
@@ -665,9 +696,10 @@ describe("t44 kodel serve --status when serve is off", () => {
         out += t;
       },
     });
-    expect(out).toContain("config:      serve.enabled is not true; a daemon would be idle");
-    expect(out).toContain(`if enabled:  start of ${key}`);
-    expect(out).not.toContain("waits:");
+    expect(out).toContain(
+      "config:      serve.enabled in .kodel/config.yaml is no longer read: the node starts tasks by its own autostart setting",
+    );
+    expect(out).toContain(`start queue: 1. ${key}`);
     expect(out).toContain(
       "rule 1:      pipeline one, approval required\nrule 2:      pipeline one, priority high, approval any\n",
     );
@@ -758,10 +790,9 @@ describe("t46 kodel serve --status shows the queues", () => {
   test("t46_status_prints_the_queues", async () => {
     writeFileSync(
       join(storeRoot(), "config.yaml"),
-      `worktree:\n  mode: auto\n${TASKS}serve:\n  enabled: false\n  max_workers: 1\n  max_runs: 1\n  start:\n    - pipeline: one\n`,
+      `worktree:\n  mode: auto\n${TASKS}serve:\n  enabled: false\n  start:\n    - pipeline: one\n`,
     );
     const opened = await openTaskService({ storeRoot: storeRoot() });
-    if (!opened) throw new Error("tasks are off");
     // Shaped like a token; put together here so that no file holds one.
     const secret = ["ghp", "abcdefghijklmnopqrstuvwxyz0123456789"].join("_");
     const seed = async (input: Record<string, unknown>): Promise<string> => {
@@ -805,7 +836,7 @@ describe("t46 kodel serve --status shows the queues", () => {
       `blocked:     ${other} conflicts with ${normal} (run ${going.run.runId})\n`,
     );
     // The same as the plan says, and never a title.
-    expect(out).toContain(`if enabled:  start of ${low}\n`);
+    expect(out).toContain(`start queue: 1. ${low}: priority high`);
     expect(out).not.toContain(secret);
     expect(out).not.toContain("ghp_");
     expect([...snapshot(dir), ...snapshot(stateDir)]).toEqual(before);
@@ -985,7 +1016,6 @@ async function realWorld(hang = false) {
     engines: async () => ({ ok: true, engines: { claude: { worker: "print" } } }),
   });
   const opened = await openTaskService({ storeRoot: storeRoot() });
-  if (!opened) throw new Error("tasks are off");
   const h = host();
   const lines: string[] = [];
   const daemon = createServeDaemon({
@@ -1016,7 +1046,7 @@ describe("t44 the real session adapter", () => {
         }
         throw new Error(`no record ${name}: ${lines.join("\n")}`);
       };
-      expect(await daemon.cycle()).toEqual({ kind: "active" });
+      expect(await daemon.cycle()).toMatchObject({ kind: "active" });
       const runId = (await h.runSummaries())[0]?.meta.runId ?? "";
       expect(runId).not.toBe("");
       await settle(`kw-${runId}`);
@@ -1025,12 +1055,12 @@ describe("t44 the real session adapter", () => {
       // The person approves (`kodel gate approved`); the next cycle resumes the worker after it.
       await run.decideHuman("approve", "approved");
       await run.waitForRest(5_000);
-      expect(await daemon.cycle()).toEqual({ kind: "active" });
+      expect(await daemon.cycle()).toMatchObject({ kind: "active" });
       const seq = (await run.journal()).findLast((r) => r.event === "gate_decided")?.seq;
       await settle(`kw-${runId}-d${seq}`);
       expect((await run.state()).status, lines.join("\n")).toBe("completed");
       // Once per decision: a later cycle resumes nothing more.
-      expect(await daemon.cycle()).toEqual({ kind: "active" });
+      expect(await daemon.cycle()).toMatchObject({ kind: "active" });
       expect((await adapter.list()).map((r) => r.name).sort()).toEqual([
         `kw-${runId}`,
         `kw-${runId}-d${seq}`,
@@ -1045,7 +1075,7 @@ describe("t44 the real session adapter", () => {
     "t44_serve_real_adapter_notes_a_killed_holder",
     async () => {
       const { adapter, daemon, h, lines } = await realWorld(true);
-      expect(await daemon.cycle()).toEqual({ kind: "active" });
+      expect(await daemon.cycle()).toMatchObject({ kind: "active" });
       const runId = (await h.runSummaries())[0]?.meta.runId ?? "";
       expect(runId).not.toBe("");
       let pids: { holder: number; child: number } | undefined;
@@ -1070,7 +1100,7 @@ describe("t44 the real session adapter", () => {
           await wait(50);
         }
         // The cycle reads the records through `kodel agent ls --json`, as a person's daemon does.
-        expect(await daemon.cycle()).toEqual({ kind: "active" });
+        expect(await daemon.cycle()).toMatchObject({ kind: "active" });
         const run = (await h.open(runId)) as LocalRun;
         // T-44 as revised by T-47: while the process the holder started still runs, the worker is
         // alive for every rule. No note yet; one line with the command that stops it.
@@ -1085,10 +1115,10 @@ describe("t44 the real session adapter", () => {
           if ((await adapter.status(id)).childAlive !== true) break;
           await wait(50);
         }
-        expect(await daemon.cycle()).toEqual({ kind: "active" });
+        expect(await daemon.cycle()).toMatchObject({ kind: "active" });
         const notes = (await run.journal()).filter((r) => r.event === "worker_note");
         expect(notes, lines.join("\n")).toHaveLength(1);
-        expect(notes[0]).toMatchObject({ worker: `kw-${runId}`, id, reason: "lost" });
+        expect(notes[0]).toMatchObject({ worker: `kw-${runId}`, session_id: id, reason: "lost" });
         expect(lines.some((l) => l.startsWith(`noted: run ${runId}`))).toBe(true);
       } finally {
         // The holder's child outlives the holder and is stopped here, by its pid: its group may have no leader.
@@ -1104,12 +1134,18 @@ describe("t44 the real session adapter", () => {
 });
 
 describe("t44 kodel serve --status with workers that stay alive at a wait (T-47)", () => {
-  const LIMITS =
-    "serve:\n  enabled: true\n  max_workers: 1\n  max_runs: 3\n  start:\n    - pipeline: one\n";
+  const LIMITS = "serve:\n  enabled: true\n  start:\n    - pipeline: one\n";
 
   /** Two runs with a worker in a terminal each: the first waits at its gate, the second has a step open. */
   async function twoRuns() {
     writeFileSync(join(storeRoot(), "config.yaml"), `worktree:\n  mode: auto\n${TASKS}${LIMITS}`);
+    // The limits are the host's: one agent of the project at work, three runs with an agent.
+    const home = await projectHome(dir, { KODEL_STATE_DIR: stateDir });
+    const settings = await readProjectSettings(home);
+    await writeProjectSettings(home, {
+      ...settings,
+      agents: { ...settings.agents, max: 1, max_runs: 3 },
+    });
     const h = host();
     const launcher = new FakeLauncher();
     const started: string[] = [];
@@ -1161,7 +1197,9 @@ describe("t44 kodel serve --status with workers that stay alive at a wait (T-47)
     const before = [...snapshot(dir), ...snapshot(stateDir)];
     // The worker at its gate is alive and holds no worker place; both runs hold a run place.
     const out = await status(h, launcher, launcher.started + 60_000);
-    expect(out).toContain("limits:      working 1 of 1, alive 2, runs with a worker 2 of 3");
+    expect(out).toContain(
+      "limits:      working 1 (agents.max 1, the executor's max_agents 4), sessions started by hand 0, alive 2, runs with a worker 2 of 3",
+    );
     expect(out).not.toContain("stalled:");
     // It reads and writes nothing, and acts on nothing.
     expect([...snapshot(dir), ...snapshot(stateDir)]).toEqual(before);
@@ -1194,7 +1232,9 @@ describe("t44 kodel serve --status with workers that stay alive at a wait (T-47)
       `stalled:     kw-${working} (run ${working}): quiet for 7200 s; it holds a worker place and a run place; nothing stops it but you: kodel agent attach kw-${working}, or kodel agent stop kw-${working}`,
     );
     expect(out).not.toContain(`stalled:     kw-${waiting}`);
-    expect(out).toContain("limits:      working 1 of 1, alive 2, runs with a worker 2 of 3");
+    expect(out).toContain(
+      "limits:      working 1 (agents.max 1, the executor's max_agents 4), sessions started by hand 0, alive 2, runs with a worker 2 of 3",
+    );
     // A daemon that started a moment ago has not watched it for that long: nothing is listed yet.
     const place = servePlace({ base: stateDir, root: dir });
     const record = await acquireServeRecord(place, { now: later - 5_000, build: "test" });

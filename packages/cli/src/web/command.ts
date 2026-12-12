@@ -8,8 +8,7 @@ import { readFile, stat, writeFile } from "node:fs/promises";
 import { networkInterfaces } from "node:os";
 import { join } from "node:path";
 import { claudeConfigDir, findSessionLog, firstCwd } from "@kodel-ai/local/history";
-import type { DecidedVia } from "@kodel-ai/pipeline-core";
-import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { DecidedVia, Decision, RunState } from "@kodel-ai/pipeline-core";
 import { renderUnicodeCompact } from "uqr";
 import { type CancelPorts, cancelRun } from "../cancel-run";
 import { plain } from "../plain";
@@ -28,14 +27,81 @@ import {
 } from "./ask";
 import { type Device, DeviceStore } from "./devices";
 import type { WebApi } from "./handler";
-import { MCP_PATH } from "./mcp-http";
-import { type McpToken, TokenStore } from "./tokens";
+import { NODE_MCP_PATH } from "./mcp-http";
+import { type McpToken, type TokenAccess, TokenStore } from "./tokens";
 
 export const DEFAULT_PORT = 4317;
 
+/** A run as `kodel ack` reads and accepts it; `LocalRun` fits it. */
+export interface AckSource {
+  open(runId: string): Promise<
+    | {
+        state(): Promise<RunState>;
+        integrityStatus(): Promise<"ok" | "modified" | "unknown">;
+        acknowledge(note?: string, source?: DecidedVia): Promise<Decision>;
+      }
+    | undefined
+  >;
+}
+
+/** The longest text of a state shown to a person; the rest is cut. */
+const STATE_SHOWN = 40_000;
+
+/** The fingerprint of a state as a look read it: what an acceptance must still find. */
+const seenOf = (state: RunState): string =>
+  createHash("sha256").update(JSON.stringify(state)).digest("hex");
+
+/** A run changed outside kodel, as the page shows it and accepts it (`kodel ack`). */
+export function handEditApi(host: AckSource): NonNullable<WebApi["handEdit"]> {
+  return {
+    async look(runId) {
+      const run = await host.open(runId).catch(() => undefined);
+      if (!run) return { kind: "missing" };
+      const state = await run.state();
+      if (
+        state.status === "completed" ||
+        state.status === "failed" ||
+        state.status === "canceled"
+      ) {
+        return { kind: "ended" };
+      }
+      if ((await run.integrityStatus()) !== "modified") return { kind: "ok" };
+      const text = JSON.stringify(state, null, 2);
+      return {
+        kind: "modified",
+        look: {
+          message: `The state of run ${runId} is not the one kodel wrote last: it was changed outside kodel. kodel keeps only a fingerprint of what it wrote, so the earlier state cannot be shown; this is the state as it reads now.`,
+          status: state.status,
+          at: state.active.map((v) => `${v.node}#${v.attempt}`),
+          state: text.length > STATE_SHOWN ? `${text.slice(0, STATE_SHOWN)}\n…` : text,
+        },
+        seen: seenOf(state),
+      };
+    },
+    async accept(runId, note, source, seen) {
+      const run = await host.open(runId);
+      if (!run) return { ok: false, code: "unknown_run", message: "There is no such run." };
+      // The person accepts the state they were shown: one changed again since then (or that no longer reads) was never
+      // seen, so it is not taken.
+      const now = await run.state().catch(() => undefined);
+      if (now === undefined || seenOf(now) !== seen) {
+        return {
+          ok: false,
+          code: "state_changed",
+          message: `The state of run ${runId} changed again after it was shown; look at it again before accepting it.`,
+        };
+      }
+      const done = await run.acknowledge(note, source);
+      return done.ok
+        ? { ok: true }
+        : { ok: false, code: done.error.code, message: done.error.message };
+    },
+  };
+}
+
 /** What a project's server reads and does: the same functions the terminal UI is given. */
 export function projectApi(
-  host: SessionSource & GateSource & DecisionSource,
+  host: SessionSource & GateSource & DecisionSource & AckSource,
   root: string,
   tools: Pick<DecisionTools, "check" | "decide">,
   asker?: Asker,
@@ -65,11 +131,12 @@ export function projectApi(
           askThread: (runId: string) => asker.thread(runId),
         }
       : {}),
+    handEdit: handEditApi(host),
     source: "project",
     project: root.split(/[\\/]/).filter(Boolean).pop() ?? root,
     sessions: () => loadSessions(host, Date.now()),
     detail: (runId, pick) => loadRunCard(host, runId, Date.now(), pick),
-    diff: (runId, path) => loadDiff(host, runId, path),
+    diff: (runId, path, options) => loadDiff(host, runId, path, options),
     addComment: (runId, node, attempt, comment) => addComment(host, runId, node, attempt, comment),
     deleteComment: (runId, node, attempt, index) =>
       removeComment(host, runId, node, attempt, index),
@@ -216,20 +283,25 @@ function sampleMarkdownDiff(path: string): string {
 /** What the terminal reads and writes of tasks (`tuiTaskOptions`). */
 export type TaskReaders = Pick<
   TuiOptions,
-  "loadTasks" | "loadTask" | "addTaskComment" | "createTask"
+  "loadTasks" | "loadTask" | "addTaskComment" | "createTask" | "publishTask" | "approveTask"
 >;
 
 /** The tasks part of the web API, from the terminal's readers. */
 function webTasks(
   t: TaskReaders,
-): Pick<WebApi, "tasks" | "task" | "addTaskComment" | "createTask"> {
-  const { loadTasks, loadTask, addTaskComment, createTask } = t;
+): Pick<
+  WebApi,
+  "tasks" | "task" | "addTaskComment" | "createTask" | "publishTask" | "approveTask"
+> {
+  const { loadTasks, loadTask, addTaskComment, createTask, publishTask, approveTask } = t;
   if (!loadTasks || !loadTask) return {};
   return {
     tasks: loadTasks,
     task: loadTask,
     ...(addTaskComment ? { addTaskComment } : {}),
     ...(createTask ? { createTask } : {}),
+    ...(publishTask ? { publishTask } : {}),
+    ...(approveTask ? { approveTask } : {}),
   };
 }
 
@@ -300,7 +372,7 @@ export async function rememberAddress(dir: string, url: string): Promise<void> {
   ).catch(() => undefined);
 }
 
-async function rememberedAddress(dir: string): Promise<string | undefined> {
+export async function rememberedAddress(dir: string): Promise<string | undefined> {
   try {
     const data = JSON.parse(await readFile(join(dir, "server.json"), "utf8")) as { url?: unknown };
     return typeof data.url === "string" ? data.url : undefined;
@@ -349,16 +421,24 @@ export function formatDevices(list: Device[]): string {
 export async function tokenAddCommand(
   io: WebIo,
   base: string,
-  input: { name: string; readOnly: boolean },
+  input: { name: string } & TokenAccess,
 ): Promise<void> {
   const dir = webDir(base);
   const { token, info } = await new TokenStore(dir).add(input);
   const address = (await rememberedAddress(dir)) ?? "http://<this machine>:4317";
   io.out(
-    `Token ${info.id} for "${plain(info.name)}" (manager${info.readOnly ? ", read-only" : ""}). It is shown once:\n\n  ${token}\n\n` +
-      `Claude Code on the other machine (<project> is the id of a registered project):\n\n  claude mcp add --transport http kodel ${address}/v1/projects/<project>/mcp --header "Authorization: Bearer ${token}"\n\n` +
-      `While one project is registered, ${address}${MCP_PATH} serves it too. The node serves it when started with --mcp. Revoke it with: kodel web token revoke ${info.id}\n`,
+    `Token ${info.id} for "${plain(info.name)}" (${accessLine(info)}). It is shown once:\n\n  ${token}\n\n` +
+      `Claude Code on the other machine:\n\n  claude mcp add --transport http --scope user kodel ${address}${NODE_MCP_PATH} --header "Authorization: Bearer ${token}"\n\n` +
+      `The node serves it while MCP access is on (its window, or kodel daemon run --mcp). Revoke it with: kodel web token revoke ${info.id}\n`,
   );
+}
+
+/** What a token allows, in one line. */
+export function accessLine(t: TokenAccess): string {
+  const rights =
+    t.rights === "all" ? "everything" : ["see", ...t.rights.filter((r) => r !== "see")].join(", ");
+  const projects = t.projects === "all" ? "every project" : t.projects.join(", ");
+  return `${rights}; ${projects}`;
 }
 
 export function formatTokens(list: McpToken[]): string {
@@ -367,10 +447,7 @@ export function formatTokens(list: McpToken[]): string {
   return `${list
     .map(
       (t) =>
-        `${t.id}  ${plain(t.name)}  ${t.readOnly ? "read-only" : "manager"}  made ${when(t.createdAt)}${t.lastUsedAt === undefined ? "" : `  used ${when(t.lastUsedAt)}`}`,
+        `${t.id}  ${plain(t.name)}  ${plain(accessLine(t))}  made ${when(t.createdAt)}${t.lastUsedAt === undefined ? "" : `  used ${when(t.lastUsedAt)}`}`,
     )
     .join("\n")}\n`;
 }
-
-/** What the node builds a project's MCP server with: a new manager server for one session of a token. */
-export type ProjectMcp = (token: McpToken) => Promise<McpServer>;

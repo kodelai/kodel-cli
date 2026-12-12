@@ -30,16 +30,25 @@ export const RUN_CORE: readonly string[] = [
 export const DECISION_TOOLS: readonly string[] = [
   "pipeline_decide_gate",
   "pipeline_accept_change",
+  "pipeline_answer_question",
   "manager_cancel_run",
 ];
 
 /**
- * The manager's tools that act for the person (start a task, stop a run's agent): served only under the
- * key of `decisions.agent` named here, never to the worker, and read again at every call.
+ * The manager's tools that act for the person (start a task, stop a run's agent, and open, write to and stop a
+ * session of the Worker mode): served only under the key of `decisions.agent` named here, never to the worker, and
+ * read again at every call. A session is started and written to under `start_task`, stopped under `stop_agent`.
  */
-export const AGENT_ACTION_KEYS: Readonly<Record<string, "start_task" | "stop_agent">> = {
+export type AgentActionKey = "start_task" | "stop_agent" | "exec";
+
+export const AGENT_ACTION_KEYS: Readonly<Record<string, AgentActionKey>> = {
   manager_start_task: "start_task",
   manager_stop_agent: "stop_agent",
+  manager_session_start: "start_task",
+  manager_session_send: "start_task",
+  manager_session_stop: "stop_agent",
+  // TASK-WSPC: any command line in a working copy. Read as committed, at every call.
+  manager_exec: "exec",
 };
 
 export const AGENT_ACTION_TOOLS: readonly string[] = Object.keys(AGENT_ACTION_KEYS);
@@ -50,11 +59,17 @@ export const AGENT_ACTION_TOOLS: readonly string[] = Object.keys(AGENT_ACTION_KE
  */
 export function servedUnderKeys(
   name: string,
-  keys: { startTask?: boolean; stopAgent?: boolean } | undefined,
+  keys: { startTask?: boolean; stopAgent?: boolean; exec?: boolean } | undefined,
 ): boolean {
   const key = AGENT_ACTION_KEYS[name];
   if (key === undefined) return true;
-  return (key === "start_task" ? keys?.startTask : keys?.stopAgent) === true;
+  return (
+    (key === "start_task"
+      ? keys?.startTask
+      : key === "stop_agent"
+        ? keys?.stopAgent
+        : keys?.exec) === true
+  );
 }
 
 /** The tools a worker is never given: they decide or act for the person. */
@@ -67,6 +82,22 @@ export const TASK_TOOL_NAMES: readonly string[] = [
   "task_list",
   "task_get",
   "task_update",
+  "task_publish",
+];
+
+/**
+ * The manager's tools of the working copies (TASK-WSPC): reads of files and git, and the project's named commands.
+ * `manager_exec` is an acting tool (`AGENT_ACTION_KEYS`), not one of these.
+ */
+export const WORKSPACE_TOOL_NAMES: readonly string[] = [
+  "manager_workspaces",
+  "manager_files",
+  "manager_file_read",
+  "manager_file_search",
+  "manager_git_log",
+  "manager_git_diff",
+  "manager_git_show",
+  "manager_run_command",
 ];
 
 /** The manager's read tools (`mcp/manager-tools.ts`). */
@@ -78,6 +109,9 @@ export const MANAGER_TOOL_NAMES: readonly string[] = [
   "manager_agents",
   "manager_agent_log",
   "manager_watch",
+  "manager_sessions",
+  "manager_session_log",
+  ...WORKSPACE_TOOL_NAMES,
 ];
 
 /**
@@ -88,6 +122,20 @@ export const ATTACHMENT_TOOL_NAMES: readonly string[] = [
   "pipeline_attachment_write",
   "pipeline_attachment_read",
   "pipeline_attachment_list",
+];
+
+/**
+ * The agent's tools of the checks of its run on the code host (`mcp/tools.ts`), served only by a host whose runs
+ * reach one; a worker's, as part of working a step.
+ */
+export const CODE_TOOL_NAMES: readonly string[] = [
+  "pipeline_ci_logs",
+  "pipeline_ci_rerun",
+  // The repositories of the run's workspace (TASK-WS): a host whose runs reach a code host works them in its workspaces.
+  "workspace_add_repo",
+  "workspace_open_port",
+  "workspace_list_ports",
+  "workspace_close_port",
 ];
 
 const HISTORY: readonly string[] = [
@@ -106,12 +154,16 @@ export const ROLE_TOOLS: Readonly<Record<ServerRole, readonly string[]>> = {
     "pipeline_plan",
     "pipeline_docs",
     "pipeline_feedback",
+    "pipeline_ask",
     "pipeline_propose_change",
+    "pipeline_propose_plugin",
     ...ATTACHMENT_TOOL_NAMES,
+    ...CODE_TOOL_NAMES,
     "task_get",
     "task_list",
     "task_schema",
     "task_create",
+    "task_link_run",
   ],
   manager: [
     ...HISTORY,
@@ -254,7 +306,9 @@ export function resolveToolSet(input: {
               ? `added by mcp.roles, but this server serves ${name} only under decisions.agent.${AGENT_ACTION_KEYS[name]}`
               : ATTACHMENT_TOOL_NAMES.includes(name)
                 ? "added by mcp.roles, but this server keeps no attachments"
-                : "added by mcp.roles, but this server cannot serve it (a task tool needs tasks on)",
+                : CODE_TOOL_NAMES.includes(name)
+                  ? "added by mcp.roles, but this server reaches no code host"
+                  : "added by mcp.roles, but this server cannot serve it (a task tool needs tasks on)",
         });
       }
       continue;

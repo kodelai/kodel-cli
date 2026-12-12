@@ -1,37 +1,51 @@
 # Run formats: what happens to a run when kodel is updated
 
-A run keeps the format of its stored data (the `v` of `state.json` and of the journal records) from
-its start to its end. When you update kodel in the middle of a session, a run that was going goes on:
-the new kodel reads and writes it in the format it started with, so the old MCP process that is still
-open, the new MCP after a restart and any `kodel` command all work on the same run. A new run starts in
-the newest format. `kodel status`, `report` and the history read every run, finished ones too.
+A run keeps the format of its stored data (the `v` of `state.json` and of the journal records). There is no
+backward compatibility before the first release (AGENTS.md, "Direction and compatibility"): this kodel reads and
+writes **format 3** only. A run of format 1 or 2 is not read: `kodel status` lists it as a run in a format this kodel
+does not read (`UNSUPPORTED_FORMAT`), never as a changed one. Remove such runs (`.kodel/runs/<id>`, or the runs folder
+of the project under `~/.kodel` with `storage: home`).
 
-There is nothing to migrate for this. The one thing that changes a run's format is a command a person
-runs on purpose (below).
+## Format 3: record ids, the host's epoch and the project
 
-## What a run of format 1 cannot do
+Format 3 is format 2 (forks, claims, every event below) with what a project needs to move between hosts later
+(an archive of the project, a new host, the cloud) without a migration of its data:
 
-Format 1 (every run written before forks: the early builds, the published `0.1.0-beta.0`, `main` until
-the fork merge) has room for one step at a time, one pause, and no worker claims. When such a run is
-asked for something it has no place for, kodel refuses **before anything is written** with
-`UNSUPPORTED_FORMAT_FEATURE` and the run stays as it was:
+- **Every journal record has a globally unique `id`**, a uuid (version 7, time first, made by the host). An
+  archive of a project can then be added to by the ids of its records. A host that has no project of its own
+  (a test, the engine in memory) gives each record an id derived from the run and its `seq`. The archive of a project
+  is `docs/archive.md`.
+- **Every journal record has the `epoch` of the host that wrote it**, and `state.json` has the epoch of the host
+  that last wrote the run (`epoch`). The node keeps the epoch per project (`project.epoch` in the project's
+  settings, `docs/tasks.md`; 1 until a project moves). A host whose epoch is older than the run's is refused
+  (`STALE_EPOCH`) before anything is written: once a project has moved, the old host only reads it.
+- **The run names its project by uuid**: `state.project` and `run_started.project` (`docs/daemon.md`, "The
+  registry"), never by a path or a folder name.
+- The event data never names a key of the envelope (`v`, `id`, `epoch`, `seq`, `ts`, `event`). The id of an engine
+  step's session is `session_id` on `engine_session_started`, and the id of a gone worker's session is `session_id` on
+  `worker_note`.
+- The state keeps the hash of a worker's claim token as `tokenHash` (it was `token`).
 
-- a pipeline with a fork and a `join` proposed or accepted into it (`pipeline_propose_change`,
-  `kodel pipeline changes apply`);
-- a second pause, a fork attribution, a worker's claim on a step (`pipeline_take_step` answers that
-  there is no step to take).
+### No record carries a credential
 
-The answer tells the agent to offer you the way up. The agent does not run it, and you may decline it:
-the run then goes on with these limits.
+Redaction cleans the text that goes into a run. Behind it the format has a rule of its own: a record of the journal,
+the state of a run, a record or an event of a session, and the settings of a project may not hold a credential.
+The codec refuses to write (`SECRET_IN_RECORD`, naming the field and never the value):
 
-A run of format 1 also keeps the behaviour its engine had where it differed: it does not keep a
-declared outcome after a failed check (a recheck then ends as the old engine's did), it reads two edges
-for one label as the first one winning, and the stale-result rule uses the version of the run. Every
-other fix since applies to every run.
+- a field whose name says it holds a credential, whatever its value: the last word of the name is `password`,
+  `passwd`, `passphrase`, `secret`, `token`, `credential(s)`, `authorization`, `cookie`, `bearer`, or the last two are
+  `api key`, `access key`, `private key`, `secret key`, `signing key`, `encryption key`, `auth key` (`claim_token`,
+  `apiKey`, `client_secret`). A name that holds a hash, a count or a reference (`tokenHash`, `max_tokens`,
+  `secret_ref`) is not one;
+- a text that still has the shape of a credential after redaction (a key or a token of a known kind, a private key,
+  a JWT, a URL with a password, a bearer token, an assignment to a secret name);
+- a repository's `clone_url` with a user, a password or a token in it (an SSH address names a login and is kept).
 
-New text always meets today's rules: two edges for one label with no `join` stay an error in a pipeline
-file, in a proposal and in a change you apply. Only a pipeline already kept with an old run is read the
-old way.
+A decision that would store such a record is refused whole: nothing of it is written (fail closed). The rule is in
+`@kodel-ai/pipeline-core` (`secret-fields.ts`) and every codec calls it.
+
+The sections below tell how the events and fields of format 3 came in. Where they speak of format 1, an older
+build or `kodel migrate`, that is history: a run of an older format is not read any more.
 
 ## The name of a session
 
@@ -74,11 +88,7 @@ it still blocks `pipeline_start` for its task until it is finished.
 
 ## The way up
 
-`kodel migrate <run>` (in a terminal, by a person) takes a run that is going to the newest format. It
-is one way: the older kodel will not read the run afterwards. Close every older session on the run
-first, including one waiting at a gate or in the middle of an agent step, which send no heartbeat.
-After it the run can fork and claim like any new run, and its old snapshots still read as before. The
-agent is told to offer it and never runs it.
+`kodel migrate <run>` has nothing to do for a run of format 3, the only format this kodel reads.
 
 ## Pipelines written with `format:`
 
@@ -120,7 +130,7 @@ without engine steps, so such a run writes the same bytes as before. No publishe
 - The refusal of an engine step no longer guards a run whose engine node was removed by an accepted change
   after a resume.
 
-Golden fixture: `fixtures/formats/v2-engine/`, a real run with an engine step.
+Golden fixture: `fixtures/formats/v3-engine/`, a real run with an engine step.
 
 ## Worker notes (TASK-G8KM, T-44)
 
@@ -138,7 +148,7 @@ Golden fixture: `fixtures/formats/v2-engine/`, a real run with an engine step.
 - An older kodel that works on the same run ignores the event. It counts it as a sign of life, so its TUI may
   date the wait of a run by it.
 
-Golden fixture: `fixtures/formats/v2-worker/`, two runs with a note. The engine, the host
+Golden fixture: `fixtures/formats/v3-worker/`, two runs with a note. The engine, the host
 (`LocalPipelineHost`) and the daemon (`createServeDaemon`) that wrote them were real; the launcher was the
 `ScriptedLauncher` of `@kodel-ai/testkit`, so no agent process ran (`fixtures/formats/README.md`).
 
@@ -175,7 +185,7 @@ No run format changes: the state, the journal and the kept pipelines are as befo
   worker (it holds a `max_workers` place for it and may call it stalled) and a `lost` one as dead. Use one
   build for the daemon, the TUI and the workers of a checkout.
 
-Fixtures: `fixtures/session-formats/v1/` (`agent-chosen.json`, `agent-resumed.json`, and
+Fixtures: `fixtures/session-formats/v2/` (`agent-chosen.json`, `agent-resumed.json`, and
 `worker-print-before-t47/`, the record of a print worker taken from the launcher and the holder of the build
 before this change), `fixtures/serve-formats/v1/serve-alive.json`.
 
@@ -241,11 +251,11 @@ records only: `state.json` has no new key.
   from the registry, and the amendment does not depend on it: the argument above holds for a published format
   too.
 
-Golden fixture: `fixtures/formats/v2-roles/`, two runs made by real `kodel mcp` servers (one with no role, one
-with `--role worker`), one finished and one open (`scripts/take-v2-roles-fixture.mjs`).
-`fixtures/formats/v2-manager/` holds `decided_via`: three open runs made by real servers with `decisions.agent`
+Golden fixture: `fixtures/formats/v3-roles/`, two runs made by real `kodel mcp` servers (one with no role, one
+with `--role worker`), one finished and one open.
+`fixtures/formats/v3-manager/` holds `decided_via`: three open runs made by real servers with `decisions.agent`
 on, a gate and a pipeline change decided through a `--role manager` server and a gate decided by an agent
-where the run is worked (`scripts/take-v2-manager-fixture.mjs`).
+where the run is worked.
 
 Release note, on its own line because it was found while planning and not asked for: `pipeline_next_step` is
 now listed with `readOnlyHint: false`. It restarts engine work whose owner is gone and records what the agent
@@ -271,7 +281,7 @@ unknown `via` of a stop is dropped as an optional note), and an older engine tha
 leaves the newer one deciding the same way. Capability: `decisionSource` (true for format 2, false for format 1,
 whose encoder is unchanged). A run of format 1 gets no mark in its journal; the audit of the node has the line.
 A run in flight is not rewritten: its records already written stay as they are, and the ones written from now on
-over the socket carry the word. Golden fixture: `fixtures/formats/v2-local/`.
+over the socket carry the word. Golden fixture: `fixtures/formats/v3-local/`.
 
 ## Attachments (T-45)
 
@@ -295,7 +305,7 @@ read from the journal.
 - An older kodel that reads a run whose kept pipeline has the `attachment` check says the pipeline was
   written by a newer kodel ("upgrade kodel"), never that it was modified.
 
-Golden fixture: `fixtures/formats/v2-attachment/`, one run with two versions of a text, a PNG and the check
+Golden fixture: `fixtures/formats/v3-attachment/`, one run with two versions of a text, a PNG and the check
 (`fixtures/formats/README.md`).
 
 ## Who canceled a run, and why (NE3N)
@@ -313,11 +323,23 @@ in format 2. Nothing is new in the state, and no event is new.
 - A cancel of a run that has completed or failed now answers `RUN_FINISHED` instead of a quiet success; it
   still writes nothing, for a run of either format.
 
-Tested on the golden runs `fixtures/formats/v1-cancel/` (a run of format 1 canceled through a manager's
-server: it stays format 1, with no `decided_via`) and `fixtures/formats/v2-cancel/` (a run of format 2
-canceled through a manager's server, and one canceled by the person), made by the real engine with
-`bun scripts/take-cancel-fixtures.mjs`: each opens, is written back as it was read, reports the agent's cancel
-in `agent_decisions`, and reads as `canceled` with the new fields taken out of its `run_finished`.
+Tested on the golden runs `fixtures/formats/v3-cancel/` (a run canceled through a manager's server, and one
+canceled by the person): each opens, is written back as it was read, reports the agent's cancel in
+`agent_decisions`, and reads as `canceled` with the new fields taken out of its `run_finished`.
+
+## Stop after the step
+
+A run of format 2 can be marked to stop after its current step (`kodel run stop`, `docs/decisions.md`). Format 2 is
+amended in place:
+
+- the state may carry `stopAfterStep: {at, reason?}`; a visit may carry `stopped: true` (an open agent step set aside
+  at the mark); a pause may have the reason `stop`, with the held route in `blocked`, or none for a step set aside;
+- the journal has `stop_marked` (`reason?`, `set_aside`: the steps set aside, `decided_via?`), `stop_cleared` (the
+  mark taken off before any step stood) and `run_paused` / `run_resumed` lines with `reason: "stop"`.
+
+A run of format 1 has no place for any of it: marking one is refused with `UNSUPPORTED_FORMAT_FEATURE`, and
+`kodel migrate` takes it to format 2 first. An engine from before this change reads a marked run of format 2 but does
+not know the reason `stop`: as nothing is released yet, such a run is cleared rather than read by an older engine.
 
 ## How a run was started, and who stopped its agent (manager_start_task, manager_stop_agent)
 
@@ -329,7 +351,11 @@ path that made the call sets `by` and `via`, never a tool's argument: `pipeline_
 started by `kodel serve` or by `pipeline_start` has none ("not one of these paths"). `origin` names a kind and never a
 person or a device, so `history.executor: false` does not turn it off (`docs/history.md`). A second journal event,
 `agent_stopped` (`by: agent`, `via: manager`, `agent_instruction?` at most 500 characters, redacted), says that an agent
-stopped the run's agent through a manager's server; it is not written for a run that has ended.
+stopped the run's agent through a manager's server; it is not written for a run that has ended. A third,
+`manager_command` (TASK-WSPC: `by: agent`, `via: manager`, `kind` `named` or `exec`, `name?`, `command` at most 2000
+characters, redacted, `exit`, `timed_out?`, `duration_ms`), says that a manager ran a command in the run's worktree; it is
+not written for a run that has ended, is not a sign of life, and its capability is `managerCommands` (false for format 1).
+A run written by a build from before it is still read, and an older build ignores the event.
 
 - Format 2 is amended in place, with no new version (rule 5). The state has no new key. Neither the field nor the event
   is read by any decision of the run: an engine of format 2 that ignores them decides every step the same way, and an
@@ -344,12 +370,30 @@ stopped the run's agent through a manager's server; it is not written for a run 
   field and the event and writes the journal back as it was. It does not know `agent_stopped` is not a sign of life
   (it is left out for `worker_note`), so its TUI may date a wait by it.
 
-Golden fixture: `fixtures/formats/v2-origin/`, two runs made by a real `LocalPipelineHost` (`scripts/take-v2-origin-fixture.mjs`):
+Golden fixture: `fixtures/formats/v3-origin/`, two runs made by a real `LocalPipelineHost`:
 one started as an agent through a manager (with `forced` and the agent's words, and an `agent_stopped`), left open, and one
 started by a person at the TUI and finished. The session record has its own note: `startedBy` and the `via` of a stop
 (`docs/session-formats.md`).
 
+## Steps on the code host
+
+The node kinds `pr`, `ci` and `merge` work on the pull request of the run's branch through the code host of the
+project (`run_host`, done by the host's `runHostOp`). Three things are stored:
+
+- `command_finished` of such a step has `outcome` (the label the host answered: `passed`, `conflicts`,
+  `all_passed`, `required_passed`, `no_ci`, `required_failed`, `changed_after_approval`, `failed`) and `result` (what
+  the host found, redacted). A command step writes neither.
+- `gate_decided` has `head`, the commit the person was shown (40 hex digits), when the screen sent one.
+- The state of a gate has `approvedHead`, the head of its latest approval (an approval without a head removes it);
+  a `merge` merges only that commit.
+
+Format 3 is amended in place (rule 5): a run without these kinds never writes the fields, and the codec keeps what
+it does not know. The pipeline feature `code` says a format can hold a pipeline with these kinds; a format without it
+refuses such a pipeline before anything is written. A host with no code host fails such a step with a reason that
+says so; the run stays readable. A golden fixture follows with the first runs on a real code host.
+
 ## When the formats change again
 
-A change of a stored format ships a codec for the previous one, a real fixture and the tests, and
-says here what a run in flight does (AGENTS.md, "Stored data and compatibility", rule 5).
+Until the first release a format may change in place or get a new `v`; a reader of an older format is not kept, and
+the change says in its pull request that old runs become unreadable (AGENTS.md, "Direction and compatibility"). At
+the first release the formats are frozen.

@@ -8,8 +8,10 @@
 import type { AskRef, AskThread, AskTurn } from "@kodel-ai/node-client";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { useClient } from "./context";
+import { useDraft } from "./draft";
 import { Icon } from "./icons";
 import { Markdown } from "./md";
+import { PLAIN_TEXT } from "./prompt";
 import { clock, Modal, TextBox } from "./ui";
 
 function RefCard(props: { r: AskRef; onRemove?: () => void }) {
@@ -114,7 +116,7 @@ export function AskPanel(props: {
 }) {
   const api = useClient();
   const [thread, setThread] = useState<AskThread | undefined>();
-  const [question, setQuestion] = useState("");
+  const [question, setQuestion] = useDraft(`ask.${props.runId}`, "", (v) => v === "");
   const [busy, setBusy] = useState(false);
   const body = useRef<HTMLDivElement>(null);
   const running = thread?.turns.some((t) => t.state === "running") ?? false;
@@ -208,6 +210,7 @@ export function AskPanel(props: {
         ) : null}
         <div class="ask-box">
           <textarea
+            {...PLAIN_TEXT}
             rows={2}
             value={question}
             placeholder={

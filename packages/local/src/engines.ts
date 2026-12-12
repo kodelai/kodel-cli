@@ -96,9 +96,9 @@ export const WORKER_ENGINES: Readonly<
     mechanisms: WORKER_MECHANISMS,
   },
   // Driven over its app-server only (TASK-FHXB): no terminal worker, no print worker.
-  codex: { terminalFlags: [], withoutProfile: false, mechanisms: ["sdk"] },
+  codex: { terminalFlags: [], withoutProfile: true, mechanisms: ["sdk"] },
   // Driven over its own server (`opencode serve`) only, the same way.
-  opencode: { terminalFlags: [], withoutProfile: false, mechanisms: ["sdk"] },
+  opencode: { terminalFlags: [], withoutProfile: true, mechanisms: ["sdk"] },
 };
 
 /** The engine of a run's agent when nothing chooses another: a `serve.start` rule without `engine`, a start without `--engine`. */

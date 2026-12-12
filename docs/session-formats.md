@@ -23,9 +23,19 @@ A **name marker** (`<checkout key>.names/<name>.json`) is written once by `start
 its command a second time; only a person frees it (`kodel agent forget-name`). Only a session that says `origin: "cli"` (what `kodel agent exec` does)
 frees its name with its folder; a starter that does not say keeps the name used.
 
-Every record carries `v`. Version 1 is **not frozen yet**: until a person says so, no beta is cut from `main` and a
-field may still change. A reader that meets a newer `v` answers `NEWER_FORMAT` ("upgrade kodel"). This family is not
-history: `decode` ignores unknown optional fields of a known `v`, `encode` refuses anything outside the model.
+Every record carries `v`. This kodel reads and writes **version 2** only; a record of version 1 is not read
+(`CANNOT_READ`), and a reader that meets a newer `v` answers `NEWER_FORMAT` ("upgrade kodel"). `decode` ignores unknown
+optional fields of the version it reads, `encode` refuses anything outside the model. Version 2 brought:
+
+- `session.json` names the **project** of the session by its uuid (`project`, `docs/daemon.md`, "The registry"),
+  when the starter knows of one, and carries the **epoch** of the host that started it (`epoch`, 1 until a project
+  moves to another host). `root` and `spec.cwd` stay: they say where the session runs on this machine.
+- `stop.json` carries the `epoch` of the host that asked for the stop.
+- Every event of the feed (`events.jsonl`, version 2 of its own codec) has a globally unique `id` (a uuid), so a copy
+  of the feed elsewhere can be added to by id. A line of version 1 is skipped.
+- No record and no event may carry a credential: a field named for one, or a text that still has the shape of one,
+  is refused when it is written (`docs/run-formats.md`, "No record carries a credential"). An event the holder cannot
+  write is not released at all.
 
 The word "session" also names `sessions.jsonl` in a run's storage (the index of coding-agent hook sessions). That is a
 different thing and is not touched here.
@@ -41,26 +51,31 @@ of the run (`run_started.origin`, `docs/run-formats.md`). It is not in `spec`, w
 `host`; a session that the daemon started, or any older one, has none. `stop.json` may carry `via: "manager"`,
 `via: "web"` or `via: "local"` beside `by`: the stop is still a person's (`by: "stop"`), and `via` only says that a manager's server,
 the web page's Stop button or the node's local socket asked for it (`kodel agent ls` says "by a manager", "from the web page" or
-"over the local socket"). `v` stays 1
+"over the local socket"). A session of the Worker mode a manager opened (`manager_session_start`) says
+`{by: "agent", via: "manager"}` and names the manager's session in `spec.parent`; one a person opened at the page says
+`{by: "person", via: "web"}`; a stop by `manager_session_stop` is `via: "manager"`. `v` stays 1
 and both keys are optional, so nothing is bumped: a build from before them drops the key on `decode`, reads the same
 status, and takes a manager's stop as a person's, so its daemon and its resume still leave the agent stopped.
 A record written by this build is read by an older one without any change; a dev build from before the field keeps
 working on a record that has it. Golden files: `session-started.json` and `stop-manager.json`.
 
-Golden fixtures: `fixtures/session-formats/v1/` (`scripts/take-session-fixtures.mjs`), the sdk ones among them
+Golden fixtures: `fixtures/session-formats/v2/` (`scripts/take-session-fixtures.mjs`), the sdk ones among them
 (`session-sdk.json`, `status-running-sdk.json`, `status-exited-sdk.json`, `status-stopped-sdk.json`,
 `events-sdk.jsonl`, `agent-observed.json`).
 
 ## The agent record (`agent.json`)
 
 A session that runs a coding agent says which one in a record of its own:
-`{ v, engine, session?, source?, resumes? }`.
+`{ v, engine, session?, source?, resumes?, driver? }`.
 
 - `engine` is the name of the engine's profile (`claude`).
 - `session` is the id of the agent's own conversation, and `source` says who named it: `chosen` (the starter chose
   it and gave it to the program) or `observed` (the engine named it itself after the start, and the holder of an
   sdk session wrote it down; see the one exception below).
 - `resumes` is the id of the session whose conversation this one continues.
+- `driver: "host"` marks the agent of a run that the node drives one step at a time (decision V13,
+  `docs/daemon.md`, "The host drives a background run"): its holder runs no watcher, and the node gives it each step as
+  a turn. Only an sdk session has it; a resume of such an agent keeps it.
 
 The starter writes it once, before `session.json`, and both appear with the folder in one rename, so no session
 exists without the id of its conversation. Nothing rewrites it, with **one exception**: an engine that names its
@@ -238,7 +253,7 @@ It is a compatible addition and the `v` stays 1: the format is not released, and
 reads it and derives the same status. Such a build does list the session, and its `kodel agent prune` removes the record of
 a stopped one, which leaves the worktree with nothing that points at it; this build's `prune` keeps the record while the
 folder is there. A `decode` ignores the fields of a known `v` it does not know, refuses a newer `v` with "upgrade kodel",
-and `encode` writes every field or refuses. The golden is `fixtures/session-formats/v1/worker.json` (written by hand in the
+and `encode` writes every field or refuses. The golden is `fixtures/session-formats/v2/worker.json` (written by hand in the
 shape the holder writes; `scripts/take-session-fixtures.mjs` takes it from a real holder where the process table can be
 read). The holder is given the first message as `sdk.prompt` with `sdk.person_first: true`, which makes the turn the
 person's and shows the message in the feed (`message.person`); it is an input of the holder and is stored nowhere.
@@ -407,12 +422,21 @@ What the folder holds besides the common files:
 - **`events.jsonl`, the feed.** One event per line, each `{"v":1,"seq":…,"ts":…,"type":…}` with the fields of its
   type, read and written through one codec (`decodeEvents`, `encodeEvent` in
   `packages/pipeline-core/src/sessions/events.ts`). Only **completed** events are kept: `session.started` (the
-  engine, its conversation, `permissions`, `model`, the version it reported, only for show, and all ten
-  `capabilities`), `session.status`, `turn.started` (`origin`: `start`, `person` or `wake`), `message.person` (the
+  engine, its conversation, `permissions`, `model`, `effort`, the version it reported, only for show, all eleven
+  `capabilities` and the `models` it lists, each with the `efforts` it takes), `session.model` and `session.effort`
+  (a person's choice for the next turns), `session.status`, `turn.started` (`origin`: `start`, `person`, `wake` or `engine`; `wake` is a turn kodel began: the holder's watcher after a
+  decision, or the host's step to an agent it drives; `engine` is one the engine began by itself while none ran,
+  claude when background work it started ends), `message.person` (the
   text a person sent, as the engine was given it: after the `turn.started` it begins, or in the running turn when
-  the engine took it there), `message.completed`,
-  `tool.started`, `tool.completed`, `permission.denied`, `turn.completed`, `usage.limits`, `error`,
-  `log.truncated`. The `cost` of a `turn.completed` is what that turn cost (claude says what the conversation cost
+  the engine took it there), `message.kodel` (kodel's own words to a manager, never the person's: the notes of what
+  the person did through its cards, at the head of the turn that tells them), `message.completed`,
+  `tool.started`, `tool.completed`, `permission.denied`, `turn.completed`, `usage.limits`, `task.started` and
+  `task.completed` (work the engine left running in the background, a subagent or a command, by the engine's id:
+  while one is open the session is not idle, its idle time does not end it, and a turn that ends meanwhile does not
+  end it either; the end of work that never ran in the background is not written), `error`, `log.truncated`. A
+`turn.completed` may say how full the conversation's `context` is after it (`{used, window?}`: the tokens of the turn's
+last call to the model, and the model's window; claude: `usage.iterations` and `modelUsage.contextWindow` of its
+`result`; codex: `tokenUsage.last` and `modelContextWindow`). The `cost` of a `turn.completed` is what that turn cost (claude says what the conversation cost
   so far: kodel keeps the difference); the first turn of a continued conversation names none, since its engine
   counts the turns before it too. The pieces of a message or a tool's output (`*.delta`) and the engine's raw events (`native`)
   go to live readers of the socket only, never to a file. Every text is redacted whole before it is written, then
@@ -448,7 +472,9 @@ holder answers `NATIVE {"argv":[…],"env":{…}}` where the engine's `nativeAtt
 <url> --session <id>` and, in `env`, the password of its server and its config folder), else `NATIVE
 {"refused":"…"}`. It is the one frame that carries a secret of an engine: `kodel agent attach` gives it to the
 program it starts and to nothing else. Any process of the same user can ask it, as it can read the server's own
-environment (TASK-3BXC). The session's folder holds `opencode-config/` (an empty config folder opencode is pointed
+environment (TASK-3BXC). A manager of the node's holder also takes `UI_SHOW` (a card to keep as `ui.show`, answered
+`UI_SHOWN {"seq"}`) and `CARD_NOTE` (what the person did through one of its cards: ids, an outcome and counts, strict;
+answered `NOTED {}`); any other session drops a client that sends them. The session's folder holds `opencode-config/` (an empty config folder opencode is pointed
 at) for an opencode session, and `tmp/` for a codex one.
 
 **Builds of different age.** A build from before `mode: sdk` cannot read the record: the session is one

@@ -8,6 +8,7 @@ import {
   redactText,
   STREAM_HOLD_LIMIT,
   STREAM_MIN_MARGIN,
+  setKnownSecrets,
   streamMargin,
   streamRedactor,
 } from "../src";
@@ -78,6 +79,32 @@ describe("redactText: assignments, URLs and headers", () => {
     expect(redactText("my-api-key=Zx81-ab")).toContain("[REDACTED:assignment]");
     expect(redactText("max_tokens=100000")).toBe("max_tokens=100000");
     expect(redactText("Authorization: Basic")).toBe("Authorization: Basic");
+  });
+
+  test("e2e_redact_a_secret_word_inside_another_word_names_no_secret", () => {
+    // A commit trailer: "auth" is part of "Authored".
+    const trailer = "Co-Authored-By: Claude <noreply@anthropic.com>";
+    expect(redactText(trailer)).toBe(trailer);
+    for (const line of [
+      "author: someone-else",
+      "tokenizer: sentencepiece",
+      "secretary=Jane-Doe",
+      "AUTHORED_BY=reviewer",
+    ]) {
+      expect(redactText(line)).toBe(line);
+    }
+    // A secret word that ends where a part of the name ends still counts.
+    for (const line of [
+      "authToken: abcdef123456",
+      "AUTH=abcdef123456",
+      "oauth_token=abcdef123456",
+      "GITHUB_TOKEN_VALUE=abcdef123456",
+      "client_secrets=abcdef123456",
+      "x-auth-key: abcdef123456",
+      "privateKey=abcdef123456",
+    ]) {
+      expect(redactText(line), line).toContain("[REDACTED:");
+    }
   });
 
   test("fhxb_json_numbers_and_literals_are_not_assignments", () => {
@@ -364,5 +391,27 @@ describe("streamed text: one rule for every sink (TASK-FHXB)", () => {
     const done = released(deltas(closed, 100));
     expect(done.join("")).toBe(redactText(closed));
     expect(done.join("")).not.toContain("MIIEow");
+  });
+});
+
+describe("known secrets (TASK-PSBC)", () => {
+  test("psbc_a_known_secret_is_redacted_everywhere_as_a_literal", () => {
+    setKnownSecrets(["plain-value/with+signs-1", "short"]);
+    try {
+      expect(redactText("value plain-value/with+signs-1 end")).toBe("value [REDACTED:secret] end");
+      // As a JSON writer escapes it.
+      expect(redactText(JSON.stringify({ v: "plain-value/with+signs-1" }))).not.toContain(
+        "with+signs",
+      );
+      expect(redactText('"plain-value\\/with+signs-1"')).not.toContain("with+signs");
+      // A value too short to be told from a word is left to the other rules.
+      expect(redactText("short words")).toBe("short words");
+      expect(redactDeep({ a: ["x plain-value/with+signs-1"] })).toEqual({
+        a: ["x [REDACTED:secret]"],
+      });
+    } finally {
+      setKnownSecrets([]);
+    }
+    expect(redactText("plain-value/with+signs-1")).toBe("plain-value/with+signs-1");
   });
 });

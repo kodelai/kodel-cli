@@ -312,8 +312,14 @@ describe("a session started by hand, through the API", () => {
       engines: { claude: { worker: "sdk" }, codex: { worker: "sdk" } },
     };
     expect((await list()).map((e) => e.needs_confirm)).toEqual([true, true]);
-    // only `worker: sdk` engines are offered; none at all is an empty list, not an error
+    // only `worker: sdk` engines are offered, of those installed; none at all is an empty list, not an error
     f.engines.found = { state: "committed", engines: { claude: { worker: "terminal" } } };
+    expect(await list()).toEqual([{ name: "codex", default: true }]);
+    f.engines.found = {
+      state: "committed",
+      engines: { claude: { worker: "terminal" }, codex: { worker: "sdk" } },
+    };
+    f.installed = ["claude"];
     expect(await list()).toEqual([]);
     // a working copy that does not load is a refusal with its words
     f.engines.found = new Error("config.yaml: engines.x is wrong");

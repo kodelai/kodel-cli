@@ -74,13 +74,13 @@ describe("t47 the profile table", () => {
     expect(claude().terminalFlags).toBe(WORKER_ENGINES.claude?.terminalFlags as readonly string[]);
   });
 
-  test("t47_absent_worker_key_is_terminal", () => {
-    // It was `print` until the serve rule knew a worker that stays alive at a wait (the last commit of
-    // TASK-EKAV step 8 turned it; `t47_default_is_terminal_only_after_the_rule`). `print` is one
-    // committed line now.
-    expect(DEFAULT_WORKER_MECHANISM).toBe("terminal");
-    expect(workerMechanismOf(undefined)).toBe("terminal");
-    expect(workerMechanismOf({})).toBe("terminal");
+  test("t47_absent_worker_key_is_sdk", () => {
+    // A project needs nothing in its config to start an agent: the absent key means `sdk`. A profile that
+    // gives a terminal block and no key means a terminal, and the key says the rest.
+    expect(DEFAULT_WORKER_MECHANISM).toBe("sdk");
+    expect(workerMechanismOf(undefined)).toBe("sdk");
+    expect(workerMechanismOf({})).toBe("sdk");
+    expect(workerMechanismOf({ terminal: { command: ["claude"] } })).toBe("terminal");
     expect(workerMechanismOf({ worker: "terminal" })).toBe("terminal");
     expect(workerMechanismOf({ worker: "print" })).toBe("print");
   });

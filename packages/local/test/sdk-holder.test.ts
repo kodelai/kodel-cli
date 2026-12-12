@@ -24,6 +24,8 @@ import {
   encodeInterrupt,
   encodeSdkHello,
   encodeSend,
+  encodeSetEffort,
+  encodeSetModel,
   eventLine,
   FRAME,
   type Frame,
@@ -36,6 +38,7 @@ import {
   type SdkWelcome,
   type SessionEvent,
 } from "@kodel-ai/pipeline-core";
+import { idleSinceOf } from "@kodel-ai/pipeline-core/serve";
 import { FakeEngineAdapter, type FakeEngineScript } from "../../testkit/src/fake-engine-adapter";
 import { AttachServer } from "../src/attach-server";
 import { type HolderInput, runHolder } from "../src/session-holder";
@@ -44,6 +47,8 @@ import { FEED_FILE, FeedFollower, SdkServer } from "../src/session-sdk";
 import type { BoundSocket, SocketBinder } from "../src/session-socket";
 import { FakeChild, ManualTimers, type MemoryEnd, memoryPair } from "./helpers/attach-fakes";
 import { shortDir, uid } from "./helpers/socket-env";
+
+const EID = "00000000-0000-7000-8000-000000000000";
 
 const ID = "a_000000000_0000";
 const SECRET = ["ghp_", "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"].join("");
@@ -135,6 +140,7 @@ const start = (
     env?: Record<string, string>;
     input?: Partial<HolderInput>;
     sdk?: Partial<NonNullable<HolderInput["sdk"]>>;
+    timers?: ManualTimers;
   } = {},
 ): World => {
   const lines: string[] = [];
@@ -154,7 +160,7 @@ const start = (
     };
   };
   const input: HolderInput = {
-    v: 1,
+    v: 2,
     dir,
     argv: ["sleep", "600"],
     cwd: base,
@@ -177,6 +183,7 @@ const start = (
       flushMs: 1,
       killGraceMs: 500,
       ...(opts.limit !== undefined ? { eventsLimit: opts.limit } : {}),
+      ...(opts.timers !== undefined ? { timers: opts.timers } : {}),
       onSignal: (_signal, listener) => {
         signals.push(listener);
         return () => {};
@@ -411,6 +418,33 @@ describe("the sdk holder in this process (TASK-FHXB)", () => {
     await refusing.done;
   });
 
+  test("v13_the_hosts_turn_is_taken_only_by_an_idle_session_and_is_not_a_persons", async () => {
+    const world = start({ turns: [{ steps: [{ kind: "hang" }] }, { steps: [{ kind: "kodel" }] }] });
+    await eventually(() => world.feed().some((e) => e.type === "turn.started"));
+    const client = world.connect();
+    await eventually(() => client.welcome !== undefined);
+    // A turn runs: the host's turn is refused, not queued, and the engine is given nothing.
+    client.write(encodeSend({ text: "step b", host: true }));
+    await eventually(() => client.sent.length === 1);
+    expect(client.sent).toEqual([{ bytes: 0 }]);
+    client.write(encodeInterrupt());
+    await eventually(() => ofType(world.feed(), "turn.completed").length === 1);
+    expect(ofType(world.feed(), "turn.started")).toHaveLength(1);
+    // Idle: the host's turn begins as kodel's own turn, with no message of a person in the feed.
+    client.write(encodeSend({ text: "step b", host: true }));
+    await eventually(() => client.sent.length === 2);
+    expect(client.sent[1]?.bytes).toBeGreaterThan(0);
+    await eventually(() => ofType(world.feed(), "turn.started").length === 2);
+    expect(ofType(world.feed(), "turn.started")[1]).toMatchObject({ turn: 2, origin: "wake" });
+    expect(ofType(world.feed(), "message.person")).toHaveLength(0);
+    expect(world.adapter.calls.filter((c) => c.kind === "send").map((c) => c.text)).toEqual([
+      "go",
+      "step b",
+    ]);
+    world.signal();
+    await world.done;
+  });
+
   test("fhxb_sdk_socket_frames", async () => {
     const world = start({
       turns: [{ steps: [{ kind: "hang" }] }],
@@ -451,7 +485,7 @@ describe("the sdk holder in this process (TASK-FHXB)", () => {
     // a frame only the holder may send ends that client only
     const rude = world.connect();
     await eventually(() => rude.welcome !== undefined);
-    rude.write(encodeEventFrame({ v: 1, seq: 1, ts: 1, type: "error", message: "x" }));
+    rude.write(encodeEventFrame({ v: 2, id: EID, seq: 1, ts: 1, type: "error", message: "x" }));
     await eventually(() => rude.bye !== undefined);
     expect(rude.bye?.reason).toBe("protocol");
     expect(world.adapter.calls.filter((c) => c.kind === "interrupt").length).toBe(1);
@@ -571,7 +605,7 @@ describe("the sdk holder in this process (TASK-FHXB)", () => {
   test("fhxb_events_log_cap_and_cursor: a reader of a replaced file", () => {
     const path = join(dir, FEED_FILE);
     const line = (seq: number) =>
-      eventLine({ v: 1, seq, ts: 1, type: "error", message: `m${seq}` });
+      eventLine({ v: 2, id: EID, seq, ts: 1, type: "error", message: `m${seq}` });
     writeFileSync(path, line(1) + line(2));
     const follower = new FeedFollower(path);
     expect(follower.read().map((e) => e.seq)).toEqual([1, 2]);
@@ -583,14 +617,16 @@ describe("the sdk holder in this process (TASK-FHXB)", () => {
     appendFileSync(path, line(5));
     writeFileSync(
       `${path}.tmp`,
-      eventLine({ v: 1, seq: 6, ts: 1, type: "log.truncated", dropped: 3 }) + line(4) + line(5),
+      eventLine({ v: 2, id: EID, seq: 6, ts: 1, type: "log.truncated", dropped: 3 }) +
+        line(4) +
+        line(5),
     );
     renameSync(`${path}.tmp`, path);
     appendFileSync(path, line(7));
     expect(follower.read().map((e) => e.seq)).toEqual([4, 5, 7]);
     appendFileSync(
       path,
-      `${JSON.stringify({ v: 2, seq: 8, ts: 1, type: "error", message: "x" })}\n`,
+      `${JSON.stringify({ v: 3, seq: 8, ts: 1, type: "error", message: "x" })}\n`,
     );
     expect(follower.read()).toEqual([]);
     expect(follower.newer).toContain("upgrade kodel");
@@ -637,7 +673,7 @@ describe("the sdk holder in this process (TASK-FHXB)", () => {
   };
   /** What `kodel agent stop` does: the stop record, then the engine's group is signalled. */
   const stopLikeAPerson = (): void => {
-    writeFileSync(join(dir, "stop.json"), JSON.stringify({ v: 1, by: "stop", at: 1 }));
+    writeFileSync(join(dir, "stop.json"), JSON.stringify({ v: 2, by: "stop", at: 1, epoch: 1 }));
     process.kill(-enginePid(), "SIGTERM");
   };
 
@@ -685,6 +721,154 @@ describe("the sdk holder in this process (TASK-FHXB)", () => {
     }
     expect(world.tail()).toContain("[turn 3] ok");
     expect(client.bye?.reason).toBe("killed");
+  });
+
+  test("model_a_person_sets_reaches_the_engine_and_the_feed", async () => {
+    const world = start({
+      capabilities: { setModel: true },
+      models: [
+        { id: "sonnet", label: "Sonnet", description: "Efficient" },
+        { id: "opus", label: "Opus" },
+      ],
+    });
+    await eventually(() => ofType(world.feed(), "turn.completed").length === 1);
+    const started = ofType(world.feed(), "session.started")[0];
+    expect(started?.models).toEqual([
+      { id: "sonnet", label: "Sonnet", description: "Efficient" },
+      { id: "opus", label: "Opus" },
+    ]);
+    const client = world.connect();
+    client.write(encodeSetModel("opus"));
+    await eventually(() => ofType(world.feed(), "session.model").length === 1);
+    expect(ofType(world.feed(), "session.model")[0]?.model).toBe("opus");
+    expect(world.adapter.calls.filter((c) => c.kind === "model")).toEqual([
+      { kind: "model", model: "opus" },
+    ]);
+    world.signal();
+    await world.done;
+  });
+
+  test("mgro_effort_a_person_sets_reaches_the_engine_and_the_feed_and_the_models_keep_theirs", async () => {
+    const world = start({
+      capabilities: { setEffort: true },
+      models: [{ id: "opus", label: "Opus", efforts: ["low", "high"], default: true }],
+    });
+    await eventually(() => ofType(world.feed(), "turn.completed").length === 1);
+    expect(ofType(world.feed(), "session.started")[0]?.models).toEqual([
+      { id: "opus", label: "Opus", efforts: ["low", "high"], default: true },
+    ]);
+    const client = world.connect();
+    client.write(encodeSetEffort("high"));
+    await eventually(() => ofType(world.feed(), "session.effort").length === 1);
+    expect(ofType(world.feed(), "session.effort")[0]?.effort).toBe("high");
+    expect(world.adapter.calls.filter((c) => c.kind === "effort")).toEqual([
+      { kind: "effort", effort: "high" },
+    ]);
+    world.signal();
+    await world.done;
+  });
+
+  test("mgro_effort_is_not_set_on_an_engine_that_does_not_declare_it", async () => {
+    const world = start({});
+    await eventually(() => ofType(world.feed(), "turn.completed").length === 1);
+    const client = world.connect();
+    client.write(encodeSetEffort("high"));
+    client.write(encodeSend({ text: "after" }));
+    await eventually(() => ofType(world.feed(), "turn.completed").length === 2);
+    expect(ofType(world.feed(), "session.effort")).toEqual([]);
+    expect(world.adapter.calls.some((c) => c.kind === "effort")).toBe(false);
+    world.signal();
+    await world.done;
+  });
+
+  test("model_is_not_set_on_an_engine_that_does_not_declare_it", async () => {
+    const world = start({});
+    await eventually(() => ofType(world.feed(), "turn.completed").length === 1);
+    const client = world.connect();
+    client.write(encodeSetModel("opus"));
+    client.write(encodeSend({ text: "after" }));
+    await eventually(() => ofType(world.feed(), "turn.completed").length === 2);
+    expect(ofType(world.feed(), "session.model")).toEqual([]);
+    expect(world.adapter.calls.some((c) => c.kind === "model")).toBe(false);
+    world.signal();
+    await world.done;
+  });
+
+  test("idle_session_ends_itself_after_its_idle_time_and_a_turn_puts_it_off", async () => {
+    const timers = new ManualTimers();
+    const world = start(
+      {},
+      { timers, sdk: { idle_stop_ms: 60_000 }, input: { timeoutMs: 3_600_000 } },
+    );
+    await eventually(() => ofType(world.feed(), "turn.completed").length === 1);
+    // a message before the time: a turn, and the time counts again from its end
+    timers.advance(59_000);
+    const client = world.connect();
+    client.write(encodeSend({ text: "more" }));
+    await eventually(() => ofType(world.feed(), "turn.completed").length === 2);
+    timers.advance(59_000);
+    expect((readStatus(dir) as { state: string }).state).toBe("running");
+    timers.advance(1_000);
+    expect(await world.done).toBe(0);
+    // ended by its holder: exited with 0, and no stop record (nobody asked for a stop)
+    expect(readStatus(dir)).toMatchObject({ state: "exited", exitCode: 0 });
+    expect(existsSync(join(dir, "stop.json"))).toBe(false);
+  });
+
+  test("background_work_keeps_the_session_and_the_engines_own_turn_is_a_turn", async () => {
+    // claude: the turn ends while a background subagent works; when it ends, claude begins a turn by itself.
+    const timers = new ManualTimers();
+    const world = start(
+      {
+        turns: [
+          {
+            steps: [
+              { kind: "event", event: { type: "turn.begun" } },
+              {
+                kind: "event",
+                event: {
+                  type: "task.started",
+                  task: "t1",
+                  kind: "local_agent",
+                  description: "critic",
+                },
+              },
+              { kind: "message", text: "The critic works; I wait for it." },
+              { kind: "event", event: { type: "turn.completed", status: "ok" } },
+              { kind: "wait", ms: 30 },
+              { kind: "event", event: { type: "task.completed", task: "t1", status: "completed" } },
+              { kind: "event", event: { type: "turn.begun" } },
+              { kind: "message", text: "The critic is done." },
+            ],
+          },
+        ],
+      },
+      { timers, sdk: { idle_stop_ms: 60_000 }, input: { timeoutMs: 3_600_000 } },
+    );
+    await eventually(() => ofType(world.feed(), "turn.completed").length === 1);
+    // Idle by its turns, but the background work holds it: its idle time does not end it.
+    expect(idleSinceOf(world.feed())).toBeUndefined();
+    timers.advance(61_000);
+    expect((readStatus(dir) as { state: string }).state).toBe("running");
+    // The holder writes its feed on its timers: they go on while the engine works.
+    await eventually(() => {
+      timers.advance(10);
+      return ofType(world.feed(), "turn.completed").length === 2;
+    });
+    const feed = world.feed();
+    expect(ofType(feed, "turn.started").map((e) => [e.turn, e.origin])).toEqual([
+      [1, "start"],
+      [2, "engine"],
+    ]);
+    expect(ofType(feed, "turn.completed").map((e) => e.turn)).toEqual([1, 2]);
+    expect(ofType(feed, "message.completed").at(-1)).toMatchObject({
+      turn: 2,
+      text: "The critic is done.",
+    });
+    expect(ofType(feed, "task.completed")).toMatchObject([{ task: "t1", status: "completed" }]);
+    expect(idleSinceOf(feed)).toBe(ofType(feed, "turn.completed")[1]?.ts);
+    world.signal();
+    await world.done;
   });
 
   test("fhxb_sdk_permission_request_is_refused_not_awaited: in this process", async () => {
@@ -859,17 +1043,85 @@ if (!fs.existsSync(${JSON.stringify(seen)})) {
     expect(readStatus(dir)).toMatchObject({ state: "exited", exitCode: 0 });
   });
 
+  /** A watcher that never answers: the run waits at its gate for the whole test. */
+  const quietWatcher = () => ({
+    argv: [process.execPath, "-e", "setTimeout(() => {}, 600000)"],
+    env: { PATH: process.env.PATH ?? "" },
+  });
+  const QUESTION = "Why round in applyDiscount?";
+  const WRAPPED = `Kodel run ${RUN}: this is the person's question at the gate "review". ${QUESTION}`;
+
+  test("t_gate_question_a_live_agent_answers_and_stays_at_the_gate", async () => {
+    // The agent reached the gate (its first turn called kodel); the question is a person's turn, answered in words.
+    const world = start(
+      {
+        turns: [
+          { steps: [{ kind: "kodel" }] },
+          { steps: [{ kind: "message", text: "To keep the total in cents." }] },
+        ],
+      },
+      { sdk: { wake: quietWatcher() } },
+    );
+    await eventually(() => ofType(world.feed(), "turn.completed").length === 1);
+    const client = world.connect();
+    await eventually(() => client.welcome !== undefined);
+    client.write(encodeSend({ text: WRAPPED, shown: QUESTION }));
+    await eventually(() => ofType(world.feed(), "turn.completed").length === 2);
+    await new Promise((r) => setTimeout(r, 200));
+    // The engine got the question with its rules; the feed shows the person's words and the answer.
+    expect(world.adapter.calls.flatMap((c) => (c.kind === "send" ? [c.text] : []))).toEqual([
+      "go",
+      WRAPPED,
+    ]);
+    expect(ofType(world.feed(), "message.person").map((m) => m.text)).toEqual([QUESTION]);
+    expect(ofType(world.feed(), "turn.started").map((t) => t.origin)).toEqual(["start", "person"]);
+    expect(world.feedText()).toContain("To keep the total in cents.");
+    // A turn without a call of kodel did not end the session: the agent still waits at the gate.
+    expect(readStatus(dir)).toMatchObject({ state: "running" });
+    expect(ofType(world.feed(), "error")).toHaveLength(0);
+    // And it can be asked again.
+    client.write(encodeSend({ text: WRAPPED, shown: "And the tests?" }));
+    await eventually(() => ofType(world.feed(), "turn.completed").length === 3);
+    expect(ofType(world.feed(), "message.person").map((m) => m.text)).toEqual([
+      QUESTION,
+      "And the tests?",
+    ]);
+    expect(readStatus(dir)).toMatchObject({ state: "running" });
+    world.signal();
+    await world.done;
+  });
+
+  test("t_gate_question_a_session_continued_for_a_question_answers_and_stays", async () => {
+    // The session had ended at the gate (a run the host drives): its conversation is continued with the question as
+    // a person's first turn; it answers, calls no kodel tool, and is not ended for it.
+    const world = start(
+      { turns: [{ steps: [{ kind: "message", text: "To keep the total in cents." }] }] },
+      {
+        prompt: WRAPPED,
+        sdk: { person_first: true, personText: QUESTION, resume: EID, wake: quietWatcher() },
+      },
+    );
+    await eventually(() => ofType(world.feed(), "turn.completed").length === 1);
+    await new Promise((r) => setTimeout(r, 200));
+    expect(world.adapter.calls[0]).toMatchObject({ kind: "start", resume: EID });
+    expect(ofType(world.feed(), "message.person").map((m) => m.text)).toEqual([QUESTION]);
+    expect(ofType(world.feed(), "turn.started").map((t) => t.origin)).toEqual(["person"]);
+    expect(readStatus(dir)).toMatchObject({ state: "running" });
+    world.signal();
+    await world.done;
+  });
+
   test("fhxb_observed_conversation_id_is_written_once_by_the_holder: in this process", async () => {
-    writeFileSync(join(dir, "agent.json"), JSON.stringify({ v: 1, engine: "codex" }));
+    writeFileSync(join(dir, "agent.json"), JSON.stringify({ v: 2, engine: "codex" }));
     const world = start(
       { observed: true, nativeId: "thread-0001", readyMs: 300 },
       { sdk: { engine: "fake" } },
     );
     await eventually(() => world.lines.includes("ready"));
     const read = () => JSON.parse(readFileSync(join(dir, "agent.json"), "utf8")) as object;
-    expect(read()).toEqual({ v: 1, engine: "codex" });
+    expect(read()).toEqual({ v: 2, engine: "codex" });
     await eventually(() => "session" in read());
-    expect(read()).toEqual({ v: 1, engine: "codex", session: "thread-0001", source: "observed" });
+    expect(read()).toEqual({ v: 2, engine: "codex", session: "thread-0001", source: "observed" });
     expect(ofType(world.feed(), "session.started")[0]?.nativeId).toBe("thread-0001");
     world.signal();
     await world.done;

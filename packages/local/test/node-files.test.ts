@@ -16,7 +16,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { KodelError } from "@kodel-ai/pipeline-core";
+import { KodelError, UUID_PATTERN } from "@kodel-ai/pipeline-core";
 import { decodeNodeRecord } from "@kodel-ai/pipeline-core/node";
 import {
   type AcquireNodeInput,
@@ -29,7 +29,7 @@ import {
   readRegistry,
   registryFile,
   removeProject,
-  setProjectServe,
+  setAutostartPause,
   updateRegistry,
 } from "../src";
 
@@ -66,41 +66,55 @@ const refusalOf = async <E extends Error>(
 
 describe("jegn the registry of the node", () => {
   test("jegn_registry_change_is_picked_up", async () => {
-    expect(await readRegistry(base)).toEqual({ version: 1, projects: [] });
+    expect(await readRegistry(base)).toEqual({ version: 3, projects: [] });
     const etude = await project("Etude");
     const app = await project("my_app");
     expect(await addProject(base, { root: etude })).toEqual({
       id: "etude",
+      uuid: expect.stringMatching(UUID_PATTERN),
       path: etude,
-      serve: false,
+      folder: join(base, "projects", "etude"),
+      config: expect.any(String),
     });
-    // Turned on by a command: when, so that the node sees a turn-off and on between two looks.
-    expect(await addProject(base, { root: app, id: "app", serve: true })).toEqual({
+    expect(await addProject(base, { root: app, id: "app" })).toEqual({
       id: "app",
+      uuid: expect.stringMatching(UUID_PATTERN),
       path: app,
-      serve: true,
-      serve_on_at: expect.any(Number),
+      folder: join(base, "projects", "app"),
+      config: expect.any(String),
     });
     expect((await readRegistry(base)).projects.map((entry) => entry.id)).toEqual(["etude", "app"]);
     const text = await readFile(registryFile(base), "utf8");
-    expect(text).toContain("version: 1");
+    expect(text).toContain("version: 3");
     expect(text).toContain(`path: ${etude}`);
 
-    expect((await setProjectServe(base, "etude", true)).serve).toBe(true);
-    expect((await readRegistry(base)).projects[0]?.serve).toBe(true);
-    await setProjectServe(base, "etude", false);
-    expect((await readRegistry(base)).projects[0]?.serve).toBe(false);
+    // TASK-ZDXQ: a pause says who and when; a resume removes it and says when, so the node lifts what it held.
+    const pause = { by: "laptop", at: 11 };
+    expect(
+      await setAutostartPause(base, { project: "etude", paused: true, by: "laptop", at: 11 }),
+    ).toEqual(pause);
+    expect((await readRegistry(base)).projects[0]?.paused).toEqual(pause);
+    await setAutostartPause(base, { project: "etude", paused: false, by: "laptop", at: 12 });
+    expect((await readRegistry(base)).projects[0]?.paused).toBeUndefined();
+    expect((await readRegistry(base)).projects[0]?.resumed_at).toBe(12);
+    // The node's queue: every project's.
+    await setAutostartPause(base, { paused: true, by: "terminal", at: 13 });
+    expect((await readRegistry(base)).paused).toEqual({ by: "terminal", at: 13 });
+    await setAutostartPause(base, { paused: false, by: "terminal", at: 14 });
+    expect((await readRegistry(base)).paused).toBeUndefined();
     expect((await removeProject(base, "app")).path).toBe(app);
     expect(await readRegistry(base)).toEqual({
-      version: 1,
-      projects: [{ id: "etude", path: etude, serve: false }],
+      version: 3,
+      projects: [
+        { id: "etude", uuid: expect.stringMatching(UUID_PATTERN), path: etude, resumed_at: 12 },
+      ],
     });
 
     // An unknown id names it and points at the list.
     // One at a time: a change started and not awaited would still be running when the next one begins.
     for (const work of [
       () => removeProject(base, "nope"),
-      () => setProjectServe(base, "nope", true),
+      () => setAutostartPause(base, { project: "nope", paused: true, by: "x", at: 1 }),
     ]) {
       const error = await refusalOf(work(), KodelError);
       expect(error.message).toContain("nope");
@@ -109,7 +123,7 @@ describe("jegn the registry of the node", () => {
     // A file a person broke is refused, naming the file and the key.
     await writeFile(
       registryFile(base),
-      "version: 1\nprojects:\n  - id: a\n    path: /a\n    serv: true\n",
+      "version: 3\nprojects:\n  - id: a\n    uuid: 00000000-0000-7000-8000-000000000001\n    path: /a\n    serv: true\n",
     );
     const broken = await refusalOf(readRegistry(base), KodelError);
     expect(broken.code).toBe("CONFIG_INVALID");
@@ -135,10 +149,13 @@ describe("jegn the registry of the node", () => {
       }),
       Error,
     );
-    await Promise.all([setProjectServe(base, "a", true), removeProject(base, "b")]);
+    await Promise.all([
+      setAutostartPause(base, { project: "a", paused: true, by: "x", at: 1 }),
+      removeProject(base, "b"),
+    ]);
     const after = await readRegistry(base);
     const sorted = [...after.projects].sort((x, y) => x.id.localeCompare(y.id));
-    expect(sorted.map((entry) => [entry.id, entry.serve])).toEqual([
+    expect(sorted.map((entry) => [entry.id, entry.paused !== undefined])).toEqual([
       ["a", true],
       ["c", false],
       ["d", false],
@@ -177,30 +194,27 @@ describe("jegn the registry of the node", () => {
     const badId = await refusalOf(addProject(base, { root: odd, id: "Bad_Id" }), KodelError);
     expect(badId.details).toEqual({ reason: "bad_id" });
 
-    // Two clones of one `storage: home` project: one history, so one is registered.
+    // Two clones of one `storage: home` project: each is a project of the node with a folder of its own.
     const home = "storage: home\nproject_id: demo-aaaa1111\n";
     const first = await project("clone-1", home);
     const clone = await project("clone-2", home);
     await addProject(base, { root: first });
-    const twin = await refusalOf(addProject(base, { root: clone }), KodelError);
-    expect(twin.message).toContain("project_id demo-aaaa1111");
-    expect(twin.message).toContain("clone-1");
-    expect(twin.details).toEqual({ reason: "same_history" });
-    // A config that does not load skips the check.
-    const unreadable = await project("clone-3", `${home}not_a_key: 1\n`);
-    expect((await addProject(base, { root: unreadable })).id).toBe("clone-3");
+    await addProject(base, { root: clone });
 
     expect((await readRegistry(base)).projects.map((entry) => entry.id)).toEqual([
       "etude",
       "etude-2",
       "clone-1",
-      "clone-3",
+      "clone-2",
     ]);
 
     // The codes stay the same; the reason is what a caller answers with.
     for (const refusal of [
       await refusalOf(removeProject(base, "nope"), KodelError),
-      await refusalOf(setProjectServe(base, "nope", true), KodelError),
+      await refusalOf(
+        setAutostartPause(base, { project: "nope", paused: true, by: "x", at: 1 }),
+        KodelError,
+      ),
     ]) {
       expect(refusal.code).toBe("INVALID_ARGUMENTS");
       expect(refusal.message).toContain("no project nope is registered");
@@ -345,7 +359,7 @@ describe("jegn the record of the node", () => {
 });
 
 describe("jegn the registry write guard of the manager block (stage 4)", () => {
-  const BLOCK = "version: 2\nmanager:\n  engines:\n    claude: { model: opus }\nprojects: []\n";
+  const BLOCK = "version: 3\nmanager:\n  connectors:\n    echo: { tools: [echo] }\nprojects: []\n";
   const writeBlock = async () => {
     await mkdir(base, { recursive: true });
     await writeFile(registryFile(base), BLOCK);
@@ -376,7 +390,7 @@ describe("jegn the registry write guard of the manager block (stage 4)", () => {
 
   test("jegn_registry_write_allowed_when_the_node_reads_version_2_or_is_gone", async () => {
     await writeBlock();
-    const handle = await node({ registry: 2 }, () => true);
+    const handle = await node({ registry: 3 }, () => true);
     await add(() => true);
     await handle.release();
     await node({}, () => false); // an old record whose process is gone
@@ -400,7 +414,7 @@ describe("jegn the registry write guard of the manager block (stage 4)", () => {
 
   test("jegn_registry_without_a_block_is_never_guarded", async () => {
     await mkdir(base, { recursive: true });
-    await writeFile(registryFile(base), "version: 1\nprojects: []\n");
+    await writeFile(registryFile(base), "version: 3\nprojects: []\n");
     await node({}, () => true);
     await add(() => true);
   });

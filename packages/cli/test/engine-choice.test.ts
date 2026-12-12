@@ -4,6 +4,7 @@
  * code is generic over the table of profiles: a fake second profile with one mechanism (`sdk`) stands for the
  * engines that come later. Over the scripted session adapter and the fake launcher; no socket and no engine.
  */
+
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -44,6 +45,8 @@ import {
   type SessionLauncherDeps,
 } from "../src/worker-launcher-session";
 import { FakeLauncher } from "./fake-launcher";
+import { limited } from "./limits";
+import { writeKdlTasksSync } from "./task-settings";
 
 const UUID = "7f3b2a9c-1d4e-4f6a-9b8c-0d1e2f3a4b5c";
 const RUN = "r_0mw53d7fj_o2lc";
@@ -162,13 +165,11 @@ beforeEach(() => {
   git("config", "user.name", "T");
   mkdirSync(join(dir, ".kodel", "pipelines"), { recursive: true });
   writeFileSync(join(dir, ".kodel", "pipelines", "one.yaml"), PIPELINE);
-  writeFileSync(
-    join(dir, ".kodel", "config.yaml"),
-    "worktree:\n  mode: off\ntasks:\n  enabled: true\n  adapters:\n    local:\n      prefix: KDL\n",
-  );
+  writeFileSync(join(dir, ".kodel", "config.yaml"), "worktree:\n  mode: off\n");
   writeFileSync(join(dir, ".gitignore"), ".kodel/runs\n.kodel/worktrees\n");
   git("add", "-A");
   git("commit", "-q", "-m", "initial");
+  writeKdlTasksSync(dir);
 });
 afterEach(() => {
   for (const d of made.splice(0)) rmSync(d, { recursive: true, force: true });
@@ -176,7 +177,6 @@ afterEach(() => {
 
 async function service() {
   const opened = await openTaskService({ storeRoot: join(dir, ".kodel") });
-  if (!opened) throw new Error("tasks are off");
   return opened.service;
 }
 
@@ -264,18 +264,21 @@ const startOf = (m: Model) =>
 
 describe("fhxb the engine of a run's agent", () => {
   test("fhxb_engine_choice_is_fixed_for_a_run", async () => {
-    // Which engines can be the agent: claude always (a terminal needs no profile), another only where its
-    // profile in `engines` says how; the default first.
-    expect(workerEngines({}, PROFILES)).toEqual(["claude"]);
+    // Which engines can be the agent: every one whose mechanisms take the profile's `worker:` (sdk when it is
+    // absent); the default first.
+    expect(workerEngines({}, PROFILES)).toEqual(["claude", "fake"]);
     expect(workerEngines({ fake: { worker: "terminal" } }, PROFILES)).toEqual(["claude"]);
     expect(workerEngines({ fake: { worker: "sdk" } }, PROFILES)).toEqual(["claude", "fake"]);
-    expect(workerEngines({ fake: { worker: "sdk" } })).toEqual(["claude"]);
+    expect(workerEngines({ fake: { worker: "sdk" } })).toEqual(["claude", "codex", "opencode"]);
 
     // The preflight offers the engines a person may choose among, and only when there is a choice.
     const adapter = new NamedAdapter();
     const launcher = createSessionWorkerLauncher(deps(adapter, BOTH));
     expect(await launcher.preflight(CHECK)).toEqual({ ok: true, engines: ["claude", "fake"] });
-    const alone = createSessionWorkerLauncher(deps(adapter, { claude: { worker: "sdk" } }));
+    // A profile that names another mechanism takes an engine out of the choice.
+    const alone = createSessionWorkerLauncher(
+      deps(adapter, { claude: { worker: "sdk" }, fake: { worker: "terminal" } }),
+    );
     expect(await alone.preflight(CHECK)).toEqual({ ok: true });
     expect(await launcher.preflight({ ...CHECK, engine: "fake" })).toMatchObject({ ok: true });
     expect(await launcher.preflight({ ...CHECK, engine: "nope" })).toEqual({
@@ -370,14 +373,10 @@ describe("fhxb the engine of a run's agent", () => {
 
     // A start by request: the manager (and the web by default) take the engine of the rule that matches the task;
     // a task no rule matches gets the default; a person's choice (the TUI's question) is taken as it is.
-    const rules: ManualServe = {
-      max_workers: 9,
-      max_runs: 9,
-      start: [
-        { pipeline: "one", match: { priority: ["low"], approval: "any" } },
-        { pipeline: "one", engine: "fake", match: { priority: ["high"], approval: "any" } },
-      ],
-    };
+    const rules: ManualServe = limited(9, 9, [
+      { pipeline: "one", match: { priority: ["low"], approval: "any" } },
+      { pipeline: "one", engine: "fake", match: { priority: ["high"], approval: "any" } },
+    ]);
     const fakeLauncher = new FakeLauncher();
     const manual = manualDeps(fakeLauncher, rules);
     const high = await seed("High", "high");

@@ -5,6 +5,15 @@
 import type { Document } from "yaml";
 import { isMap, isScalar, isSeq, LineCounter, parseDocument } from "yaml";
 import { z } from "zod";
+import {
+  type McpServerRef,
+  mcpBlockProblems,
+  type NodeMcp,
+  nodeMcpSchema,
+  type PipelineMcp,
+  pipelineMcpSchema,
+  stepConnectors,
+} from "./connectors";
 import { type ErrorCode, KodelError } from "./errors";
 import {
   beginsAsSession,
@@ -12,6 +21,8 @@ import {
   labelsOf,
   RESTART_FAILED,
   type Registry,
+  roundsOf,
+  routeLabel,
 } from "./registry";
 import { MAX_SUPPORTED_MAJOR, parseVersion, resolveVersion } from "./version";
 
@@ -60,6 +71,8 @@ export interface NodeSpec {
    * two or more edges with the same `from` and `when`; nested forks are not supported.
    */
   join?: "all";
+  /** What this step changes in the pipeline's connectors (`docs/connectors.md`); agent steps only. */
+  mcp?: NodeMcp;
 }
 
 export interface EdgeSpec {
@@ -77,6 +90,8 @@ export interface PipelineSpec {
   entry: string;
   nodes: NodeSpec[];
   edges: EdgeSpec[];
+  /** The connectors every agent step asks for unless it says otherwise (`docs/connectors.md`). */
+  mcp?: PipelineMcp;
   /**
    * Set on a snapshot written before forks: of two edges for one `(from, when)` the first is taken
    * and the other is never (a run of run-state format 1 ran them so). Absent on every other spec,
@@ -103,7 +118,14 @@ export interface ParseOptions {
 }
 
 /** Placeholders a pipeline may use in its strings. */
-export const PLACEHOLDERS = ["task", "task.slug", "run.slug", "run.start_date"] as const;
+export const PLACEHOLDERS = [
+  "task",
+  "task.slug",
+  "task.key",
+  "run.slug",
+  "run.start_date",
+  "run.base_branch",
+] as const;
 
 const DEFAULT_ON_FAIL = "failed";
 export const DEFAULT_MAX_CONSECUTIVE_FAILURES = 3;
@@ -119,6 +141,7 @@ const GENERIC_NODE_FIELDS = new Set([
   "on_fail",
   "checks",
   "join",
+  "mcp",
 ]);
 
 const nonEmpty = z.string().min(1);
@@ -145,6 +168,11 @@ export const topSchema = z
       .optional()
       .describe(
         "Values for timeout, max_consecutive_failures and max_attempts that a node does not set.",
+      ),
+    mcp: pipelineMcpSchema
+      .optional()
+      .describe(
+        "The outside MCP servers (connectors of the node's catalog) each agent step may call: { servers: [{ name, tools?, optional? }] }. A request: a step gets only what the person granted the project.",
       ),
     nodes: z.array(z.unknown()).min(1).describe("The steps; the first one is where a run starts."),
     // `edges:` with nothing under it reads as null; that means no edges.
@@ -177,6 +205,11 @@ export const commonNodeShape = {
     .optional()
     .describe(
       "Where the branches of a fork meet (a fork: several edges with the same from and when). The step starts when every branch has arrived; an agent join may finish with restart_failed to run the failed branches again.",
+    ),
+  mcp: nodeMcpSchema
+    .optional()
+    .describe(
+      "Agent steps only: { inherit?, servers?, remove? }. Starts from the pipeline's connectors (unless inherit: false); an entry of servers replaces the pipeline's entry of that name or adds one; remove drops one.",
     ),
 };
 
@@ -344,7 +377,10 @@ export function validatePipeline(text: string, options: ParseOptions = {}): Pars
     c.fromZod(top.error, []);
     return failure(c);
   }
-  const { name, description, defaults, nodes: rawNodes } = top.data;
+  const { name, description, defaults, mcp: pipelineMcp, nodes: rawNodes } = top.data;
+  for (const problem of mcpBlockProblems(pipelineMcp, undefined)) {
+    c.add(["mcp", ...problem.path], problem.message);
+  }
   const rawEdges = top.data.edges ?? [];
 
   let version = "1.0.0";
@@ -432,6 +468,12 @@ export function validatePipeline(text: string, options: ParseOptions = {}): Pars
       const cdata = cparsed.data as Record<string, unknown>;
       for (const problem of ch.validate?.(cdata) ?? []) c.add(cpath, problem);
       const { kind: _kind, on_fail, ...params } = cdata;
+      if (ch.rounds === true && on_fail !== undefined) {
+        c.add(
+          [...cpath, "on_fail"],
+          `a check of kind "${ckind}" goes back to the same step in rounds; it takes no on_fail`,
+        );
+      }
       checks.push({
         kind: ckind,
         on_fail: (on_fail as string | undefined) ?? DEFAULT_ON_FAIL,
@@ -458,6 +500,15 @@ export function validatePipeline(text: string, options: ParseOptions = {}): Pars
         ],
       );
     }
+    checks.forEach((check, j) => {
+      const rounds = roundsOf(registry, check);
+      if (rounds !== undefined && rounds.max >= maxAttempts) {
+        c.add(
+          [...base, "checks", j, "max_rounds"],
+          `max_rounds (${rounds.max}) must be less than the node's max_attempts (${maxAttempts}): every round is an attempt`,
+        );
+      }
+    });
     const node: NodeSpec = {
       slug: data.slug as string,
       kind,
@@ -480,6 +531,29 @@ export function validatePipeline(text: string, options: ParseOptions = {}): Pars
     if (timeout !== undefined) node.timeout = timeout;
     if (expected !== undefined) node.expected_duration = expected;
     if (data.join !== undefined) node.join = data.join as "all";
+    if (data.mcp !== undefined) {
+      const mcp = data.mcp as NodeMcp;
+      let needs: string | undefined;
+      try {
+        needs = handler.begin(params, (text) => text).needs;
+      } catch {
+        needs = undefined;
+      }
+      if (needs !== "agent") {
+        c.add(
+          [...base, "mcp"],
+          `node "${node.slug}": only a step an agent works through the tools takes mcp; ${
+            needs === "session"
+              ? "a step with engine gets no connectors yet"
+              : "no agent works this step"
+          }`,
+        );
+      }
+      for (const problem of mcpBlockProblems(pipelineMcp, mcp)) {
+        c.add([...base, "mcp", ...problem.path], problem.message);
+      }
+      node.mcp = mcp;
+    }
     for (const problem of handler.validateNode?.(node) ?? []) {
       c.add([...base, "slug"], `node "${node.slug}": ${problem}`);
     }
@@ -525,6 +599,7 @@ export function validatePipeline(text: string, options: ParseOptions = {}): Pars
   if (!first) return failure(c);
   const spec: PipelineSpec = { version, name, entry: first.slug, nodes, edges };
   if (description !== undefined) spec.description = description;
+  if (pipelineMcp !== undefined) spec.mcp = pipelineMcp;
   if (options.firstDuplicateEdgeWins) spec.firstDuplicateEdgeWins = true;
   return { ok: true, spec };
 }
@@ -835,13 +910,19 @@ function validateParallel(c: Collector, nodes: NodeSpec[], edges: EdgeSpec[], re
 function validateGraph(c: Collector, nodes: NodeSpec[], edges: EdgeSpec[], registry: Registry) {
   const index = new Map(nodes.map((n, i) => [n.slug, i]));
 
+  // A label with no edge of its own may follow the edges of another (`NodeHandler.fallbackLabel`).
+  const leads = (node: NodeSpec, label: string): boolean => {
+    const hasEdge = (l: string) => edges.some((e) => e.from === node.slug && e.when === l);
+    return hasEdge(routeLabel(registry, node, label, hasEdge));
+  };
+
   // Every failure label of a node nobody else can retry must lead somewhere.
   nodes.forEach((node, i) => {
     const handler = registry.node(node.kind);
     if (!handler?.requiresRoutes) return;
     const { failure } = handler.labels(node);
     for (const label of new Set(failure)) {
-      if (!edges.some((e) => e.from === node.slug && e.when === label)) {
+      if (!leads(node, label)) {
         c.add(
           ["nodes", i, "slug"],
           `node "${node.slug}" (kind ${node.kind}) can fail with "${label}" but has no outgoing edge for it`,
@@ -884,10 +965,28 @@ function validateGraph(c: Collector, nodes: NodeSpec[], edges: EdgeSpec[], regis
           ["nodes", i, "slug"],
           `node "${node.slug}": "${label}" is both an outcome and a way to fail`,
         );
-      } else if (!edges.some((e) => e.from === node.slug && e.when === label)) {
+      } else if (!leads(node, label)) {
         c.add(
           ["nodes", i, "slug"],
           `node "${node.slug}" can finish with "${label}" but has no outgoing edge for it`,
+        );
+      }
+    }
+  });
+
+  // A node that names another (`merge` its `approval` gate) names one of the right kind.
+  nodes.forEach((node, i) => {
+    for (const ref of registry.node(node.kind)?.refersTo?.(node.params) ?? []) {
+      const target = nodes.find((n) => n.slug === ref.slug);
+      if (target === undefined) {
+        c.add(
+          ["nodes", i, ref.field],
+          `node "${node.slug}": ${ref.field} names "${ref.slug}", which is not a node of this pipeline`,
+        );
+      } else if (target.kind !== ref.kind) {
+        c.add(
+          ["nodes", i, ref.field],
+          `node "${node.slug}": ${ref.field} names "${ref.slug}", a node of kind ${target.kind}; it must be of kind ${ref.kind}`,
         );
       }
     }
@@ -964,3 +1063,51 @@ export function parsePipeline(text: string, options: ParseOptions = {}): Pipelin
   if (!result.ok) throw new KodelError(result.code, result.message, result.issues);
   return result.spec;
 }
+
+/**
+ * The connectors a step asks for (`stepConnectors` over the spec): empty for a step no agent works through the
+ * tools, whatever the pipeline lists. Throws `UNKNOWN_NODE` for a slug the pipeline lacks.
+ */
+export function connectorsOfStep(
+  spec: PipelineSpec,
+  slug: string,
+  registry: Registry = defaultRegistry(),
+): McpServerRef[] {
+  const node = spec.nodes.find((n) => n.slug === slug);
+  if (node === undefined) throw new KodelError("UNKNOWN_NODE", `no node "${slug}" in ${spec.name}`);
+  let needs: string | undefined;
+  try {
+    needs = registry.node(node.kind)?.begin(node.params, (text) => text).needs;
+  } catch {
+    needs = undefined;
+  }
+  return needs === "agent" ? stepConnectors(spec.mcp, node.mcp) : [];
+}
+
+/**
+ * The agent steps of a run that an agent works now (`running`, or `rework` after a failed check): the steps whose
+ * connectors a call may reach. A step at a gate or one not entered yet gives none.
+ */
+export function openAgentSteps(
+  spec: PipelineSpec,
+  nodes: Readonly<Record<string, { status: string }>>,
+  registry: Registry = defaultRegistry(),
+): string[] {
+  return spec.nodes
+    .filter((n) => {
+      const status = nodes[n.slug]?.status;
+      return status === "running" || status === "rework";
+    })
+    .filter((n) => {
+      try {
+        return registry.node(n.kind)?.begin(n.params, (text) => text).needs === "agent";
+      } catch {
+        return false;
+      }
+    })
+    .map((n) => n.slug);
+}
+
+/** The connectors every agent step of the pipeline asks for, one list a step: what a session of the run is given. */
+export const connectorsOfPipeline = (spec: PipelineSpec, registry: Registry = defaultRegistry()) =>
+  spec.nodes.map((n) => connectorsOfStep(spec, n.slug, registry)).filter((refs) => refs.length > 0);

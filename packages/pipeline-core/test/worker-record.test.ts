@@ -11,7 +11,7 @@ import {
 } from "../src";
 
 const golden = JSON.parse(
-  readFileSync(join(import.meta.dir, "../../../fixtures/session-formats/v1/worker.json"), "utf8"),
+  readFileSync(join(import.meta.dir, "../../../fixtures/session-formats/v2/worker.json"), "utf8"),
 ) as Record<string, unknown>;
 
 describe("worker.json, the record of a session started by hand (no run)", () => {
@@ -20,8 +20,8 @@ describe("worker.json, the record of a session started by hand (no run)", () => 
     expect(decoded.ok).toBe(true);
     if (!decoded.ok) return;
     expect(JSON.parse(encodeRecord("worker", decoded.record))).toEqual(golden);
-    expect(SESSION_RECORD_CAPABILITIES[1].worker).toBe(true);
-    expect(SESSION_RECORD_CAPABILITIES[1].kinds).toContain("worker");
+    expect(SESSION_RECORD_CAPABILITIES[2].worker).toBe(true);
+    expect(SESSION_RECORD_CAPABILITIES[2].kinds).toContain("worker");
     // a session with no task is as valid as one with
     const { task: _task, ...bare } = golden;
     expect(decodeRecord("worker", bare).ok).toBe(true);
@@ -61,7 +61,7 @@ describe("worker.json, the record of a session started by hand (no run)", () => 
 
   test("wrk_golden_without_worker_json_reads_same", () => {
     // the other records of the format are as they were: a session without `worker.json` decodes as it did
-    const dir = join(import.meta.dir, "../../../fixtures/session-formats/v1");
+    const dir = join(import.meta.dir, "../../../fixtures/session-formats/v2");
     for (const [kind, file] of [
       ["session", "session.json"],
       ["status", "status-running.json"],

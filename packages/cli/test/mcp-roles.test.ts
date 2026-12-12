@@ -46,9 +46,9 @@ const DEMO = [
   "",
 ].join("\n");
 
-const DECISIONS = "decisions:\n  agent:\n    gate: true\n    pipeline_change: true\n";
-const TASKS =
-  "tasks:\n  enabled: true\n  on_run:\n    mode: ask\n  adapters:\n    local:\n      prefix: KDL\n";
+const DECISIONS =
+  "decisions:\n  agent:\n    gate: true\n    pipeline_change: true\n    answer_question: true\n";
+const TASKS = "tasks:\n  on_run:\n    mode: ask\n";
 const OFF = "worktree:\n  mode: off\n";
 
 const made: string[] = [];
@@ -75,12 +75,17 @@ function makeRepo(config: string): string {
   return dir;
 }
 
-/** The environment of a server of these tests: a home of its own, and never the engine's mark of the run that runs them. */
+/**
+ * The environment of a server of these tests: a home of its own, and never the engine's mark of the run that runs them.
+ * Bun's transpiler cache is off: it would write into that home (`.bun/install/cache`) whenever a server first loads a
+ * module, which is Bun's, not kodel's, and not something a read-only server is answerable for.
+ */
 function serverEnv(home: string, extra: Record<string, string> = {}): Record<string, string> {
   return {
     PATH: process.env.PATH ?? "",
     HOME: home,
     KODEL_STATE_DIR: join(home, "state"),
+    BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
     ...(process.env.TMPDIR === undefined ? {} : { TMPDIR: process.env.TMPDIR }),
     ...extra,
   };
@@ -177,8 +182,14 @@ const EVERY = [...KNOWN_TOOL_NAMES, ...NEVER];
 const sorted = (names: readonly string[]) => [...names].sort();
 const withoutTasks = (names: readonly string[]) => names.filter((n) => !n.startsWith("task_"));
 /** A server outside a project has a host that keeps no attachments. */
+/** A host outside a project keeps no attachments and reaches no code host. */
 const withoutAttachments = (names: readonly string[]) =>
-  names.filter((n) => !n.startsWith("pipeline_attachment_"));
+  names.filter(
+    (n) =>
+      !n.startsWith("pipeline_attachment_") &&
+      !n.startsWith("pipeline_ci_") &&
+      !n.startsWith("workspace_"),
+  );
 /** None of these configs sets `decisions.agent.start_task` or `stop_agent`, so the acting tools are not served. */
 const withoutKeyed = (names: readonly string[]) =>
   names.filter((n) => !AGENT_ACTION_TOOLS.includes(n));
@@ -203,7 +214,8 @@ const CONFIGS = [
     tasks: true,
     decides: true,
   },
-  { name: "both off", text: OFF, tasks: false, decides: false },
+  // Tasks are always on (TASK-SCVH): a config with nothing in it serves the task tools too.
+  { name: "decisions off", text: OFF, tasks: true, decides: false },
 ];
 
 describe("5m9d a server serves exactly its set", () => {
@@ -219,7 +231,7 @@ describe("5m9d a server serves exactly its set", () => {
     // The background agent's own server: the same set, whatever the config lets an agent decide.
     const dir = makeRepo(OFF + DECISIONS);
     const background = await connect(dir, ["--role", "worker", "--no-decisions", "--no-wait-hint"]);
-    await expectOnly(background, withoutTasks(ROLE_TOOLS.worker));
+    await expectOnly(background, ROLE_TOOLS.worker);
     await background.close();
   }, 120_000);
 
@@ -258,6 +270,8 @@ describe("5m9d a server serves exactly its set", () => {
         "pipeline_plan",
         "pipeline_attachment_read",
         "pipeline_attachment_list",
+        "pipeline_ci_logs",
+        "workspace_list_ports",
         "history_runs",
         "history_run_details",
         "history_agent_log",
@@ -269,6 +283,15 @@ describe("5m9d a server serves exactly its set", () => {
         "manager_agents",
         "manager_agent_log",
         "manager_watch",
+        "manager_sessions",
+        "manager_session_log",
+        "manager_workspaces",
+        "manager_files",
+        "manager_file_read",
+        "manager_file_search",
+        "manager_git_log",
+        "manager_git_diff",
+        "manager_git_show",
         ...(config.tasks ? ["task_schema", "task_list", "task_get"] : []),
       ];
       await expectOnly(readOnly, expected);
@@ -278,7 +301,12 @@ describe("5m9d a server serves exactly its set", () => {
       const manager = await connect(dir, ["--role", "manager", "--read-only"]);
       await expectOnly(
         manager,
-        expected.filter((name) => name !== "pipeline_plan"),
+        expected.filter(
+          (name) =>
+            name !== "pipeline_plan" &&
+            name !== "pipeline_ci_logs" &&
+            name !== "workspace_list_ports",
+        ),
       );
       await manager.close();
     }
@@ -465,7 +493,7 @@ describe("5m9d the mcp block and the server", () => {
   test("5m9d_a_bad_block_elsewhere_keeps_the_narrowed_set", async () => {
     // A broken `tasks` block: the task tools are not served, as before, and the `mcp` block still holds.
     const dir = makeRepo(
-      `${OFF}tasks:\n  enabled: maybe\nmcp:\n  roles:\n    worker:\n      remove: [pipeline_plan, pipeline_feedback]\n`,
+      `${OFF}tasks:\n  timeout_s: 0\nmcp:\n  roles:\n    worker:\n      remove: [pipeline_plan, pipeline_feedback]\n`,
     );
     const worker = await connect(dir, ["--role", "worker"]);
     await expectOnly(
@@ -576,9 +604,10 @@ describe("5m9d what the agent is told", () => {
     };
     const manager = ["--role", "manager"];
     const plain = await count("", manager);
-    expect(await count(KEYS, manager)).toBe(plain + 2);
+    // the two acting tools of a run's agent and the three of a session started by hand
+    expect(await count(KEYS, manager)).toBe(plain + 5);
     // No role: the union has them too.
-    expect(await count(KEYS, [])).toBe((await count("", [])) + 2);
+    expect(await count(KEYS, [])).toBe((await count("", [])) + 5);
     // Every other branch resets the keys, as it resets the decision tools.
     expect(await count(KEYS, [...manager, "--read-only"])).toBe(
       await count("", [...manager, "--read-only"]),
@@ -751,6 +780,20 @@ describe("5m9d a server that only reads", () => {
         manager_agents: {},
         manager_agent_log: { id: "nobody" },
         manager_watch: { cursor, wait_s: 1 },
+        manager_sessions: {},
+        manager_session_log: { wid: "w00000000" },
+        // TASK-WSPC: the reads of the working copies leave the repository as it was (no index refresh).
+        manager_workspaces: {},
+        manager_files: { workspace: "main" },
+        manager_file_read: { workspace: "main", path: ".kodel/config.yaml" },
+        manager_file_search: { workspace: "main", pattern: "version" },
+        manager_git_log: { workspace: "main" },
+        manager_git_diff: { workspace: "main", against: "uncommitted" },
+        manager_git_show: { workspace: "main", commit: "HEAD" },
+        // Tasks are always on (TASK-SCVH): their reads are tried too.
+        task_schema: {},
+        task_list: {},
+        task_get: { key: "TASK-2222" },
       };
       // Every tool the server lists was called: nothing it serves is left untried.
       for (const name of server.names) {
@@ -764,6 +807,10 @@ describe("5m9d a server that only reads", () => {
             "manager_gate_changes",
             "pipeline_attachment_list",
             "pipeline_attachment_read",
+            // Asks the code host of a run, which this project has none of.
+            "pipeline_ci_logs",
+            // Asks the node's workspace of a run.
+            "workspace_list_ports",
           ]).toContain(name);
       }
       const inbox = await server.call("manager_inbox");
@@ -775,10 +822,6 @@ describe("5m9d a server that only reads", () => {
     // The run folders (state, journal, served/, snapshots), the proposals, the integrity records,
     // the session and serve records under the state base, the git refs, index and working tree.
     expect(await snapshotAll(tmp)).toEqual(before);
-    const v1 = JSON.parse(
-      readFileSync(join(states.root, ".kodel", "runs", states.runs.v1, "state.json"), "utf8"),
-    );
-    expect(v1.v).toBe(1);
   }, 240_000);
 });
 

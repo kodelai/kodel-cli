@@ -17,9 +17,9 @@ export interface RunDecision {
   /** The journal line of the decision; the resume record is named after it. */
   seq: number;
   ts: number;
-  kind: "gate" | "pause" | "pipeline_change";
+  kind: "gate" | "pause" | "pipeline_change" | "question";
   node: string;
-  outcome: "approved" | "rejected" | "resumed" | "accepted" | "dropped";
+  outcome: "approved" | "rejected" | "resumed" | "accepted" | "dropped" | "answered";
   reason?: string;
 }
 
@@ -59,12 +59,16 @@ export const NOT_A_SIGN_OF_LIFE: readonly string[] = [
   "agent_session_named",
   "worker_note",
   "agent_stopped",
+  "manager_command",
+  "repo_added",
+  "repo_requested",
 ];
 
 const WAIT_EVENTS: Record<string, RunDecision["kind"]> = {
   gate_waiting: "gate",
   run_paused: "pause",
   pipeline_change_proposed: "pipeline_change",
+  question_opened: "question",
 };
 
 const MOVED_EVENTS = ["step_served", "step_claimed", "agent_completed"];
@@ -107,6 +111,16 @@ function decisionRecord(record: JournalRecord): DecisionMark | undefined {
     }
     case "run_resumed":
       return { ...base, kind: "pause", node: text(record.node) ?? "?", outcome: "resumed" };
+    case "question_answered": {
+      const reason = text(record.reply);
+      return {
+        ...base,
+        kind: "question",
+        node: text(record.node) ?? "?",
+        outcome: "answered",
+        ...(reason === undefined ? {} : { reason }),
+      };
+    }
     case "pipeline_accepted":
       return { ...base, kind: "pipeline_change", node: changedNodes(record), outcome: "accepted" };
     case "pipeline_change_proposed": {
@@ -210,6 +224,11 @@ export interface ServeWorkerView {
   decisionSeq?: number;
   /** The last time the session printed anything (milliseconds), when the record says. */
   lastOutputAt?: number;
+  /**
+   * A live session kodel drives over the agent's protocol (`worker: sdk`): when its last turn ended, if none started
+   * since (`idleSinceOf`): it waits for a message. Absent while a turn goes, or where the feed is not read.
+   */
+  idleSince?: number;
   /**
    * A person stopped it (`kodel agent stop`): it is not a worker that died. The stop record says so, whatever
    * end the status record names (`endedBy`); a session kodel ended because its run was over does not carry it.

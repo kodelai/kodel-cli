@@ -67,6 +67,8 @@ export interface MemoryTaskOptions {
   before?: (method: string, o: CallOptions) => Promise<void> | void;
   /** The time in milliseconds; by default a clock that moves one second at every write. */
   clock?: () => number;
+  /** Fields the source sets on every new task itself (a space, a component), as a tracker plugin does from its options. */
+  forcedFields?: Record<string, FieldValue>;
 }
 
 interface Row {
@@ -90,6 +92,7 @@ interface Row {
   depends_on: string[];
   /** The conflicts written on this task; the other side reads them too. */
   conflicts_with: string[];
+  moved_to?: string;
 }
 
 const DECLINED = "Won't Do";
@@ -100,6 +103,7 @@ export class MemoryTaskAdapter implements TaskAdapter {
   readonly contract = TASK_CONTRACT;
   readonly kind = "memory";
   readonly capabilities: TaskAdapterCapabilities;
+  readonly forced?: readonly string[];
   private readonly rows = new Map<string, Row>();
   private seq = 0;
   private tick = Date.UTC(2026, 0, 1);
@@ -114,8 +118,12 @@ export class MemoryTaskAdapter implements TaskAdapter {
       types: false,
       provenance: true,
       links: true,
+      moves: true,
       ...options.capabilities,
     };
+    if (options.forcedFields !== undefined) {
+      this.forced = Object.keys(options.forcedFields).map((name) => `fields.${name}`);
+    }
   }
 
   private now(): string {
@@ -237,6 +245,7 @@ export class MemoryTaskAdapter implements TaskAdapter {
       if (row.approved_at !== undefined) task.approved_at = row.approved_at;
     }
     if (this.capabilities.links === true) this.addLinks(task, row);
+    if (row.moved_to !== undefined) task.moved_to = row.moved_to;
     return task;
   }
 
@@ -321,6 +330,7 @@ export class MemoryTaskAdapter implements TaskAdapter {
     if (needsApproval(task)) s.needs_approval = true;
     if (task.created_in_run !== undefined) s.created_in_run = task.created_in_run;
     s.created_at = task.created_at;
+    s.updated_at = task.updated_at;
     if (this.capabilities.links === true) this.addLinks(s, row);
     const shown = Object.fromEntries(
       Object.entries(row.fields).filter(([name]) => FIELDS.find((f) => f.name === name)?.summary),
@@ -358,7 +368,7 @@ export class MemoryTaskAdapter implements TaskAdapter {
       status: "Backlog",
       comments: input.comment === undefined ? [] : [{ text: input.comment, at }],
       runs: input.run === undefined ? [] : [input.run],
-      fields: { ...(input.fields ?? {}) },
+      fields: { ...(input.fields ?? {}), ...(this.options.forcedFields ?? {}) },
       created_at: at,
       updated_at: at,
       depends_on: dependsOn,
@@ -534,6 +544,7 @@ export class MemoryTaskAdapter implements TaskAdapter {
     if (patch.priority !== undefined) row.priority = patch.priority;
     if (patch.title !== undefined) row.title = patch.title;
     if (patch.body !== undefined) row.body = patch.body;
+    if (patch.moved_to !== undefined) row.moved_to = patch.moved_to;
     if (patch.comment !== undefined) row.comments.push({ text: patch.comment, at: this.now() });
     if (patch.add_run !== undefined && !row.runs.includes(patch.add_run))
       row.runs.push(patch.add_run);

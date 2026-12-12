@@ -108,33 +108,34 @@ const CAPABILITIES: TaskAdapterCapabilities = {
   types: false,
   provenance: true,
   links: true,
+  moves: true,
+  labels: true,
 };
 
-const optionsSchema = z
-  .object({
-    prefix: z
-      .string()
-      .regex(
-        /^[A-Z][A-Z0-9]{1,9}$/,
-        "must be 2-10 capital letters or digits, starting with a letter",
-      )
-      .default(DEFAULT_PREFIX),
-  })
-  .strict();
+const PREFIX = /^[A-Z][A-Z0-9]{1,9}$/;
 
-/** The block `tasks.adapters.local` of the config; a missing block is an empty one. */
-export function parseLocalOptions(options: unknown): { prefix: string } {
-  const parsed = optionsSchema.safeParse(options ?? {});
-  if (!parsed.success) {
-    const first = parsed.error.issues[0];
-    const keys = first && "keys" in first ? `: ${(first.keys as string[]).join(", ")}` : "";
-    const where = first?.path.join(".");
+/**
+ * The local source of `tasks.sources`: its `prefix` (the keys it makes; `TASK` when absent) and its `options`,
+ * which it has none of.
+ */
+export function parseLocalOptions(options: unknown, prefix?: string): { prefix: string } {
+  const where = "tasks.sources (the local source)";
+  if (
+    options !== undefined &&
+    options !== null &&
+    (typeof options !== "object" || Array.isArray(options) || Object.keys(options).length > 0)
+  ) {
+    const keys =
+      typeof options === "object" && options !== null ? `: ${Object.keys(options).join(", ")}` : "";
+    throw new KodelError("CONFIG_INVALID", `${where}: the local source takes no options${keys}`);
+  }
+  if (prefix !== undefined && !PREFIX.test(prefix)) {
     throw new KodelError(
       "CONFIG_INVALID",
-      `tasks.adapters.local: ${first?.message ?? "invalid"}${keys}${where ? ` (at "${where}")` : ""}`,
+      `${where}: prefix must be 2-10 capital letters or digits, starting with a letter`,
     );
   }
-  return parsed.data;
+  return { prefix: prefix ?? DEFAULT_PREFIX };
 }
 
 // A link list that is not a short list of short strings makes the file a problem, like any other
@@ -156,6 +157,8 @@ const recordSchema = z
     parent: z.string().optional(),
     depends_on: linkList,
     conflicts_with: linkList,
+    // An optional key of format 1: an older kodel keeps it when it rewrites the task (passthrough).
+    labels: z.array(z.string().min(1).max(TASK_LIMITS.label)).max(TASK_LIMITS.labels).optional(),
     runs: z.array(z.string()).optional(),
     created_at: z.string(),
     updated_at: z.string(),
@@ -163,6 +166,7 @@ const recordSchema = z
     created_in_run: z.string().optional(),
     agent_edited_at: z.string().optional(),
     approved_at: z.string().optional(),
+    moved_to: z.string().min(1).max(TASK_LIMITS.key).optional(),
   })
   // Keys a later minor of the format adds are kept when a task is rewritten.
   .passthrough();
@@ -180,6 +184,7 @@ const FIELD_ORDER = [
   "parent",
   "depends_on",
   "conflicts_with",
+  "labels",
   "runs",
   "created_at",
   "updated_at",
@@ -187,6 +192,7 @@ const FIELD_ORDER = [
   "created_in_run",
   "agent_edited_at",
   "approved_at",
+  "moved_to",
 ];
 
 /** The file as a person reads it: the usual fields in a fixed order, anything extra after them. */
@@ -568,11 +574,13 @@ export class LocalTaskAdapter implements TaskAdapter {
       task.comments = comments;
     }
     if (parent !== undefined) task.parent = parent;
+    if (record.labels?.length) task.labels = [...record.labels];
     if (record.created_by !== undefined) task.created_by = record.created_by;
     if (record.created_in_run !== undefined) task.created_in_run = clip(record.created_in_run, 40);
     if (record.agent_edited_at !== undefined)
       task.agent_edited_at = clip(record.agent_edited_at, 40);
     if (record.approved_at !== undefined) task.approved_at = clip(record.approved_at, 40);
+    if (record.moved_to !== undefined) task.moved_to = record.moved_to;
     return Object.assign(task, links);
   }
 
@@ -587,14 +595,17 @@ export class LocalTaskAdapter implements TaskAdapter {
       priority: record.priority,
       run_count: (record.runs ?? []).length,
       created_at: clip(record.created_at, 40),
+      updated_at: clip(record.updated_at, 40),
       ...this.linksOf(record, loaded),
     };
     const last = comments[comments.length - 1];
     if (last) s.comment = clip(last.text, TASK_LIMITS.comment);
     const parent = loaded.parentOf.get(record.key);
     if (parent !== undefined) s.parent = parent;
+    if (record.labels?.length) s.labels = [...record.labels];
     if (needsApproval(record)) s.needs_approval = true;
     if (record.created_in_run !== undefined) s.created_in_run = clip(record.created_in_run, 40);
+    if (record.moved_to !== undefined) s.moved_to = record.moved_to;
     const kids = loaded.children.get(record.key) ?? [];
     if (kids.length > 0) {
       s.subtasks = {
@@ -696,6 +707,7 @@ export class LocalTaskAdapter implements TaskAdapter {
         updated_at: at,
       };
       if (input.body !== undefined) record.body = input.body;
+      if (input.labels !== undefined && input.labels.length > 0) record.labels = [...input.labels];
       if (input.comment !== undefined) record.comments = [{ at, text: input.comment }];
       if (parentKey !== undefined) record.parent = parentKey;
       if (links.depends_on.length > 0) record.depends_on = links.depends_on;
@@ -775,6 +787,10 @@ export class LocalTaskAdapter implements TaskAdapter {
     const loaded = await this.load();
     let rows = [...loaded.records.values()].filter((r) => filter.state.includes(stateOf(r.status)));
     if (filter.status !== undefined) rows = rows.filter((r) => r.status === filter.status);
+    if (filter.label !== undefined) {
+      const wanted = filter.label.trim().toLowerCase();
+      rows = rows.filter((r) => (r.labels ?? []).some((l) => l.toLowerCase() === wanted));
+    }
     if (filter.priority !== undefined) rows = rows.filter((r) => r.priority === filter.priority);
     if (filter.run !== undefined)
       rows = rows.filter((r) => (r.runs ?? []).includes(filter.run as string));
@@ -980,6 +996,11 @@ export class LocalTaskAdapter implements TaskAdapter {
     if (patch.priority !== undefined) record.priority = this.checkPriority(patch.priority);
     if (patch.title !== undefined) record.title = patch.title;
     if (patch.body !== undefined) record.body = patch.body;
+    if (patch.labels !== undefined) {
+      if (patch.labels.length > 0) record.labels = [...patch.labels];
+      else delete record.labels;
+    }
+    if (patch.moved_to !== undefined) record.moved_to = patch.moved_to;
     const at = this.now();
     if (patch.comment !== undefined)
       record.comments = [...(record.comments ?? []), { at, text: patch.comment }];
@@ -1024,7 +1045,8 @@ export class LocalTaskAdapter implements TaskAdapter {
         record.body !== before.body ||
         record.status !== before.status ||
         record.priority !== before.priority ||
-        record.parent !== before.parent)
+        record.parent !== before.parent ||
+        (record.labels ?? []).join("\n") !== (before.labels ?? []).join("\n"))
     ) {
       // Never before an approval: an edit in the same instant as an approval must still wait.
       const approved = record.approved_at;
@@ -1136,7 +1158,7 @@ export class LocalTaskAdapter implements TaskAdapter {
 /** The factory the host registers for the `local` kind; it closes over the store root. */
 export function localTaskAdapter(storeRoot: string) {
   return (ctx: TaskAdapterContext): TaskAdapter => {
-    const { prefix } = parseLocalOptions(ctx.options);
+    const { prefix } = parseLocalOptions(ctx.options, ctx.prefix);
     return new LocalTaskAdapter({ storeRoot, prefix, clock: ctx.clock, random: ctx.random });
   };
 }

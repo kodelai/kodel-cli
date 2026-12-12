@@ -39,6 +39,7 @@ import {
   writeFakeCodexServer,
   writeFakeOpencodeServer,
 } from "../../packages/testkit/src";
+import { ensureBuilt } from "./built";
 
 const REPO = resolve(import.meta.dir, "..", "..");
 const ARTIFACT = join(REPO, "packages", "cli", "dist", "kodel.js");
@@ -79,9 +80,7 @@ afterAll(() => {
 
 beforeAll(() => {
   if (skip !== undefined) return;
-  const built = spawnSync("bun", ["run", "build"], { cwd: REPO, stdio: "pipe", encoding: "utf8" });
-  if (built.status !== 0) throw new Error(`the build failed: ${built.stdout}${built.stderr}`);
-  if (!existsSync(ARTIFACT)) throw new Error(`the build left no ${ARTIFACT}`);
+  ensureBuilt(REPO, ARTIFACT);
 }, 180_000);
 
 const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
@@ -152,7 +151,15 @@ function world(config: string, engine: "claude" | "codex" | "opencode" = "claude
     rest: { steps: [{ drive: true, do: "printf hello > greeting.txt" }] },
   });
   const environment: Record<string, string | undefined> = {
-    PATH: `${engine === "codex" ? codex.bin : engine === "opencode" ? opencode.bin : bin}:${process.env.PATH ?? ""}`,
+    // The three engines found on the node's machine are these fakes, whatever the machine of the test has installed:
+    // the engine of the test first.
+    PATH: [
+      engine === "codex" ? codex.bin : engine === "opencode" ? opencode.bin : bin,
+      bin,
+      codex.bin,
+      opencode.bin,
+      process.env.PATH ?? "",
+    ].join(":"),
     HOME: state,
     KODEL_STATE_DIR: state,
     ...(process.env.TMPDIR === undefined ? {} : { TMPDIR: process.env.TMPDIR }),
@@ -237,7 +244,7 @@ const idle = (w: ReturnType<typeof world>, runId: string, turns: number) =>
 async function atGate(w: ReturnType<typeof world>, launcher: WorkerLauncher = w.launcher) {
   const run = (await w.host.start({ pipeline: "demo", task: "greet", restart: false }))
     .run as LocalRun;
-  expect(await launcher.preflight({ dialog: false, taskLink: true, pipelines: 1 })).toEqual({
+  expect(await launcher.preflight({ dialog: false, taskLink: true, pipelines: 1 })).toMatchObject({
     ok: true,
   });
   await launcher.start({ runId: run.runId, workdir: w.root, title: "greet" });
@@ -458,11 +465,6 @@ describe("fhxb a claude sdk worker on the built kodel", () => {
       const w = world(
         [
           // `kodel serve` starts tasks only in worktrees (the default mode, auto)
-          "tasks:",
-          "  enabled: true",
-          "  adapters:",
-          "    local:",
-          "      prefix: KDL",
           "engines:",
           "  claude:",
           "    worker: sdk",
@@ -475,7 +477,6 @@ describe("fhxb a claude sdk worker on the built kodel", () => {
       );
       try {
         const opened = await openTaskService({ storeRoot: join(w.root, ".kodel") });
-        if (!opened) throw new Error("tasks are off");
         const created = await opened.service.create({ title: "Greet" });
         if (!created.ok) throw new Error("no task");
         const lines: string[] = [];
@@ -488,7 +489,7 @@ describe("fhxb a claude sdk worker on the built kodel", () => {
           log: (line) => lines.push(line),
           version: "0.0.0-test",
         });
-        expect(await daemon.cycle()).toEqual({ kind: "active" });
+        expect(await daemon.cycle()).toMatchObject({ kind: "active" });
         const runId = await until("the daemon starts a run", async () => {
           const first = (await w.host.runSummaries())[0]?.meta.runId;
           return first === undefined || first === "" ? undefined : first;
@@ -502,11 +503,11 @@ describe("fhxb a claude sdk worker on the built kodel", () => {
         if (atWait.config !== "ok") throw new Error(atWait.reason);
         expect(atWait.plan.counts).toMatchObject({ workers: 0, alive: 1 });
         expect(atWait.plan.stalled).toEqual([]);
-        expect(await daemon.cycle()).toEqual({ kind: "active" });
+        expect(await daemon.cycle()).toMatchObject({ kind: "active" });
 
         // The person decides: the holder tells the agent, and the daemon continues nothing beside it.
         await run.decideHuman("approve", "approved");
-        expect(await daemon.cycle()).toEqual({ kind: "active" });
+        expect(await daemon.cycle()).toMatchObject({ kind: "active" });
         await until(
           "the approval is told",
           () => (wakes(w.fake, runId).length === 1 ? true : undefined),
@@ -519,7 +520,7 @@ describe("fhxb a claude sdk worker on the built kodel", () => {
           const row = await latestOf(w.adapter, `kw-${runId}`);
           return row?.status.state === "exited" ? true : undefined;
         });
-        expect(await daemon.cycle()).toEqual({ kind: "active" });
+        expect(await daemon.cycle()).toMatchObject({ kind: "active" });
         // Exactly one continuation, the holder's message: no record of a resume, no second engine process.
         expect((await w.adapter.list()).map((r) => r.name)).toEqual([`kw-${runId}`]);
         expect(w.fake.starts()).toHaveLength(1);
@@ -545,7 +546,7 @@ describe("fhxb a claude sdk worker on the built kodel", () => {
           pipelines: 1,
           engine: "codex",
         });
-        expect(preflight).toEqual({ ok: true, engines: ["claude", "codex"] });
+        expect(preflight).toEqual({ ok: true, engines: ["claude", "codex", "opencode"] });
         await w.launcher.start({
           runId: run.runId,
           workdir: w.root,
@@ -575,12 +576,15 @@ describe("fhxb a claude sdk worker on the built kodel", () => {
             detail: "touch /etc/kodel-probe",
           }),
         ]);
-        // kodel's server of the agent: a worker by its argv, the state base by its env, approved tools.
+        // kodel's server of the agent: the holder's HTTP endpoint, the token in the environment, approved tools
+        // (TASK-M4CA); the server itself is the holder's child, never the engine's.
         const start = w.codex.starts()[0] as { overrides: string[]; engine: string };
         expect(start.engine).toBe("1");
-        expect(start.overrides.find((o) => o.startsWith("mcp_servers.kodel="))).toContain(
-          '"mcp","--role","worker","--no-decisions","--no-wait-hint"',
-        );
+        const kodel = start.overrides.find((o) => o.startsWith("mcp_servers.kodel=")) ?? "";
+        expect(kodel).toMatch(/^mcp_servers\.kodel=\{url="http:\/\/127\.0\.0\.1:\d+\/mcp"/);
+        expect(kodel).toContain('bearer_token_env_var="KODEL_MCP_TOKEN"');
+        expect(kodel).toContain('default_tools_approval_mode="approve"');
+        expect(kodel).not.toContain("--role");
 
         // The person approves: the holder tells the agent, which drives the run to its end.
         await run.decideHuman("approve", "approved");
@@ -629,7 +633,7 @@ describe("fhxb a claude sdk worker on the built kodel", () => {
           pipelines: 1,
           engine: "opencode",
         });
-        expect(preflight).toEqual({ ok: true, engines: ["claude", "opencode"] });
+        expect(preflight).toEqual({ ok: true, engines: ["claude", "codex", "opencode"] });
         await w.launcher.start({
           runId: run.runId,
           workdir: w.root,
@@ -672,12 +676,22 @@ describe("fhxb a claude sdk worker on the built kodel", () => {
         // kodel's server of the agent: the one MCP server, a worker by its argv.
         const start = w.opencode.starts()[0] as {
           engine: string;
-          config: { mcp: { servers: Record<string, { command: string[] }> } };
+          config: {
+            mcp: {
+              servers: Record<
+                string,
+                { type: string; url: string; headers: Record<string, string> }
+              >;
+            };
+          };
         };
         expect(start.engine).toBe("1");
         expect(Object.keys(start.config.mcp.servers)).toEqual(["kodel"]);
-        expect(start.config.mcp.servers.kodel?.command.join(" ")).toContain(
-          "mcp --role worker --no-decisions --no-wait-hint",
+        // The holder's HTTP endpoint, the token by opencode's own {env:…} (TASK-M4CA).
+        expect(start.config.mcp.servers.kodel?.type).toBe("remote");
+        expect(start.config.mcp.servers.kodel?.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/mcp$/);
+        expect(start.config.mcp.servers.kodel?.headers.Authorization).toBe(
+          "Bearer {env:KODEL_MCP_TOKEN}",
         );
 
         // The person approves: the holder tells the agent, which drives the run to its end.

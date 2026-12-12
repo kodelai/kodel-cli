@@ -58,6 +58,30 @@ test("a run that waits again later is a new wait; the same wait that comes back 
   ]);
 });
 
+test("a run that fails while the app runs is told once, with why", () => {
+  const notes = new WaitNotes();
+  notes.next("etude", [run("r1"), run("r2"), run("r3", { status: "failed", since: 1 })]);
+  expect(
+    notes.next("etude", [
+      run("r1", { status: "failed", step: "build", reason: "tests failed: 3", since: 4_000 }),
+      run("r2", { status: "failed", step: "agent gone", reason: "agent gone", since: 4_000 }),
+      // Failed already at the first look: not told.
+      run("r3", { status: "failed", since: 1 }),
+    ]),
+  ).toEqual([
+    { title: "Failed: Run r1", body: "etude · build\ntests failed: 3", runId: "r1" },
+    { title: "Failed: Run r2", body: "etude · agent gone", runId: "r2" },
+  ]);
+  // The same failure again: nothing; resumed and failed again later: told again.
+  expect(
+    notes.next("etude", [run("r1", { status: "failed", step: "build", since: 4_000 })]),
+  ).toEqual([]);
+  notes.next("etude", [run("r1")]);
+  expect(
+    notes.next("etude", [run("r1", { status: "failed", step: "build", since: 9_000 })]),
+  ).toHaveLength(1);
+});
+
 test("other waits (a hand edit, a pipeline change) and other states are not told", () => {
   const notes = new WaitNotes();
   notes.next("etude", []);
@@ -66,8 +90,8 @@ test("other waits (a hand edit, a pipeline change) and other states are not told
       gate("a", 1, { need: "hand_edit" }),
       gate("b", 1, { need: "pipeline_edit" }),
       gate("c", 1, { need: undefined }),
-      run("d", { status: "failed" }),
       run("e", { status: "done" }),
+      run("f", { status: "canceled" }),
     ]),
   ).toEqual([]);
 });
@@ -80,4 +104,30 @@ test("each project has its own first look", () => {
   // The same run id in two projects: two runs.
   expect(notes.next("etude", [gate("n1")])).toHaveLength(1);
   expect(notes.next("notes", [gate("n1")])).toEqual([]);
+});
+
+test("task_zdxq_a_run_whose_agent_exited_is_told_once_with_its_last_error", () => {
+  const notes = new WaitNotes();
+  notes.next("etude", [run("r1")]);
+  const dead = run("r1", {
+    step: "plan",
+    agentExited: {
+      agent: "kw-r1",
+      label: "exited (1)",
+      code: 1,
+      at: 3_000,
+      line: "unknown option",
+    },
+  });
+  expect(notes.next("etude", [dead])).toEqual([
+    { title: "Agent exited (1): Run r1", body: "etude · plan\nunknown option", runId: "r1" },
+  ]);
+  expect(notes.next("etude", [dead])).toEqual([]);
+  // Started again, and ended again later: a new end.
+  notes.next("etude", [run("r1")]);
+  expect(
+    notes.next("etude", [
+      run("r1", { agentExited: { agent: "kw-r1", label: "exited (1)", at: 9_000 } }),
+    ]),
+  ).toHaveLength(1);
 });

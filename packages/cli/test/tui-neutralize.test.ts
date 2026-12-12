@@ -171,7 +171,7 @@ describe("the screens draw hostile data safely", () => {
 describe("applyInput", () => {
   function typing(): Model {
     const m = initialModel(demoSessions(Date.now()), "demo", Date.now());
-    return { ...m, input: { text: "", severity: "major", place: "src/a.ts", openedAt: m.now } };
+    return { ...m, input: { text: "", place: "src/a.ts", openedAt: m.now } };
   }
 
   test("text typed goes into the comment", () => {

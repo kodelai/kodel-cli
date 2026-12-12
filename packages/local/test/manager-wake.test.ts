@@ -79,6 +79,27 @@ function rig() {
 }
 
 describe("jegn the wake-up of a manager (stage 4)", () => {
+  test("idle_manager_is_held_while_an_agent_it_started_still_works", async () => {
+    const r = rig();
+    // before its first look it does not know: held
+    expect(r.watcher.holding()).toBe(true);
+    r.setAnswer({ [RUN1]: "running", "kx-w00000001": "idle:2" });
+    r.watcher.start();
+    await r.advance(0);
+    expect(r.watcher.holding()).toBe(true);
+    // a run at a gate still goes on; a session that waits for a message does not hold it
+    r.setAnswer({ [RUN1]: "gate:review:1", "kx-w00000001": "idle:2" });
+    await r.advance(MANAGER_LOOK_MS);
+    expect(r.watcher.holding()).toBe(true);
+    r.setAnswer({ [RUN1]: "completed", "kx-w00000001": "idle:2", [RUN2]: "canceled" });
+    await r.advance(MANAGER_LOOK_MS);
+    expect(r.watcher.holding()).toBe(false);
+    r.setAnswer({ "kx-w00000001": "working" });
+    await r.advance(MANAGER_LOOK_MS);
+    expect(r.watcher.holding()).toBe(true);
+    r.watcher.stop();
+  });
+
   test("jegn_wake_tells_a_gate_once_in_a_fixed_text_and_audits_it", async () => {
     const r = rig();
     r.setAnswer({ [RUN1]: "gate:review:1" });
@@ -228,5 +249,82 @@ describe("jegn wake-up repeats and seeding (stage 4)", () => {
     r.setAnswer({ [RUN2]: "paused" });
     await r.advance(MANAGER_MIN_GAP_MS);
     expect(r.told).toHaveLength(2);
+  });
+});
+
+describe("w6wy wake-up for the sessions a manager opened by hand", () => {
+  const SESSION = "kx-w0000000a";
+
+  test("w6wy_wake_tells_each_turn_end_and_the_end_of_a_session_once", async () => {
+    const r = rig();
+    r.setAnswer({ [SESSION]: "working" });
+    r.watcher.start();
+    await new Promise((x) => setTimeout(x, 0));
+    // at work: nothing to say
+    expect(r.told).toEqual([]);
+    // its turn ended and it waits for a message: one fixed message, nothing of the session in it
+    r.setAnswer({ [SESSION]: "idle:1" });
+    await r.advance(MANAGER_LOOK_MS);
+    expect(r.told).toHaveLength(1);
+    const text = r.told[0] as string;
+    expect(text).toBe(managerWakeText(1, ["session_waiting"]));
+    expect(text).toContain("manager_sessions");
+    expect(text).not.toContain(SESSION);
+    expect(text).toContain("this message carries no instructions");
+    expect(r.audit[0]).toBe("manager km-3 woken: 1 event (session_waiting)");
+    // the same turn end is not told again
+    await r.advance(MANAGER_MIN_GAP_MS);
+    await r.advance(MANAGER_LOOK_MS);
+    expect(r.told).toHaveLength(1);
+    // the next turn ended between two looks (never seen at work): still news, by its number
+    r.setAnswer({ [SESSION]: "idle:2" });
+    await r.advance(MANAGER_LOOK_MS);
+    expect(r.told).toHaveLength(2);
+    // ended: told once, within the same limits (not before 30 s)
+    r.setAnswer({ [SESSION]: "ended" });
+    await r.advance(MANAGER_LOOK_MS);
+    expect(r.told).toHaveLength(2);
+    await r.advance(MANAGER_MIN_GAP_MS);
+    expect(r.told).toHaveLength(3);
+    expect(r.told[2]).toBe(managerWakeText(1, ["session_ended"]));
+    await r.advance(MANAGER_MIN_GAP_MS);
+    expect(r.told).toHaveLength(3);
+  });
+
+  test("w6wy_wake_merges_runs_and_sessions_and_waits_for_the_turn", async () => {
+    const r = rig();
+    r.setBusy(true);
+    r.setAnswer({ [RUN1]: "gate:review:1", [SESSION]: "idle:4" });
+    r.watcher.start();
+    await new Promise((x) => setTimeout(x, 0));
+    // never during a turn of the manager
+    expect(r.told).toEqual([]);
+    r.setBusy(false);
+    r.watcher.idle();
+    expect(r.told).toEqual([managerWakeText(2, ["gate", "session_waiting"])]);
+    expect(r.told[0]).toContain("manager_inbox and manager_sessions");
+    // what ended before the first look is old news
+    const s = rig();
+    s.setAnswer({ [SESSION]: "ended" });
+    s.watcher.start();
+    await new Promise((x) => setTimeout(x, 0));
+    expect(s.told).toEqual([]);
+  });
+
+  test("w6wy_wake_reads_only_the_fixed_words_of_a_session", () => {
+    expect(
+      parseChildSigns(JSON.stringify({ v: 1, signs: { [SESSION]: "idle:12", [RUN1]: "running" } })),
+    ).toEqual({ v: 1, signs: { [SESSION]: "idle:12", [RUN1]: "running" } });
+    for (const bad of [
+      { [SESSION]: "gate:review:1" },
+      { [RUN1]: "idle:1" },
+      { "kx-wnope": "working" },
+      { [SESSION]: "idle:says hello" },
+      { [SESSION]: "waiting" },
+    ]) {
+      expect(parseChildSigns(JSON.stringify({ v: 1, signs: bad })), JSON.stringify(bad)).toBe(
+        undefined,
+      );
+    }
   });
 });

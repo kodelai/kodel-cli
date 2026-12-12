@@ -10,7 +10,7 @@ import type { CommandResult } from "../src/command";
 // git is slow to start on some systems, and these tests start it many times
 setDefaultTimeout(60_000);
 
-// Tests of TASK-36TW: the repository's own pipeline (`.kodel/pipelines/dev.yaml`), driven by a script
+// Tests of TASK-36TW: the pipeline Kodel is developed with (`examples/pipelines/dev.yaml`), driven by a script
 // in place of the agent and with its commands (tests, build, push) answered by a stub, leaves a patch
 // for every handed-in agent attempt and one for the run.
 
@@ -48,7 +48,7 @@ const passing = async (): Promise<CommandResult> => ({
 
 test("t36tw_real_dev_yaml_scripted_run_leaves_patches", async () => {
   const source = await readFile(
-    new URL("../../../.kodel/pipelines/dev.yaml", import.meta.url),
+    new URL("../../../examples/pipelines/dev.yaml", import.meta.url),
     "utf8",
   );
   const task = "add the thing";

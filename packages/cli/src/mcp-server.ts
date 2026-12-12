@@ -25,14 +25,23 @@ import {
   registerManagerTools,
   registerPipelineTools,
   registerTaskTools,
+  type SessionTaskHint,
   serverInstructions,
+  sessionTaskRule,
+  type ToolDescriptor,
   taskInstructions,
   toolsFor,
 } from "@kodel-ai/pipeline-core/mcp";
+import { HOST_DRIVES_INSTRUCTION } from "@kodel-ai/pipeline-core/serve";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { createAgentDecider } from "./agent-decisions";
 import type { CancelInput, CancelResult } from "./cancel-run";
+import {
+  connectorInstructions,
+  registerConnectorTools,
+  type ServedConnectors,
+} from "./connector-tools";
 import { createElicitor, type HumanHost, newDialogState } from "./elicit";
 
 /** A host that can also stop the work it started (the local host does); it says how much it stopped. */
@@ -99,6 +108,8 @@ export function serverToolSet(input: {
   agentDecisions?: AgentDecisionFlags;
   /** The host keeps attachments: only then can their tools be served. */
   attachments?: boolean;
+  /** The host's runs reach a code host: only then can the agent's CI tools be served. */
+  code?: boolean;
 }): ResolvedToolSet {
   const taskLink = input.tasks !== undefined && input.runLink !== undefined;
   return resolveToolSet({
@@ -106,12 +117,19 @@ export function serverToolSet(input: {
     ...(input.overrides === undefined ? {} : { overrides: input.overrides }),
     readOnly: input.readOnly === true,
     available: [
-      ...toolsFor({ taskLink, attachments: input.attachments === true }),
+      ...toolsFor({
+        taskLink,
+        attachments: input.attachments === true,
+        code: input.code === true,
+      }),
       ...(input.agentDecisions?.gate === true
         ? [{ name: "pipeline_decide_gate", readOnly: false }]
         : []),
       ...(input.agentDecisions?.pipelineChange === true
         ? [{ name: "pipeline_accept_change", readOnly: false }]
+        : []),
+      ...(input.agentDecisions?.answerQuestion === true
+        ? [{ name: "pipeline_answer_question", readOnly: false }]
         : []),
       // NE3N: a manager's only; a server with no role serves both roles and must not get it.
       ...(input.agentDecisions?.cancelRun === true && input.role === "manager"
@@ -120,10 +138,15 @@ export function serverToolSet(input: {
       // The manager's acting tools exist only under their own key, as the decision tools do.
       ...MANAGER_TOOLS.filter((tool) => servedUnderKeys(tool.name, input.agentDecisions)),
       ...HISTORY_TOOLS,
-      ...(input.tasks === undefined ? [] : buildTaskTools(input.tasks.capabilities)),
+      ...(input.tasks === undefined
+        ? []
+        : buildTaskTools(input.tasks.capabilities, undefined, sourceNames(input.tasks))),
     ],
   });
 }
+
+/** The names of the project's task sources, for the tools that take one when there are several. */
+const sourceNames = (tasks: TaskService): string[] => tasks.sources.map((source) => source.name);
 
 export interface ServerOptions {
   /** The role the server was started with (`--role`); absent for a server with none. */
@@ -165,6 +188,20 @@ export interface ServerOptions {
   cancel?: (input: CancelInput) => Promise<CancelResult>;
   /** How long a dialog may stay open, in milliseconds; the default is long enough to read the changes. */
   dialogTimeoutMs?: number;
+  /** The host drives this server's agent one step at a time (`kodel mcp --host-drives`, decision V13). */
+  hostDrives?: boolean;
+  /**
+   * The person decides a gate in the window (`kodel mcp --decide-in-window`, the server of a `worker: sdk` agent):
+   * the answers point the agent at the gate's buttons instead of a command.
+   */
+  decideInWindow?: boolean;
+  /**
+   * The conversation is one a person works in by hand (TS4): the agent is told the task it was started on, or offered
+   * to create or link one once. Absent for the agent of a background run and for a manager.
+   */
+  sessionTask?: SessionTaskHint;
+  /** The connectors' tools this server serves, and the gateway each call goes through (TASK-YX58). */
+  connectors?: ServedConnectors;
 }
 
 /**
@@ -188,6 +225,8 @@ export function createServer(
   const agentDecisions = humans === undefined ? {} : (options.agentDecisions ?? {});
   // The attachment tools, and the rule about them, only on a host whose runs keep attachments.
   const attachments = host.attachments === true;
+  // The agent's CI tools only on a host whose runs reach a code host.
+  const code = host.code === true;
   const taskLink = tasks !== undefined && runLink !== undefined;
   const state = newDialogState();
   // A manager works no step: its decisions answer with the run as it is, and nothing is served to it.
@@ -207,6 +246,7 @@ export function createServer(
       ...toolsFor({
         taskLink,
         attachments,
+        code,
         ...(role === undefined ? {} : { role }),
         ...(only === undefined ? {} : { served: only }),
       }),
@@ -214,7 +254,9 @@ export function createServer(
     ],
     only,
   );
-  const taskTools = tasks ? keepOnly(buildTaskTools(tasks.capabilities, only), only) : [];
+  const taskTools = tasks
+    ? keepOnly(buildTaskTools(tasks.capabilities, only, sourceNames(tasks)), only)
+    : [];
   const all = [
     ...pipelineTools,
     ...keepOnly(HISTORY_TOOLS, only),
@@ -233,10 +275,26 @@ export function createServer(
     ...(role === undefined ? {} : { role }),
     served,
   });
-  const instructions =
+  const sessionRule =
+    options.sessionTask === undefined || tasks === undefined
+      ? []
+      : sessionTaskRule(
+          {
+            ...options.sessionTask,
+            // Named only where there is a choice: one source needs no name.
+            ...(tasks.sources.length > 1 ? { defaultSource: tasks.defaultCreate } : {}),
+          },
+          served,
+        );
+  const withTasks =
     taskTools.length > 0
-      ? `${base}\n\n${taskInstructions(runLink?.mode ?? "disabled", runLink !== undefined, served)}`
+      ? `${[...sessionRule, base].join("\n\n")}\n\n${taskInstructions(runLink?.mode ?? "disabled", runLink !== undefined, served)}`
       : base;
+  const driven =
+    options.hostDrives === true ? `${withTasks}\n\n${HOST_DRIVES_INSTRUCTION}` : withTasks;
+  const connectorTools = options.connectors?.tools ?? [];
+  const instructions =
+    connectorTools.length === 0 ? driven : `${driven}\n\n${connectorInstructions(connectorTools)}`;
   const server = new McpServer({ name: "kodel", version }, { instructions });
   const service = new PipelineService(host, {
     engineVersion: version,
@@ -252,12 +310,15 @@ export function createServer(
       role: role ?? "all",
     },
     ...(options.waitCommand === undefined ? {} : { waitCommand: options.waitCommand }),
+    ...(options.hostDrives === true ? { hostDrives: true } : {}),
+    ...(options.decideInWindow === true ? { decideInWindow: true } : {}),
   });
   registerPipelineTools(server, service, {
     taskLink,
     ...(role === undefined ? {} : { role }),
     only: served,
     attachments,
+    code,
     ...(humans && dialog
       ? {
           afterTool: createElicitor(server.server, humans, service, {
@@ -273,7 +334,41 @@ export function createServer(
   registerHistoryTools(server, service, { only: served });
   registerManagerTools(server, options.manager ?? {}, { only: served });
   if (tasks) registerTaskTools(server, tasks, { only: served });
+  if (options.connectors !== undefined) registerConnectorTools(server, options.connectors);
   return server;
+}
+
+/**
+ * The history, pipeline and decision tools of one project for the node's manager server (`PROJECT_TOOLS`), bound to a
+ * service of their own: the node's server checks who may call each (the committed config, or a token), so the decision
+ * tools here are every one `options.agentDecisions` turns on, built as a manager's: no step is handed after a decision.
+ */
+export function managerPipeline(
+  host: PipelineHost,
+  version: string,
+  options: ServerOptions,
+): { service: PipelineService; tools: ToolDescriptor[] } {
+  const service = new PipelineService(host, { engineVersion: version });
+  const lookWith = "manager_inbox" as const;
+  const decisions =
+    options.humans === undefined
+      ? []
+      : decisionTools(
+          options.agentDecisions ?? {},
+          createAgentDecider(options.humans, newDialogState(), {
+            lookWith,
+            ...(options.cancel === undefined ? {} : { cancel: options.cancel }),
+          }),
+          { lookWith },
+        );
+  return {
+    service,
+    tools: [
+      ...HISTORY_TOOLS,
+      ...toolsFor({ attachments: host.attachments === true, role: "manager" }),
+      ...decisions,
+    ],
+  };
 }
 
 /**

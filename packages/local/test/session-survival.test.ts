@@ -71,12 +71,13 @@ describe("sessions outlive their owner", () => {
     const dir = join(adapter.place.dir, id);
     const started = Date.now();
     publishSession(dir, {
-      v: 1,
+      v: 2,
       id,
       mode: "pipes",
       spec: { cwd: root, envNames: [] },
       started,
       root,
+      epoch: 1,
     });
     // A real holder whose input is withheld: it can do nothing until the starter's message arrives.
     const holder = spawn(process.execPath, [entry, "holder"], {
@@ -88,7 +89,7 @@ describe("sessions outlive their owner", () => {
     const ran = join(root, "ran");
     holder.stdin.end(
       frameInput({
-        v: 1,
+        v: 2,
         dir,
         argv: ["sh", "-c", `touch ${ran}`],
         cwd: root,

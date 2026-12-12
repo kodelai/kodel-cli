@@ -23,27 +23,25 @@
   --tabbar: 56px;
   color-scheme: light;
 }
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #0e0e0f;
-    --band: #151517;
-    --bar: rgba(18, 18, 20, 0.92);
-    --raised: #18181b;
-    --line: #232326;
-    --text: #ededee;
-    --muted: #86868c;
-    --faint: #55555b;
-    --ink: #ededee;
-    --ink-text: #0e0e0f;
-    --ok: #4cc38a;
-    --bad: #ff6b5f;
-    --wait: #f0a04b;
-    --run: #6aa1ff;
-    --add-bg: #12291c;
-    --del-bg: #331816;
-    --hunk: #1a1c26;
-    color-scheme: dark;
-  }
+:root[data-theme="dark"] {
+  --bg: #0e0e0f;
+  --band: #151517;
+  --bar: rgba(18, 18, 20, 0.92);
+  --raised: #18181b;
+  --line: #232326;
+  --text: #ededee;
+  --muted: #86868c;
+  --faint: #55555b;
+  --ink: #ededee;
+  --ink-text: #0e0e0f;
+  --ok: #4cc38a;
+  --bad: #ff6b5f;
+  --wait: #f0a04b;
+  --run: #6aa1ff;
+  --add-bg: #12291c;
+  --del-bg: #331816;
+  --hunk: #1a1c26;
+  color-scheme: dark;
 }
 
 * {
@@ -536,6 +534,14 @@ h5 {
   font-size: 14px;
   border-bottom: 1px solid var(--line);
 }
+/* A run whose agent ended outside a wait: red, with its Restart agent beside the words. */
+.warn-line.bad {
+  color: var(--bad);
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+}
 .md {
   line-height: 1.5;
   overflow-wrap: anywhere;
@@ -587,6 +593,33 @@ h5 {
   border-left: 3px solid var(--line);
   padding-left: 10px;
   color: var(--muted);
+}
+.md-table {
+  overflow-x: auto;
+  margin: 0 0 8px;
+}
+/* A table takes the width its words want, up to a readable cell, and scrolls sideways in its own box (`.md-table`). */
+.md table {
+  width: max-content;
+  border-collapse: collapse;
+  font-size: 14px;
+}
+.md th,
+.md td {
+  /* Words keep whole in a cell; only a word longer than the cell breaks. */
+  overflow-wrap: break-word;
+  word-break: normal;
+  border: 1px solid var(--line);
+  padding: 4px 8px;
+  text-align: left;
+  vertical-align: top;
+}
+.md th {
+  background: var(--band);
+}
+/* A cell's text wraps at a readable width: a block's max-width, which every engine honours (a cell's own does not). */
+.md-cell {
+  max-width: 24em;
 }
 .md hr {
   border: 0;
@@ -792,26 +825,24 @@ h5 {
 .hl-deleted {
   color: var(--bad);
 }
-@media (prefers-color-scheme: dark) {
-  .hl-kwd {
-    color: #c792ea;
-  }
-  .hl-str {
-    color: #9ece6a;
-  }
-  .hl-num,
-  .hl-bool,
-  .hl-esc {
-    color: #e0af68;
-  }
-  .hl-func {
-    color: #7aa2f7;
-  }
-  .hl-class,
-  .hl-type,
-  .hl-var {
-    color: #7dcfff;
-  }
+:root[data-theme="dark"] .hl-kwd {
+  color: #c792ea;
+}
+:root[data-theme="dark"] .hl-str {
+  color: #9ece6a;
+}
+:root[data-theme="dark"] .hl-num,
+:root[data-theme="dark"] .hl-bool,
+:root[data-theme="dark"] .hl-esc {
+  color: #e0af68;
+}
+:root[data-theme="dark"] .hl-func {
+  color: #7aa2f7;
+}
+:root[data-theme="dark"] .hl-class,
+:root[data-theme="dark"] .hl-type,
+:root[data-theme="dark"] .hl-var {
+  color: #7dcfff;
 }
 .visit {
   border-bottom: 1px solid var(--line);
@@ -1627,7 +1658,8 @@ input.field {
 
 /* ── The workspace of a wide screen (workspace.tsx): three columns, as in the desktop mockup ──────────── */
 
-.ws {
+.ws,
+.ws-solo {
   --ws-bg: #ffffff;
   --ws-side: #f7f7f8;
   --ws-sunk: #f2f3f5;
@@ -1646,35 +1678,71 @@ input.field {
   --ws-shadow: 0 1px 2px rgba(20, 22, 30, 0.04), 0 6px 24px rgba(20, 22, 30, 0.06);
   height: 100vh;
   display: grid;
-  grid-template-columns: 256px minmax(0, 1fr) 380px;
+  grid-template-columns: var(--ws-left-w, 256px) minmax(0, 1fr) var(--ws-right-w, 380px);
   background: var(--ws-bg);
   color: var(--ws-ink);
   font-size: 14px;
   line-height: 1.5;
   position: relative;
 }
-@media (prefers-color-scheme: dark) {
-  .ws {
-    --ws-bg: #1a1b1e;
-    --ws-side: #151618;
-    --ws-sunk: #222327;
-    --ws-hover: #2a2b30;
-    --ws-line: #26272b;
-    --ws-line-2: #313238;
-    --ws-ink: #ececef;
-    --ws-muted: #9b9ea7;
-    --ws-faint: #6c6f78;
-    --ws-accent: #4fc2b4;
-    --ws-wait: #e3a64a;
-    --ws-run: #8aa6f2;
-    --ws-fail: #ef8a74;
-    --ws-done: #6fca96;
-    --ws-mgr: #b79cf0;
-    --ws-shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 8px 28px rgba(0, 0, 0, 0.35);
-  }
+:root[data-theme="dark"] .ws,
+:root[data-theme="dark"] .ws-solo {
+  --ws-bg: #1a1b1e;
+  --ws-side: #151618;
+  --ws-sunk: #222327;
+  --ws-hover: #2a2b30;
+  --ws-line: #26272b;
+  --ws-line-2: #313238;
+  --ws-ink: #ececef;
+  --ws-muted: #9b9ea7;
+  --ws-faint: #6c6f78;
+  --ws-accent: #4fc2b4;
+  --ws-wait: #e3a64a;
+  --ws-run: #8aa6f2;
+  --ws-fail: #ef8a74;
+  --ws-done: #6fca96;
+  --ws-mgr: #b79cf0;
+  --ws-shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 8px 28px rgba(0, 0, 0, 0.35);
 }
 .ws.no-right {
-  grid-template-columns: 256px minmax(0, 1fr);
+  grid-template-columns: var(--ws-left-w, 256px) minmax(0, 1fr);
+}
+/* The edges of the side columns a person drags (workspace.tsx); the grid's columns are the widths they set. */
+.ws-resize {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 9px;
+  z-index: 25;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: col-resize;
+  touch-action: none;
+}
+.ws-resize:focus-visible::after {
+  background: var(--ws-ink);
+}
+.ws-resize.l {
+  left: calc(var(--ws-left-w, 256px) - 5px);
+}
+.ws-resize::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 4px;
+  width: 1px;
+  background: transparent;
+  transition: background 0.12s;
+}
+.ws-resize:hover::after,
+body.ws-resizing .ws-resize::after {
+  background: var(--ws-faint);
+}
+body.ws-resizing {
+  cursor: col-resize;
+  user-select: none;
 }
 .ws a {
   color: inherit;
@@ -1787,6 +1855,23 @@ input.field {
 .ws-projmenu button[aria-current="true"] {
   font-weight: 600;
 }
+.ws-projrow {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.ws-projrow > button[data-project] {
+  flex: 1;
+  min-width: 0;
+}
+.ws-projmenu .ws-projgear {
+  flex: none;
+  padding: 5px;
+  color: var(--ws-faint);
+}
+.ws-projmenu .ws-projgear:hover {
+  color: var(--ws-ink);
+}
 .ws-lbl {
   flex: 1;
   overflow: hidden;
@@ -1831,6 +1916,45 @@ input.field {
   gap: 1px;
   align-content: start;
 }
+.ws-hist > .ws-cap:first-child {
+  padding-top: 10px;
+}
+/* The sessions of one project, under its name when several projects have some. */
+.ws-sgroup {
+  display: grid;
+  gap: 1px;
+}
+.ws-sproj {
+  padding: 8px 8px 2px;
+  font-size: 11px;
+  color: var(--ws-faint);
+}
+/* A caption of a group is a button that folds it. */
+button.ws-cap,
+button.ws-sproj {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  border: 0;
+  background: none;
+  text-align: left;
+  font-family: inherit;
+  cursor: pointer;
+}
+button.ws-cap:hover,
+button.ws-sproj:hover {
+  color: var(--ws-ink);
+}
+.ws-fold {
+  width: 10px;
+  font-size: 9px;
+  opacity: 0.7;
+}
+.ws-gcount {
+  font-size: 11px;
+  color: var(--ws-faint);
+}
 .ws-sess {
   display: grid;
   grid-template-columns: 14px minmax(0, 1fr) auto;
@@ -1840,9 +1964,17 @@ input.field {
   padding: 0 8px;
   height: 30px;
 }
-.ws-sess:hover,
+/* The open row is marked apart from the one under the pointer: after a menu closes the pointer may rest on a row. */
+.ws-sess:hover {
+  background: var(--ws-hover);
+}
 .ws-sess[aria-current="true"] {
   background: var(--ws-hover);
+  box-shadow: inset 2px 0 0 var(--ws-ink);
+}
+.ws-sess[aria-current="true"] .ws-t {
+  color: var(--ws-ink);
+  font-weight: 600;
 }
 .ws-t {
   overflow: hidden;
@@ -1874,8 +2006,12 @@ input.field {
 .ws-dot.d-done {
   background: var(--ws-done);
 }
-.ws-sess .ws-dot.d-done {
+.ws-dot.d-off,
+.ws-dot.d-canceled {
   background: var(--ws-faint);
+}
+.ws-dot.d-failed {
+  background: var(--ws-fail);
 }
 .ws-nodes {
   border-top: 1px solid var(--ws-line);
@@ -1907,6 +2043,35 @@ input.field {
   min-height: 0;
   font-size: 12px;
 }
+.ws-footer-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.ws-footer-line > p {
+  flex: 1;
+  min-width: 0;
+}
+.ws-theme {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: auto;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--ws-muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.ws-theme:hover {
+  background: var(--ws-hover);
+  color: var(--ws-ink);
+}
 .ws-drag {
   flex: none;
   margin: -10px -8px 0;
@@ -1914,6 +2079,119 @@ input.field {
 .ws-node b {
   color: var(--ws-ink);
   font-weight: 400;
+}
+.ws-node .ws-nodegear {
+  display: inline-flex;
+  padding: 3px;
+  color: var(--ws-faint);
+}
+.ws-node .ws-nodegear:hover {
+  color: var(--ws-ink);
+}
+
+/* What shows only when a wait lasts: a quick switch of node or project flashes nothing. */
+.ws-late {
+  animation: ws-late 0.2s ease 0.6s both;
+}
+@keyframes ws-late {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+/* The workspace while its node is asked (workspace.tsx): the frame stays, the middle holds the notice, and what the
+   node fills in stands as muted rows of its shape. */
+/* The node stopped answering while a screen was open: a bar over the middle, with what was on screen kept under it. */
+.ws-offline {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  flex: none;
+  padding: 8px 20px;
+  border-bottom: 1px solid var(--ws-line);
+  background: color-mix(in srgb, var(--ws-wait) 14%, var(--ws-bg));
+  color: var(--ws-ink);
+  font-size: 12.5px;
+}
+.ws .ws-offline .pair {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 4px 10px;
+  min-height: 0;
+  max-width: none;
+  margin: 0;
+  padding: 0;
+  text-align: left;
+}
+.ws .ws-offline .pair h1 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+.ws .ws-offline .pair p {
+  margin: 0;
+}
+.ws .ws-offline .pair .btn {
+  margin: 0;
+  padding: 3px 10px;
+  font-size: 12px;
+}
+.ws .ws-offline .node-notice-details,
+.ws .ws-offline .node-notice-foot {
+  display: none;
+}
+.ws-pending {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 100%;
+}
+.ws-skel {
+  display: block;
+  height: 10px;
+  border-radius: 5px;
+  background: var(--ws-line-2);
+  opacity: 0.7;
+}
+.ws-skel.thin {
+  height: 7px;
+  margin-top: 5px;
+  opacity: 0.45;
+}
+.ws-skel-dot {
+  background: var(--ws-line-2);
+}
+.ws-pending-row {
+  cursor: default;
+}
+.ws-pending-row:hover {
+  background: none;
+}
+.ws-pending-cap {
+  display: block;
+  padding-top: 14px;
+}
+.ws-pending-cap .ws-skel {
+  margin-top: 0;
+}
+
+/* The middle fades in when it first shows; the left column, the same before and after a switch, does not. */
+.ws-center {
+  /* No fill: where animations do not run (a test's browser), the middle shows at once. */
+  animation: ws-late 0.15s ease;
+}
+
+/* The board's button for a new task, beside its views. */
+.ws-newtask {
+  margin-right: 8px;
+  padding: 4px 12px;
+  font-size: 12.5px;
 }
 
 /* centre */
@@ -1953,88 +2231,319 @@ input.field {
   bottom: 0;
 }
 
-/* right column: windows */
+/* Right of the centre: columns of panels (panels.tsx, docs/ui.md "Panels"). A column has its width; the panels of
+   a column share its height; each panel scrolls its own body. */
 .ws-right {
   border-left: 1px solid var(--ws-line);
   background: var(--ws-bg);
   min-width: 0;
   min-height: 0;
-  overflow-y: auto;
-  padding: 10px;
-  display: grid;
-  gap: 10px;
-  align-content: start;
+  display: flex;
+  overflow: hidden;
+}
+.ws-pcol {
+  position: relative;
+  flex: none;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.ws-pcol + .ws-pcol {
+  border-left: 1px solid var(--ws-line);
 }
 .ws-win {
-  border: 1px solid var(--ws-line-2);
-  border-radius: 10px;
-  background: var(--ws-bg);
   min-width: 0;
-}
-.ws-wbar {
+  min-height: 0;
   display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 7px 10px;
+  flex-direction: column;
+  background: var(--ws-bg);
+}
+.ws-win.dragging {
+  opacity: 0.45;
+}
+.ws-pbar {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  min-height: 36px;
+  padding: 6px 8px 0;
+  background: var(--ws-side);
   border-bottom: 1px solid var(--ws-line);
   font-size: 12.5px;
+  cursor: grab;
+  user-select: none;
+  touch-action: none;
 }
-.ws-win.folded .ws-wbar {
-  border-bottom: 0;
+body.ws-moving,
+body.ws-moving * {
+  cursor: grabbing;
+}
+.ws-pgrip {
+  color: var(--ws-faint);
+  padding-bottom: 7px;
+  flex: none;
 }
 .ws-wk {
   color: var(--ws-muted);
+  padding-bottom: 7px;
+  flex: none;
+}
+.ws-ptabs {
+  display: flex;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+}
+.ws-ptab {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 180px;
+  border: 1px solid transparent;
+  border-bottom: 0;
+  border-radius: 7px 7px 0 0;
+  margin-bottom: -1px;
+}
+.ws-ptab.on {
+  background: var(--ws-bg);
+  border-color: var(--ws-line);
+}
+.ws-ptab-t {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border: 0;
+  background: none;
+  padding: 4px 8px 6px;
+  font: inherit;
+  font-size: 13px;
+  color: var(--ws-muted);
+  cursor: pointer;
+}
+.ws-ptab.on .ws-ptab-t {
+  color: var(--ws-ink);
+  font-weight: 500;
+}
+.ws-ptab-t:hover {
+  color: var(--ws-ink);
+}
+.ws-ptx,
+.ws-wx {
+  border: 0;
+  background: none;
+  padding: 0 4px;
+  color: var(--ws-faint);
+  line-height: 1;
+  cursor: pointer;
+}
+.ws-ptx {
+  font-size: 13px;
+  padding-bottom: 2px;
+}
+.ws-wx {
+  font-size: 16px;
+  padding-bottom: 8px;
+  flex: none;
+}
+.ws-ptx:hover,
+.ws-wx:hover {
+  color: var(--ws-ink);
+}
+/* The line under the bar: the ‹ back of a tab that went deeper, and the title of what it shows. */
+.ws-phead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  padding: 5px 12px;
+  border-bottom: 1px solid var(--ws-line);
+  font-size: 12.5px;
+}
+.ws-pback {
+  flex: none;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 6px;
+  background: none;
+  padding: 1px 8px;
+  font: inherit;
+  color: var(--ws-muted);
+  cursor: pointer;
+}
+.ws-pback:hover {
+  color: var(--ws-ink);
 }
 .ws-wt {
   flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-weight: 500;
   font-size: 13px;
 }
-.ws-wtog,
-.ws-wx {
-  border: 0;
-  background: none;
-  padding: 0 2px;
-  color: var(--ws-muted);
-  font-size: 13px;
-  line-height: 1;
-  cursor: pointer;
-}
-.ws-wx {
-  font-size: 16px;
-}
-.ws-wtog:hover,
-.ws-wx:hover {
-  color: var(--ws-ink);
-}
 .ws-wbody {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
   padding: 10px 12px 14px;
 }
-
-/* A narrower window keeps the windows beside the place, with narrower columns; only below 1000 px do they lie
-   over the centre. */
-@media (max-width: 1280px) {
-  .ws {
-    grid-template-columns: 220px minmax(0, 1fr) 340px;
-  }
-  .ws.no-right {
-    grid-template-columns: 220px minmax(0, 1fr);
-  }
+/* A column of more than two panels shows one at a time; the switcher on top picks it. */
+.ws-pswitch {
+  display: flex;
+  gap: 4px;
+  padding: 6px;
+  background: var(--ws-side);
+  border-bottom: 1px solid var(--ws-line);
+  overflow-x: auto;
+  flex: none;
 }
+.ws-pswitch button {
+  border: 1px solid var(--ws-line-2);
+  background: none;
+  color: var(--ws-muted);
+  border-radius: 7px;
+  padding: 2px 10px;
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.ws-pswitch button.on {
+  color: var(--ws-ink);
+  background: var(--ws-hover);
+  border-color: var(--ws-faint);
+}
+/* The edges a person drags: the left edge of a column, and the line between two panels of a stack. */
+.ws-colgrip,
+.ws-rowgrip {
+  border: 0;
+  padding: 0;
+  background: none;
+  z-index: 6;
+  touch-action: none;
+}
+.ws-colgrip {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -4px;
+  width: 8px;
+  cursor: col-resize;
+}
+.ws-rowgrip {
+  flex: none;
+  height: 9px;
+  margin: -4px 0;
+  position: relative;
+  cursor: row-resize;
+}
+.ws-rowgrip + .ws-win {
+  border-top: 1px solid var(--ws-line);
+}
+.ws-colgrip::after,
+.ws-rowgrip::after {
+  content: "";
+  position: absolute;
+  background: transparent;
+  transition: background 0.12s;
+}
+.ws-colgrip::after {
+  top: 0;
+  bottom: 0;
+  left: 3px;
+  width: 2px;
+}
+.ws-rowgrip::after {
+  left: 0;
+  right: 0;
+  top: 4px;
+  height: 1px;
+}
+.ws-colgrip:hover::after,
+.ws-rowgrip:hover::after,
+.ws-colgrip:focus-visible::after,
+.ws-rowgrip:focus-visible::after {
+  background: var(--ws-faint);
+}
+body.ws-resizing-rows {
+  cursor: row-resize;
+  user-select: none;
+}
+/* While a panel is dragged: where it would land, and its name beside the pointer. */
+.ws-dropmark {
+  position: fixed;
+  z-index: 80;
+  pointer-events: none;
+  border: 2px solid var(--ws-accent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--ws-accent) 16%, transparent);
+}
+.ws-pghost {
+  position: fixed;
+  left: -999px;
+  z-index: 90;
+  pointer-events: none;
+  padding: 4px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--ws-accent);
+  background: var(--ws-sunk);
+  color: var(--ws-ink);
+  font-size: 12px;
+  box-shadow: var(--ws-shadow);
+}
+/* A file's window: its name and counts on the bar, the file below, scrolling inside past most of a screen. */
+.ws-win.file .ws-wt {
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+  min-width: 0;
+}
+.ws-wfile {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-family: var(--mono);
+  font-size: 12.5px;
+}
+.ws-wfile-body {
+  padding: 0;
+}
+/* An attachment at an earlier version: said at the top of its window, with the way to the latest. */
+.ws-older {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 12px;
+  font-size: 13px;
+  color: var(--ws-ink);
+  background: var(--ws-wait-soft);
+  border-bottom: 1px solid var(--ws-line);
+}
+
+/* Below 1000 px the panels lie over the centre. */
 @media (max-width: 1000px) {
   .ws,
   .ws.no-right {
-    grid-template-columns: 220px minmax(0, 1fr);
+    grid-template-columns: var(--ws-left-w, 256px) minmax(0, 1fr);
   }
   .ws-right {
     position: absolute;
     top: 0;
     right: 0;
     bottom: 0;
-    width: min(360px, 92%);
+    max-width: 92%;
     z-index: 20;
     box-shadow: var(--ws-shadow);
   }
@@ -2060,12 +2569,10 @@ body:has(.ws) {
   --ws-mgr-soft: #f1ebfb;
   --ws-wait-soft: #fbf1e1;
 }
-@media (prefers-color-scheme: dark) {
-  .ws {
-    --ws-run-soft: #1f2640;
-    --ws-mgr-soft: #2a2340;
-    --ws-wait-soft: #33281a;
-  }
+:root[data-theme="dark"] .ws {
+  --ws-run-soft: #1f2640;
+  --ws-mgr-soft: #2a2340;
+  --ws-wait-soft: #33281a;
 }
 .ws-home {
   display: flex;
@@ -2083,18 +2590,53 @@ body:has(.ws) {
   overscroll-behavior: contain;
   padding: 16px 20px;
 }
+/* A plugin source that does not work: one line per project above the board, with a link to its settings. */
+.ws-plugin-banners {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+.ws-plugin-banner {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin: 0;
+  padding: 7px 10px;
+  border-radius: 6px;
+  background: var(--ws-wait-soft);
+  color: var(--ws-wait);
+  font-size: 12px;
+}
+.ws-plugin-banner > span {
+  flex: 1;
+  min-width: 0;
+}
+.ws-plugin-banner > a {
+  flex: none;
+  color: inherit;
+  font-weight: 600;
+}
 .ws-board {
   display: grid;
-  grid-template-columns: repeat(5, minmax(170px, 1fr));
-  gap: 14px;
+  max-width: 100%;
+  /* A column is no wider than a card should be: a long title wraps instead of widening the board. The columns narrow
+     with the room left beside the run's window, and the board scrolls inside its area only below their least width. */
+  grid-template-columns: repeat(5, minmax(112px, 260px));
+  gap: 10px;
   align-items: start;
-  min-width: max-content;
+  min-width: min-content;
 }
 .ws-col {
   display: grid;
   gap: 8px;
   align-content: start;
-  min-width: 170px;
+  min-width: 0;
+}
+/* Nothing of a column paints over the next one: a collapsed column's strip never covers a neighbour's text. */
+.ws-col > * {
+  min-width: 0;
+  max-width: 100%;
 }
 .ws-col h4 {
   margin: 0;
@@ -2104,6 +2646,72 @@ body:has(.ws) {
   display: flex;
   gap: 8px;
   padding: 0 2px 2px;
+}
+.ws-qhead {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  min-height: 24px;
+  padding: 0 2px;
+  font-size: 12px;
+}
+/* Why the queue holds is read in full: it wraps rather than being cut mid-word. */
+.ws-qhead > span {
+  flex: 1;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: break-word;
+  line-height: 1.35;
+}
+.ws-qwhy {
+  color: var(--ws-muted);
+}
+.ws-qhead.stopped .ws-qwhy {
+  color: var(--ws-wait);
+}
+.ws-qmore {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  white-space: normal;
+  overflow-wrap: break-word;
+  line-height: 1.35;
+}
+.ws-qmore:hover {
+  text-decoration: underline;
+}
+.ws-qlist {
+  list-style: none;
+  margin: 0;
+  padding: 0 2px 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+}
+.ws-qlist li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.ws-qlist li > span {
+  flex: 1;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: break-word;
+}
+.ws-qbtn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  font-size: 12px;
 }
 .ws-card {
   position: relative;
@@ -2135,6 +2743,7 @@ body:has(.ws) {
   font-size: 13.5px;
   font-weight: 500;
   line-height: 1.35;
+  overflow-wrap: anywhere;
 }
 .ws-foot {
   display: flex;
@@ -2167,6 +2776,19 @@ body:has(.ws) {
 }
 .ws-pill.p-done {
   color: var(--ws-done);
+}
+.ws-pill.p-failed {
+  color: var(--ws-fail);
+}
+.ws-pill.p-canceled {
+  color: var(--ws-faint);
+}
+/* A failed run, or a run whose agent ended outside a wait: red, as a failed run is drawn elsewhere. */
+.ws-pill.err {
+  color: var(--bad);
+}
+.ws-card.err {
+  border-left: 3px solid var(--bad);
 }
 
 .ws-composer {
@@ -2239,11 +2861,13 @@ body:has(.ws) {
 .ws-cbox textarea {
   border: 0;
   padding: 4px 0;
+  overflow-y: hidden;
   resize: none;
   background: none;
   color: var(--ws-ink);
   font: inherit;
   font-size: 14.5px;
+  line-height: 1.45;
 }
 .ws-cbox textarea:focus-visible {
   outline: none;
@@ -2303,6 +2927,13 @@ body:has(.ws) {
 .ws-pill.p-task-done {
   color: var(--ws-done);
 }
+.ws-tp-approve {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+}
 .ws-tp-wait {
   margin: 0;
   border: 1px solid var(--ws-wait);
@@ -2359,6 +2990,52 @@ body:has(.ws) {
   font-size: 13px;
   display: grid;
   gap: 2px;
+}
+/* What kodel wrote on the task for a run: a grey line, not a person's comment. */
+.ws-tp-sys {
+  font-size: 12px;
+  color: var(--ws-faint);
+}
+/* The latest run, under the Open that leads to it; the earlier ones fold into one quiet line. */
+.ws-tp-latest {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  font-size: 12.5px;
+  min-width: 0;
+  margin-top: -6px;
+}
+.ws-tp-latest .ws-t {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ws-tp-earlier {
+  display: grid;
+  gap: 2px;
+  margin-top: -6px;
+}
+.ws-tp-fold {
+  justify-self: start;
+  border: 0;
+  background: none;
+  padding: 2px 0;
+  font: inherit;
+  font-size: 12px;
+  color: var(--ws-faint);
+  cursor: pointer;
+}
+.ws-tp-fold:hover {
+  color: var(--ws-muted);
+}
+.ws-tp-earlier .ws-tp-run {
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 12.5px;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
 }
 .ws-bad {
   color: var(--ws-fail);
@@ -2424,8 +3101,66 @@ body:has(.ws) {
   border-radius: 2px;
   transform: rotate(45deg);
 }
-.ws-dot.d-mgr.d-off {
+.ws-dot.d-mgr.d-off,
+.ws-dot.d-run.d-off {
   background: var(--ws-faint);
+}
+/* The agent is in a turn. */
+/* The last line of a conversation while the agent works: dots that move, what it does, and for how long. */
+.ws-working {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 6px 2px;
+  font-size: 12.5px;
+  color: var(--ws-muted);
+}
+.ws-working-dots {
+  display: inline-flex;
+  gap: 3px;
+  flex: none;
+}
+.ws-working-dots i {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+  animation: ws-working-dot 1.2s ease-in-out infinite;
+}
+.ws-working-dots i:nth-child(2) {
+  animation-delay: 0.15s;
+}
+.ws-working-dots i:nth-child(3) {
+  animation-delay: 0.3s;
+}
+@keyframes ws-working-dot {
+  0%,
+  60%,
+  100% {
+    opacity: 0.25;
+    transform: translateY(0);
+  }
+  30% {
+    opacity: 1;
+    transform: translateY(-2px);
+  }
+}
+.ws-working-tool {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono);
+  color: var(--ws-faint);
+}
+.ws-working-time {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+  color: var(--ws-faint);
+}
+.ws-dot.d-busy {
+  animation: pulse 1.2s ease-in-out infinite;
 }
 .ws-mgr .ws-head .ws-dot {
   flex: none;
@@ -2464,9 +3199,7214 @@ body:has(.ws) {
   font-size: 12.5px;
   color: var(--ws-muted);
 }
-.ws-ended {
-  text-align: center;
-  padding: 14px;
-  border-top: 1px solid var(--ws-line);
+
+/* The voice of the node's managers in its settings (voice-settings.tsx): one card a provider. */
+.ws-vs .ws-cfg-head {
+  position: relative;
+}
+.ws-vs-add {
+  position: relative;
+}
+.ws-vs-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  z-index: 20;
+  width: 240px;
+  display: grid;
+  padding: 4px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 10px;
+  background: var(--ws-bg);
+  box-shadow: var(--ws-shadow);
+}
+.ws-vs-menu.to-right {
+  right: 0;
+}
+.ws-vs-menu.to-left {
+  left: 0;
+}
+.ws-vs-menu button {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.ws-vs-menu button:hover:not(:disabled) {
+  background: var(--ws-hover);
+}
+.ws-vs-menu button:disabled {
+  cursor: default;
+  color: var(--ws-muted);
+}
+.ws-vs-menu small {
+  flex: none;
+  color: var(--ws-faint);
+  white-space: nowrap;
+}
+.ws-vs-empty {
+  margin: 12px 0;
+  padding: 16px;
+  border: 1px dashed var(--ws-line-2);
+  border-radius: 10px;
+  font-size: 13px;
+}
+.ws-vs-cards {
+  display: grid;
+  gap: 10px;
+  margin: 12px 0;
+}
+.ws-vs-card {
+  display: grid;
+  gap: 12px;
+  padding: 14px 16px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 10px;
+  background: var(--ws-bg);
+  font-size: 13px;
+}
+.ws-vs-folded {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 16px;
+  font: inherit;
+  font-size: 13px;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.ws-vs-folded:hover {
+  border-color: var(--ws-faint);
+}
+.ws-vs-chev {
+  color: var(--ws-muted);
+  font-size: 16px;
+}
+.ws-vs-top {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.ws-vs-top b,
+.ws-vs-folded b {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ws-ink);
+}
+.ws-vs .ws-cn-badge.t-fail {
+  color: var(--ws-fail);
+}
+.ws-vs-tag {
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--ws-sunk);
+  font-size: 11.5px;
+  color: var(--ws-muted);
+}
+.ws-vs-problem {
   margin: 0;
+}
+.ws-vs-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 16px;
+}
+.ws-vs-field {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+.ws-vs-lab {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ws-ink);
+}
+.ws-vs-link {
+  margin-left: auto;
+  font-weight: 400;
+  color: var(--ws-muted);
+  text-decoration: underline;
+}
+.ws-vs-pair {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.ws-vs-pair > .ws-picker,
+.ws-vs-pair > .ws-ap-input {
+  flex: 1;
+  min-width: 0;
+}
+.ws-vs-field .ws-picker,
+.ws-vs-field .ws-picker-btn,
+.ws-vs-field .ws-ap-input,
+.ws-vs-default .ws-picker,
+.ws-vs-default .ws-picker-btn {
+  display: flex;
+  width: 100%;
+}
+.ws-vs-default .ws-srow-val > .ws-picker {
+  flex: 1;
+}
+.ws-vs-unit {
+  color: var(--ws-muted);
+  font-size: 14px;
+}
+.ws-vs-play {
+  flex: none;
+  min-width: 30px;
+}
+.ws-vs-mask {
+  color: var(--ws-muted);
+  font-family: var(--mono);
+  letter-spacing: 0.04em;
+}
+.ws-vs-err {
+  font-size: 12.5px;
+}
+.ws-vs-more {
+  justify-self: start;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 0 0;
+  border: 0;
+  border-top: 1px solid var(--ws-line);
+  background: none;
+  width: 100%;
+  font: inherit;
+  font-size: 13px;
+  color: var(--ws-muted);
+  cursor: pointer;
+}
+.ws-vs-groups {
+  display: grid;
+  gap: 10px;
+}
+.ws-vs-group {
+  display: grid;
+  gap: 10px;
+  padding: 10px 12px 12px;
+  border: 1px solid var(--ws-line);
+  border-radius: 8px;
+}
+.ws-vs-group-h {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--ws-muted);
+}
+.ws-vs-switchrow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ws-vs-hint {
+  margin: 0;
+  color: var(--ws-muted);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.ws-vs-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ws-btn.ws-vs-remove {
+  color: var(--ws-fail);
+  border-color: var(--ws-fail);
+}
+.ws-btn.ws-vs-danger,
+.ws-btn.ws-vs-danger:hover {
+  background: var(--ws-fail);
+  border-color: var(--ws-fail);
+  color: #fff;
+}
+.ws-vs-default,
+.ws-vs-device {
+  border-bottom: 0;
+}
+@media (max-width: 640px) {
+  .ws-vs-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* The microphone in a manager's message field (voice.tsx), and what it says when voice is not set up. */
+.ws-mic {
+  position: relative;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: 1px solid var(--ws-ink);
+  background: var(--ws-ink);
+  color: var(--ws-bg);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  padding: 0;
+}
+.ws-mic:hover {
+  border-color: var(--ws-faint);
+}
+.ws-mic.on {
+  background: var(--ws-done);
+  border-color: var(--ws-done);
+  color: #fff;
+}
+.ws-mic.off {
+  background: var(--ws-bg);
+  border-color: var(--ws-line-2);
+  color: var(--ws-faint);
+}
+.ws-mic svg {
+  width: 15px;
+  height: 15px;
+}
+.ws-mic-pop {
+  position: absolute;
+  right: -8px;
+  bottom: calc(100% + 10px);
+  z-index: 30;
+  width: 280px;
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 10px;
+  background: var(--ws-bg);
+  box-shadow: var(--ws-shadow);
+  font-size: 13px;
+  text-align: left;
+  cursor: default;
+}
+.ws-mic-pop p {
+  margin: 0;
+  color: var(--ws-muted);
+}
+.ws-mic-pop-acts {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ws-mic-pop-acts .ws-btn:last-child {
+  margin-left: auto;
+  border-color: transparent;
+  color: var(--ws-muted);
+}
+/* A message the voice passed to the manager. */
+.ws-msg-from {
+  display: block;
+  font-size: 11px;
+  color: var(--ws-muted);
+  margin-bottom: 2px;
+}
+
+/* The talk with the voice (voice.tsx): a panel between the feed and the message field, that moves the feed up. */
+.ws-vp-wrap {
+  flex: none;
+  padding: 8px 20px 0;
+}
+.ws-vp,
+.ws-vp-strip {
+  max-width: 760px;
+  margin: 0 auto;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 14px;
+  background: var(--ws-bg);
+}
+.ws-vp {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.ws-vp-grip {
+  flex: none;
+  height: 12px;
+  display: grid;
+  place-items: center;
+  cursor: ns-resize;
+  touch-action: none;
+}
+.ws-vp-grip::after {
+  content: "";
+  width: 36px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--ws-line-2);
+}
+.ws-vp-grip:hover::after,
+.ws-vp-grip:focus-visible::after {
+  background: var(--ws-faint);
+}
+.ws-vp-grip:focus-visible {
+  outline: none;
+}
+.ws-vp-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px 6px;
+  border-bottom: 1px solid var(--ws-line);
+  font-size: 13px;
+}
+.ws-vp-head b {
+  color: var(--ws-ink);
+}
+.ws-vp-icon {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--ws-muted);
+  padding: 0;
+  cursor: pointer;
+}
+.ws-vp-icon svg {
+  width: 14px;
+  height: 14px;
+}
+.ws-vp-icon:hover {
+  background: var(--ws-hover);
+}
+.ws-vp-icon:hover {
+  color: var(--ws-ink);
+}
+.ws-vp-feed {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 13.5px;
+}
+.ws-vp-person {
+  align-self: flex-end;
+  max-width: 85%;
+  background: var(--ws-sunk);
+  border-radius: 12px;
+  padding: 6px 10px;
+  white-space: pre-wrap;
+}
+.ws-vp-voice {
+  align-self: flex-start;
+  max-width: 90%;
+  white-space: pre-wrap;
+}
+.ws-vp-cut {
+  color: var(--ws-muted);
+}
+.ws-vp-cut em {
+  font-size: 12px;
+}
+.ws-vp-live {
+  color: var(--ws-muted);
+  font-style: italic;
+}
+.ws-vp-person.ws-vp-live {
+  background: none;
+}
+.ws-vp-tool {
+  align-self: flex-start;
+  max-width: 100%;
+  border: 1px solid var(--ws-line);
+  border-radius: 8px;
+  padding: 3px 9px;
+  font-size: 12.5px;
+  color: var(--ws-muted);
+}
+.ws-vp-tool summary {
+  cursor: pointer;
+  list-style: none;
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.ws-vp-tool summary::-webkit-details-marker {
+  display: none;
+}
+.ws-vp-tool b {
+  color: var(--ws-ink);
+  font-weight: 600;
+}
+.ws-vp-tool.t-failed b {
+  color: var(--ws-fail);
+}
+.ws-vp-tool p {
+  margin: 6px 0 2px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ws-vp-sep {
+  align-self: stretch;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--ws-muted);
+}
+.ws-vp-sep::before,
+.ws-vp-sep::after {
+  content: "";
+  flex: 1;
+  border-top: 1px solid var(--ws-line);
+}
+.ws-vp-empty {
+  margin: auto;
+  color: var(--ws-muted);
+  font-size: 13px;
+}
+.ws-vp-ctl {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 10px;
+  border-top: 1px solid var(--ws-line);
+  background: var(--ws-sunk);
+  font-size: 13px;
+}
+.ws-vp-strip {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 6px 5px 10px;
+  font-size: 13px;
+}
+.ws-vp-orb {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--ws-faint);
+  transition:
+    background 0.2s,
+    box-shadow 0.2s;
+}
+.ws-vp-orb.s-listening {
+  background: var(--ws-done);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--ws-done) 20%, transparent);
+}
+.ws-vp-orb.s-speaking,
+.ws-vp-orb.s-asking,
+.ws-vp-orb.s-checking {
+  background: var(--ws-run);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--ws-run) 20%, transparent);
+}
+.ws-vp-orb.s-paused,
+.ws-vp-orb.s-muted {
+  background: var(--ws-wait);
+}
+.ws-vp-orb.s-error {
+  background: var(--ws-fail);
+}
+.ws-vp-orb.s-connecting,
+.ws-vp-orb.s-asking,
+.ws-vp-orb.s-checking {
+  animation: ws-vp-pulse 1.2s ease-in-out infinite;
+}
+@keyframes ws-vp-pulse {
+  50% {
+    opacity: 0.45;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ws-vp-orb {
+    animation: none !important;
+  }
+}
+.ws-vp-state {
+  font-weight: 600;
+  color: var(--ws-ink);
+  white-space: nowrap;
+}
+.ws-vp-meta {
+  color: var(--ws-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.ws-vp-rec {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  color: var(--ws-fail);
+}
+.ws-vp-rec::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ws-fail);
+}
+.ws-vp-btn {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: 1px solid var(--ws-line-2);
+  background: var(--ws-bg);
+  color: var(--ws-ink);
+  display: grid;
+  place-items: center;
+  padding: 0;
+  cursor: pointer;
+}
+.ws-vp-btn svg {
+  width: 14px;
+  height: 14px;
+}
+.ws-vp-btn[aria-pressed="true"] {
+  background: var(--ws-wait);
+  border-color: var(--ws-wait);
+  color: #fff;
+}
+.ws-vp-btn.end {
+  background: var(--ws-fail);
+  border-color: var(--ws-fail);
+  color: #fff;
+}
+.ws-vp-ban {
+  margin: 8px 12px;
+  padding: 9px 12px;
+  border: 1px solid var(--ws-wait);
+  border-radius: 10px;
+  background: var(--ws-wait-soft);
+  font-size: 13px;
+  display: grid;
+  gap: 8px;
+}
+.ws-vp-ban.bad {
+  border-color: var(--ws-fail);
+  background: color-mix(in srgb, var(--ws-fail) 10%, var(--ws-bg));
+}
+.ws-vp-ban-acts {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Acting on a task from the workspace (start.tsx): the buttons on a card and in a task's window. */
+.ws-btn {
+  border: 1px solid var(--ws-line-2);
+  background: var(--ws-bg);
+  color: var(--ws-ink);
+  border-radius: 999px;
+  padding: 2px 10px;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  /* A pill keeps its words on one line: a narrow row wraps the buttons, not their words. */
+  white-space: nowrap;
+}
+.ws-btn:hover {
+  border-color: var(--ws-faint);
+}
+.ws-btn.primary {
+  background: var(--ws-ink);
+  color: var(--ws-bg);
+  border-color: var(--ws-ink);
+}
+.ws-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+/* "Publish to…" on a task (publish.tsx): the source to publish to, then the two buttons. */
+.publish {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.publish select {
+  font: inherit;
+  font-size: 12px;
+  border-radius: 6px;
+  padding: 1px 4px;
+  border: 1px solid var(--ws-line-2, currentColor);
+  background: transparent;
+  color: inherit;
+}
+.ws-cacts {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  padding: 0 10px 9px;
+  margin-top: -4px;
+}
+.ws-tp-say {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+}
+.ws-tp-say textarea {
+  width: 100%;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 8px;
+  padding: 6px 8px;
+  font: inherit;
+  font-size: 13px;
+  background: var(--ws-bg);
+  color: var(--ws-ink);
+  resize: vertical;
+}
+.ws-tp-say .ws-btn {
+  justify-self: end;
+}
+
+/* The board as a list (home.tsx): one row per card, grouped by column. */
+.ws-list {
+  display: grid;
+  gap: 2px;
+  max-width: 980px;
+  container: ws-list / inline-size;
+}
+.ws-lgrp {
+  font-size: 12.5px;
+  color: var(--ws-muted);
+  font-weight: 500;
+  padding: 14px 2px 6px;
+  display: flex;
+  gap: 8px;
+}
+.ws-lrow {
+  display: grid;
+  grid-template-columns: 7px minmax(0, 1fr) auto auto;
+  gap: 12px;
+  align-items: center;
+  padding: 7px 8px;
+  border-bottom: 1px solid var(--ws-line);
+}
+.ws-lrow:hover {
+  background: var(--ws-side);
+}
+.ws-lrow .ws-cmain {
+  padding: 0;
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  min-width: 0;
+}
+.ws-lrow .ws-ct {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+/* The key and the project keep their words whole; the title gives way first. */
+.ws-lrow .ws-cmain > .ws-mono,
+.ws-lrow .ws-cmain > .ws-faint {
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+/* The row's own dot says the state: the pill keeps its words, not a second dot. */
+.ws-lrow .ws-pill {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: block;
+}
+.ws-lrow .ws-pill::before {
+  display: none;
+}
+/* A narrow centre (a window open beside it): the state goes under the title, the project goes. */
+@container ws-list (max-width: 520px) {
+  .ws-lrow {
+    grid-template-columns: 7px minmax(0, 1fr) auto;
+    row-gap: 2px;
+  }
+  .ws-lrow .ws-dot {
+    grid-row: 1 / span 2;
+    align-self: start;
+    margin-top: 6px;
+  }
+  .ws-lrow .ws-pill {
+    grid-column: 2;
+    grid-row: 2;
+  }
+  .ws-lrow > :last-child {
+    grid-column: 3;
+    grid-row: 1 / span 2;
+  }
+  .ws-lrow .ws-cmain > .ws-faint:not(.ws-mono) {
+    display: none;
+  }
+}
+.ws-lrow .ws-cacts {
+  padding: 0;
+  margin: 0;
+}
+.ws-dot.d-waiting {
+  background: var(--ws-wait);
+}
+.ws-dot.d-running {
+  background: var(--ws-run);
+}
+.ws-dot.d-queue {
+  box-shadow: inset 0 0 0 1.5px var(--ws-faint);
+}
+.ws-dot.d-backlog {
+  background: var(--ws-line-2);
+}
+
+/* Adding a project (add-project.tsx): centred in the workspace, and alone on a node with no project yet. */
+.ws-solo {
+  min-height: 100vh;
+  background: var(--ws-bg);
+  color: var(--ws-ink);
+}
+.ws-ap-place {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 100%;
+  padding: 48px 24px;
+}
+/* A project the node cannot open, opened from the left column (add-project.tsx). */
+.ws-broken {
+  box-sizing: border-box;
+  width: min(600px, 100%);
+  display: grid;
+  gap: 12px;
+}
+.ws-broken h1 {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 600;
+}
+.ws-broken p {
+  margin: 0;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.ws-broken-error {
+  color: #d9534f;
+}
+.ws-broken-rm {
+  padding: 6px 14px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.ws-broken-rm:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+/* The node of the window, top right of a screen with no left column (node-switch.tsx). */
+.ws-nodeswitch {
+  position: fixed;
+  top: 12px;
+  right: 16px;
+  z-index: 40;
+}
+.ws-nodeswitch-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 10px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 999px;
+  background: var(--ws-side);
+  color: var(--ws-ink);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.ws-nodeswitch-btn:hover {
+  border-color: var(--ws-faint);
+}
+.ws-nodeswitch-btn svg {
+  color: var(--ws-faint);
+}
+.ws-nodeswitch-list {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  width: 260px;
+  padding: 6px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 10px;
+  background: var(--ws-side);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
+  font-size: 13px;
+}
+.ws-solo-foot {
+  margin-top: 18px;
+  text-align: center;
+}
+.ws-ap {
+  display: grid;
+  gap: 18px;
+  width: min(600px, 100%);
+}
+.ws-ap[data-choices="3"] {
+  width: min(880px, 100%);
+}
+.ws-ap-top {
+  display: grid;
+  gap: 6px;
+  text-align: center;
+}
+.ws-ap h1 {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+.ws-ap p {
+  margin: 0;
+}
+.ws-ap-choices {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+  margin-top: 6px;
+}
+.ws-ap-choice {
+  display: grid;
+  justify-items: start;
+  align-content: start;
+  gap: 6px;
+  min-height: 150px;
+  text-align: left;
+  padding: 18px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 14px;
+  background: var(--ws-side);
+  color: var(--ws-ink);
+  font: inherit;
+  cursor: pointer;
+  transition:
+    border-color 0.12s,
+    background 0.12s,
+    transform 0.12s;
+}
+.ws-ap-choice:hover {
+  border-color: var(--ws-faint);
+  background: var(--ws-hover);
+  transform: translateY(-1px);
+}
+.ws-ap-choice:focus-visible {
+  outline: 2px solid var(--ws-ink);
+  outline-offset: 2px;
+}
+.ws-ap-choice b {
+  font-size: 14.5px;
+}
+.ws-ap-icon {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  margin-bottom: 6px;
+  border-radius: 10px;
+  background: var(--ws-bg);
+  border: 1px solid var(--ws-line);
+  color: var(--ws-ink);
+}
+/* The frame of the form while the node says which tab comes first: empty, the height of the shortest form. */
+.ws-ap-loading {
+  min-height: 132px;
+}
+.ws-ap-form {
+  display: grid;
+  gap: 14px;
+  padding: 20px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 14px;
+  background: var(--ws-side);
+}
+.ws-ap-field {
+  display: grid;
+  gap: 6px;
+}
+.ws-ap-lbl {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ws-muted);
+}
+.ws-ap-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.ws-ap-input {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 9px;
+  background: var(--ws-bg);
+  color: var(--ws-ink);
+  font-size: 13px;
+}
+.ws-ap-input:focus {
+  outline: none;
+  border-color: var(--ws-faint);
+}
+.ws-ap-check {
+  display: grid;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: var(--ws-bg);
+  border: 1px solid var(--ws-line);
+}
+.ws-ap-acts {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+.ws-ap-acts .ws-btn {
+  padding: 6px 16px;
+  font-size: 13px;
+  text-decoration: none;
+}
+.ws-ap-row .ws-btn {
+  padding: 7px 14px;
+  font-size: 13px;
+}
+.ws-ap-status {
+  text-align: center;
+}
+/* The clone form (add-project.tsx): where the repository comes from, and the account's repositories to pick. */
+.ws-ap-seg {
+  justify-self: start;
+}
+.ws-ap-repos {
+  display: grid;
+  max-height: 260px;
+  overflow-y: auto;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 9px;
+  background: var(--ws-bg);
+}
+.ws-ap-repos > p {
+  padding: 10px 12px;
+}
+.ws-ap-repo {
+  display: grid;
+  gap: 2px;
+  padding: 8px 12px;
+  border: 0;
+  border-bottom: 1px solid var(--ws-line);
+  background: none;
+  color: var(--ws-ink);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.ws-ap-repo:last-child {
+  border-bottom: 0;
+}
+.ws-ap-repo:hover {
+  background: var(--ws-hover);
+}
+.ws-ap-repo[aria-selected="true"] {
+  background: var(--ws-sunk);
+  box-shadow: inset 2px 0 0 var(--ws-ink);
+}
+.ws-ap-repo .ws-faint {
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ws-ap-repo-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 500;
+}
+.ws-ap-repo-tag {
+  padding: 0 6px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 6px;
+  color: var(--ws-muted);
+  font-size: 11px;
+  font-weight: 400;
+}
+/* The node's settings (node-settings.tsx): the projects folder; the GitHub sign-in and its code (github-sign-in.tsx). */
+.ws-ns-row {
+  margin: 8px 0 4px;
+}
+.ws-gh-flow {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+}
+/* In the node's settings the code is what the person waits on: one card in the middle, the code large in it. */
+.ws-cfg-main .ws-gh-flow {
+  gap: 14px;
+  justify-items: center;
+  width: min(100%, 440px);
+  margin: 32px auto;
+  padding: 28px 24px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 10px;
+  background: var(--ws-bg);
+  text-align: center;
+}
+.ws-cfg-main .ws-gh-coderow,
+.ws-cfg-main .ws-gh-acts {
+  justify-content: center;
+}
+.ws-gh-code {
+  padding: 8px 18px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 9px;
+  background: var(--ws-bg);
+  font-size: 22px;
+  letter-spacing: 0.12em;
+}
+.ws-gh-acts {
+  display: flex;
+  gap: 8px;
+}
+.ws-gh-sign {
+  display: grid;
+  gap: 8px;
+}
+.ws-gh-sign p {
+  margin: 0;
+}
+.ws-gh-coderow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.ws-gh-acts .ws-btn {
+  text-decoration: none;
+}
+.ws-gh-flow p a {
+  color: var(--ws-ink);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.ws-projmenu .ws-projadd {
+  margin-bottom: 4px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--ws-line);
+  border-radius: 6px 6px 0 0;
+  color: var(--ws-muted);
+}
+.ws-projmenu .ws-projadd:hover {
+  color: var(--ws-ink);
+}
+/* The settings of a project (settings.tsx): the whole centre, one compact row per setting. */
+.ws-set-place {
+  overflow: auto;
+}
+.ws-set {
+  display: grid;
+  align-content: start;
+  gap: 18px;
+  padding: 22px 28px 40px;
+}
+.ws-set-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--ws-line);
+}
+.ws-set-head h1 {
+  margin: 0 0 4px;
+  font-size: 17px;
+  font-weight: 600;
+}
+.ws-set-head p {
+  margin: 0;
+  font-size: 12.5px;
+}
+/* Remove from the node: a quiet row, then the question in place. */
+.ws-set-remove-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 10px 0;
+  font-size: 13px;
+}
+.ws-set-remove-row p,
+.ws-set-confirm p {
+  margin: 0;
+}
+.ws-set-confirm {
+  display: grid;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 10px;
+  font-size: 13px;
+}
+.ws-set-confirm .ws-set-acts {
+  justify-content: flex-end;
+}
+/* The files are deleted too: the box says so in the colour of a failure. */
+.ws-set-confirm.files {
+  border-color: var(--ws-fail);
+}
+.ws-set-files {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  cursor: pointer;
+}
+.ws-set-files input {
+  flex: none;
+  width: auto;
+  margin: 0;
+}
+.ws-set-path {
+  font-family: var(--mono);
+  font-size: 12px;
+  word-break: break-all;
+}
+.ws-set-acts {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 12.5px;
+}
+.ws-set-acts .ws-btn {
+  padding: 6px 16px;
+  font-size: 13px;
+}
+.ws-set-sec {
+  display: grid;
+}
+/* A heading over several sections of a settings screen (the node's: its readiness, this app). */
+.ws-set-h.ws-rd-title {
+  margin-top: 8px;
+  font-size: 14px;
+  text-transform: none;
+  letter-spacing: 0;
+  color: var(--ws-ink);
+}
+.ws-rd-lead {
+  margin: -4px 0 4px;
+}
+.ws-set-h {
+  margin: 0 0 4px;
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--ws-muted);
+}
+.ws-srow {
+  display: grid;
+  grid-template-columns: minmax(160px, 260px) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--ws-line);
+  font-size: 13px;
+}
+.ws-srow-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+}
+.ws-srow-val {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  min-height: 30px;
+}
+/* A secret's row: what is known of it on one line, the change of it on the next, each kept together. */
+.ws-srow-val.ws-srow-stack {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+.ws-srow-facts,
+.ws-srow-edit {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  min-height: 30px;
+}
+.ws-srow-facts label {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+.ws-srow-facts label input {
+  margin: 0;
+}
+.ws-srow-edit {
+  gap: 8px;
+}
+.ws-srow-edit .ws-ap-input {
+  flex: 1 1 140px;
+  min-width: 0;
+  max-width: 220px;
+}
+.ws-set-note {
+  font-size: 12px;
+}
+.ws-set-note code {
+  font-size: 11.5px;
+}
+.ws-set-short {
+  flex: none;
+  width: 140px;
+  padding: 5px 10px;
+}
+.ws-set-sources {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.ws-info {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  border: 1px solid var(--ws-faint);
+  border-radius: 50%;
+  color: var(--ws-faint);
+  font-size: 9.5px;
+  font-weight: 700;
+  font-style: italic;
+  font-family: Georgia, serif;
+  cursor: help;
+}
+.ws-info:hover,
+.ws-info:focus-visible {
+  color: var(--ws-ink);
+  border-color: var(--ws-ink);
+  outline: none;
+}
+.ws-info:hover::after,
+.ws-info:focus-visible::after {
+  content: attr(data-tip);
+  position: absolute;
+  left: -8px;
+  top: calc(100% + 6px);
+  z-index: 20;
+  width: max-content;
+  max-width: 300px;
+  white-space: pre-line;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--ws-line-2);
+  background: var(--ws-bg);
+  box-shadow: var(--ws-shadow);
+  color: var(--ws-ink);
+  font-family: var(--sans);
+  font-size: 12px;
+  font-weight: 400;
+  font-style: normal;
+  line-height: 1.4;
+  text-align: left;
+}
+/* The readiness of the node (readiness.tsx): the rows of the settings, a dot a state, what to do under the value. */
+.ws-rd-ok {
+  color: var(--ok);
+  font-weight: 600;
+}
+#ws-rd-verdict,
+#ws-rd-again {
+  white-space: nowrap;
+}
+.ws-rd-row {
+  padding: 6px 0;
+}
+.ws-rd-row .ws-srow-name,
+.ws-rd-val {
+  min-height: 24px;
+}
+.ws-rd-row .ws-srow-name .ws-dot {
+  flex: none;
+}
+.ws-rd-row code {
+  font-size: 11.5px;
+}
+.ws-dot.d-none {
+  background: var(--ws-faint);
+}
+.ws-rd-val {
+  display: grid;
+  gap: 2px;
+  align-content: center;
+  min-width: 0;
+}
+.ws-rd-found {
+  overflow-wrap: anywhere;
+}
+.ws-rd-fix {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.ws-rd-fix::before {
+  content: "→ ";
+}
+/* Two or three choices side by side, one of them on. */
+.ws-seg {
+  margin: 0;
+  min-width: 0;
+  display: inline-flex;
+  padding: 2px;
+  gap: 2px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 8px;
+  background: var(--ws-bg);
+}
+.ws-seg button {
+  border: 0;
+  background: none;
+  color: var(--ws-muted);
+  font: inherit;
+  font-size: 12.5px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.ws-seg button:hover {
+  color: var(--ws-ink);
+}
+.ws-seg button[aria-pressed="true"] {
+  background: var(--ws-sunk);
+  color: var(--ws-ink);
+  font-weight: 500;
+}
+
+/* The drop-down of the screens (picker.tsx). */
+.ws-picker {
+  position: relative;
+  display: inline-block;
+  min-width: 0;
+}
+.ws-picker-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  min-width: 120px;
+  justify-content: space-between;
+  padding: 5px 10px;
+  border: 1px solid var(--ws-line-2, var(--line));
+  border-radius: 8px;
+  background: var(--ws-bg, var(--band));
+  color: var(--ws-ink, var(--text));
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.ws-picker-btn:hover:not(:disabled),
+.ws-picker-btn[aria-expanded="true"] {
+  border-color: var(--ws-faint, var(--muted));
+}
+.ws-picker-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.ws-picker-btn svg {
+  flex: none;
+  color: var(--ws-muted, var(--muted));
+}
+.ws-picker-val {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ws-picker-list {
+  position: absolute;
+  left: 0;
+  top: calc(100% + 4px);
+  z-index: 30;
+  min-width: 100%;
+  width: max-content;
+  max-width: 360px;
+  max-height: 280px;
+  overflow: auto;
+  display: grid;
+  gap: 1px;
+  padding: 4px;
+  border: 1px solid var(--ws-line-2, var(--line));
+  border-radius: 10px;
+  background: var(--ws-bg, var(--band));
+  box-shadow: var(--ws-shadow, 0 8px 24px rgb(0 0 0 / 0.35));
+}
+.ws-picker-list.up {
+  top: auto;
+  bottom: calc(100% + 4px);
+}
+.ws-picker-list button {
+  display: grid;
+  gap: 2px;
+  text-align: left;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--ws-ink, var(--text));
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.ws-picker-list button.on {
+  background: var(--ws-sunk, var(--line));
+}
+.ws-picker-list button[aria-selected="true"] .ws-picker-lbl {
+  font-weight: 600;
+}
+.ws-picker-find {
+  position: sticky;
+  top: -4px;
+  z-index: 1;
+  margin: -4px -4px 4px;
+  padding: 8px 12px;
+  border: 0;
+  border-bottom: 1px solid var(--ws-line-2, var(--line));
+  border-radius: 10px 10px 0 0;
+  background: var(--ws-bg, var(--band));
+  color: var(--ws-ink, var(--text));
+  font: inherit;
+  font-size: 13px;
+  outline: none;
+}
+.ws-picker-none {
+  padding: 6px 10px;
+  font-size: 12.5px;
+  color: var(--ws-muted, var(--muted));
+}
+.ws-picker-note {
+  font-size: 11.5px;
+  color: var(--ws-muted, var(--muted));
+  white-space: normal;
+}
+/* A picker in the place of a small select: as small as it was. */
+.ws-opt.ws-picker {
+  border: 0;
+  padding: 0;
+  background: none;
+}
+.ws-opt .ws-picker-btn {
+  min-width: 0;
+  padding: 3px 8px;
+  border-radius: 7px;
+  font-size: 12.5px;
+}
+.field.ws-picker,
+.field.ws-picker .ws-picker-btn {
+  width: 100%;
+}
+.project-pick.ws-picker .ws-picker-btn {
+  min-width: 0;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--muted);
+}
+
+/* The model of a session, in its header (conversation.tsx). */
+.ws-model {
+  max-width: 180px;
+}
+
+/* A new task (task-new.tsx): the card of the screen that adds a project, a little wider. */
+.ws-ap.ws-tn {
+  width: min(560px, 100%);
+  gap: 16px;
+}
+.ws-tn-body {
+  resize: vertical;
+  min-height: 120px;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.ws-tn .ws-picker {
+  justify-self: start;
+}
+.ws-tn .ws-seg {
+  justify-self: start;
+}
+.ws-tn-note {
+  font-size: 11.5px;
+}
+.ws-tn-btns {
+  display: flex;
+  gap: 8px;
+}
+.ws-tn .ws-ap-acts {
+  align-items: center;
+}
+
+/* The task screen of a run (task-feed.tsx): one feed of cards in the centre; the run's panel is a window. */
+.tf {
+  --tf-done-soft: #e5f3ea;
+  --tf-fail-soft: #fbe9e4;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+:root[data-theme="dark"] .tf {
+  --tf-done-soft: #1a2e22;
+  --tf-fail-soft: #3a211c;
+}
+.tf-head {
+  flex: none;
+  gap: 8px;
+  flex-wrap: nowrap;
+  min-width: 0;
+}
+.tf-head h1 {
+  flex: 0 1 auto;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.tf-key {
+  flex: none;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--ws-faint);
+  white-space: nowrap;
+}
+.tf-small {
+  font-size: 12px;
+}
+.tf-head .tf-sub {
+  flex: 0 3 auto;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* The header's toggles: an icon (the technical details) and the Run window's button; never broken over lines. */
+.tf-hbtn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  padding: 4px 8px;
+  line-height: 1;
+}
+.tf-empty {
+  padding: 24px 20px;
+}
+.tf-mono {
+  font-family: var(--mono);
+  font-size: 12px;
+}
+.tf-feed {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 18px 0 12px;
+}
+.tf-col {
+  max-width: 780px;
+  margin: 0 auto;
+  padding: 0 22px;
+  display: grid;
+  gap: 8px;
+}
+/* Below the feed, over its last lines: shown when the person scrolled up and something came below. */
+.tf-follow-at {
+  position: relative;
+  height: 0;
+  display: flex;
+  justify-content: center;
+}
+.tf-follow {
+  position: absolute;
+  bottom: 10px;
+  z-index: 2;
+  padding: 5px 12px;
+  border: 1px solid var(--ws-line);
+  border-radius: 99px;
+  background: var(--ws-bg);
+  color: var(--ws-ink);
+  font-size: 12.5px;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 12%);
+  cursor: pointer;
+}
+.tf-follow:hover {
+  background: var(--ws-side);
+}
+.tf-dock {
+  padding-top: 10px;
+}
+.tf-dock .ws-comp {
+  max-width: 736px;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+/* The lines of the feed. */
+.tf-msg {
+  font-size: 14px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.tf-msg .md code,
+.tf-sum .md code {
+  font-size: 12.5px;
+  background: var(--ws-sunk);
+}
+/* A link in the agent's words reads as one: the workspace draws its own links without a line. */
+.tf-msg .md a:not(.md-id) {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.tf-msg .md pre {
+  font-size: 12px;
+  background: var(--ws-sunk);
+}
+.tf-msg.you {
+  justify-self: end;
+  max-width: 80%;
+  background: var(--ws-sunk);
+  padding: 8px 12px;
+  border-radius: 12px 12px 4px 12px;
+  white-space: pre-wrap;
+}
+.tf-msg.you.queued {
+  opacity: 0.6;
+}
+/* What the person asked, the first message of a run's feed: the title, then the body. */
+.tf-msg.tf-ask {
+  display: grid;
+  gap: 4px;
+  white-space: normal;
+}
+.tf-ask .tf-key {
+  justify-self: start;
+}
+/* Not `.live`: that is the page's 6 px dot, and it squeezed the words to a letter a line. */
+.tf-msg.tf-live {
+  color: var(--ws-muted);
+}
+.tf-tool {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  min-width: 0;
+  font-size: 12.5px;
+  color: var(--ws-muted);
+}
+.tf-tool .t {
+  flex: none;
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--ws-ink);
+}
+.tf-tool .o {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tf-tool .tf-args {
+  flex: 1 1 auto;
+  white-space: normal;
+}
+.tf-tool .tf-args > summary {
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tf-tool .tf-args[open] {
+  flex: 1;
+}
+.tf-tool .tf-args > pre {
+  margin: 4px 0 0;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 240px;
+  overflow: auto;
+  color: var(--ws-ink);
+}
+.tf-tool .x {
+  flex: 0 1 auto;
+  max-width: 45%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ws-faint);
+}
+.tf-tool.faint {
+  color: var(--ws-faint);
+}
+.tf-tool.bad,
+.tf-tool.bad .x,
+.tf-bad {
+  color: var(--ws-fail);
+}
+.tf-sys {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  font-size: 12px;
+  color: var(--ws-faint);
+  padding: 2px 0;
+}
+.tf-sys::before,
+.tf-sys::after {
+  content: "";
+  height: 1px;
+  background: var(--ws-line);
+  flex: 1;
+}
+.tf-tech {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--ws-faint);
+}
+.tf-typing {
+  display: inline-flex;
+  gap: 3px;
+  align-items: center;
+}
+.tf-typing i {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--ws-run);
+  opacity: 0.4;
+  animation: tf-blink 1s infinite;
+}
+.tf-typing i:nth-child(2) {
+  animation-delay: 0.15s;
+}
+.tf-typing i:nth-child(3) {
+  animation-delay: 0.3s;
+}
+@keyframes tf-blink {
+  50% {
+    opacity: 1;
+  }
+}
+
+/* A card: one attempt of one step, whoever holds it; its border says how it stands. */
+.tf-card {
+  border: 1px solid var(--ws-line-2);
+  border-radius: 12px;
+  background: var(--ws-bg);
+  overflow: hidden;
+  scroll-margin-top: 12px;
+}
+.tf-card.running {
+  border-color: color-mix(in srgb, var(--ws-run) 55%, var(--ws-line-2));
+}
+.tf-card.waiting {
+  border-color: color-mix(in srgb, var(--ws-wait) 60%, var(--ws-line-2));
+}
+.tf-card.failed {
+  border-color: color-mix(in srgb, var(--ws-fail) 55%, var(--ws-line-2));
+}
+.tf-ch {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  background: none;
+  border: 0;
+  padding: 9px 12px;
+  text-align: left;
+  white-space: nowrap;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+.tf-ch:hover {
+  background: var(--ws-hover);
+}
+.tf-chev {
+  color: var(--ws-faint);
+  font-size: 10px;
+  width: 10px;
+  transition: transform 0.15s;
+}
+.tf-card.open .tf-chev {
+  transform: rotate(90deg);
+}
+.tf-st {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 10px;
+  line-height: 1;
+  flex: none;
+  background: var(--ws-sunk);
+  color: var(--ws-faint);
+}
+.tf-st.passed,
+.tf-st.approved {
+  background: var(--tf-done-soft);
+  color: var(--ws-done);
+}
+.tf-st.running {
+  background: var(--ws-run-soft);
+  color: var(--ws-run);
+}
+.tf-st.failed,
+.tf-st.rejected {
+  background: var(--tf-fail-soft);
+  color: var(--ws-fail);
+}
+.tf-st.waiting {
+  background: var(--ws-wait-soft);
+  color: var(--ws-wait);
+}
+.tf-name {
+  font-weight: 500;
+  font-size: 13.5px;
+}
+.tf-holder {
+  font-size: 11px;
+  color: var(--ws-muted);
+  border: 1px solid var(--ws-line-2);
+  border-radius: 999px;
+  padding: 0 7px;
+}
+.tf-att {
+  color: var(--ws-faint);
+  font-size: 12px;
+}
+.tf-meta {
+  margin-left: auto;
+  display: flex;
+  gap: 12px;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 12px;
+  color: var(--ws-muted);
+}
+.tf-meta .art {
+  color: var(--ws-accent);
+}
+.tf-cb {
+  display: grid;
+  gap: 10px;
+  padding: 10px 14px 12px 40px;
+  border-top: 1px solid var(--ws-line);
+  min-width: 0;
+}
+.tf-cb.chat {
+  gap: 8px;
+}
+.tf-sum {
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.tf-decision {
+  font-size: 13px;
+}
+.tf-decision q {
+  color: var(--ws-muted);
+  font-style: italic;
+}
+.tf-metrics {
+  display: flex;
+  gap: 14px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--ws-muted);
+}
+.tf-metrics:empty {
+  display: none;
+}
+.tf-metrics b {
+  color: var(--ws-ink);
+  font-weight: 500;
+}
+.tf-arts {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.tf-art {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 6px;
+  padding: 1px 7px;
+  color: var(--ws-accent);
+}
+.tf-logh {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ws-muted);
+}
+/* A finished attempt's log reads like the feed: inline, full height, the type of the card that runs. */
+.tf-log {
+  display: grid;
+  gap: 8px;
+  align-content: start;
+  min-width: 0;
+}
+.tf-result {
+  display: grid;
+  gap: 4px;
+  border-top: 1px solid var(--ws-line);
+  padding-top: 8px;
+  min-width: 0;
+}
+.tf-note-of {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.tf-note-from {
+  font-size: 12px;
+  color: var(--ws-muted);
+}
+.tf-out {
+  margin: 0;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  line-height: 1.5;
+  max-height: 220px;
+  overflow: auto;
+  white-space: pre;
+  color: var(--ws-muted);
+  background: var(--ws-side);
+  border: 1px solid var(--ws-line);
+  border-radius: 8px;
+  padding: 8px 10px;
+}
+.tf-deep {
+  display: flex;
+  gap: 14px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--ws-faint);
+}
+.tf-deep:empty {
+  display: none;
+}
+.ws .tf-deep a {
+  color: var(--ws-muted);
+  border-bottom: 1px dotted var(--ws-line-2);
+}
+.ws .tf-deep a:hover {
+  color: var(--ws-ink);
+}
+.tf-flash,
+[data-flash] {
+  animation: tf-flash 1.2s ease;
+}
+@keyframes tf-flash {
+  0% {
+    box-shadow: 0 0 0 2px var(--ws-run);
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
+/* What waits for the person, pinned above the composer: a gate, or an agent that stopped. */
+.tf-pin {
+  border: 1px solid var(--ws-wait);
+  background: var(--ws-wait-soft);
+  border-radius: 12px;
+  padding: 10px 12px;
+  display: grid;
+  gap: 8px;
+}
+.tf-pin.err {
+  border-color: var(--ws-fail);
+  background: var(--tf-fail-soft);
+}
+/* A run changed outside kodel: the state as it reads now, before the person accepts it. */
+.tf-hand-edit {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+.tf-hand-edit p {
+  margin: 0;
+}
+.tf-hand-edit-state {
+  max-height: 240px;
+  overflow: auto;
+}
+.tf-hand-edit-note {
+  font: inherit;
+  font-size: 13px;
+  padding: 4px 8px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 8px;
+  background: var(--ws-bg);
+  color: var(--ws-ink);
+}
+.tf-pin-top {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  font-size: 13px;
+  min-width: 0;
+}
+.tf-pin-top b {
+  font-weight: 600;
+}
+.tf-pin-why {
+  font-size: 12.5px;
+  color: var(--ws-muted);
+  overflow-wrap: anywhere;
+}
+.tf-pin-q {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 12.5px;
+}
+.tf-gclist {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+/* Send back or Approve, confirmed: the gate's comments, an overall comment and the question. */
+.tf-pin-confirm {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.tf-pin-confirm .tf-gclist {
+  max-height: 34vh;
+  overflow-y: auto;
+}
+.tf-pin-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ws-muted);
+}
+.tf-pin-sure {
+  margin-right: auto;
+  font-size: 13px;
+  font-weight: 600;
+}
+.tf-pin-acts {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+  align-items: center;
+  flex-wrap: wrap;
+}
+/* Pills on one line each: a narrow column wraps the row of buttons, never the words of a button. */
+.tf-pin-acts .ws-btn,
+.tf-racts .ws-btn {
+  flex: none;
+  font-size: 12.5px;
+  padding: 4px 12px;
+  white-space: nowrap;
+}
+.tf-pin {
+  min-width: 0;
+  width: 100%;
+  box-sizing: border-box;
+}
+/* The gate that waits, pinned as one bar: its name on the left, the decision on the right. */
+.tf-pin.gate {
+  padding: 6px 8px 6px 12px;
+  gap: 6px;
+}
+.tf-pin-bar {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  min-width: 0;
+  min-height: 28px;
+}
+.tf-pin-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tf-pin-name b {
+  font-weight: 600;
+}
+.tf-pin-bar .tf-pin-acts {
+  flex: none;
+  flex-wrap: nowrap;
+  gap: 6px;
+}
+.tf-note {
+  margin-right: auto;
+  font-size: 12px;
+  color: var(--ws-muted);
+}
+.tf-pin-text,
+.tf-cancel textarea {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 8px;
+  padding: 6px 8px;
+  font: inherit;
+  font-size: 13px;
+  background: var(--ws-bg);
+  color: var(--ws-ink);
+  resize: vertical;
+}
+/* A question a step asks the person (TASK-F8Y4): the message, the questions one at a time, a summary and a reply. */
+.tf-question {
+  max-height: 60vh;
+  overflow-y: auto;
+}
+.tf-q-message {
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.tf-q-list {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+.tf-q-item {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.tf-q-text {
+  padding: 0;
+  font-size: 13px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.tf-q-options {
+  display: grid;
+  gap: 4px;
+}
+.tf-q-option {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  margin: 0;
+  padding: 6px 10px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 8px;
+  background: var(--ws-bg);
+  font-size: 13px;
+  cursor: pointer;
+}
+.tf-q-option.on {
+  border-color: var(--ws-accent);
+  background: color-mix(in srgb, var(--ws-accent) 7%, var(--ws-bg));
+}
+.tf-q-option input {
+  flex: none;
+  width: auto;
+  margin: 3px 0 0;
+  padding: 0;
+}
+.tf-q-option > span {
+  display: grid;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+}
+.tf-q-label {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  flex-wrap: wrap;
+  color: var(--ws-ink);
+}
+.tf-q-rec {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ws-accent);
+}
+.tf-q-leads {
+  font-size: 12.5px;
+  color: var(--ws-muted);
+  overflow-wrap: anywhere;
+}
+.tf-q-tabs {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.tf-q-tab,
+.tf-q-arrow {
+  min-width: 28px;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 6px;
+  background: var(--ws-bg);
+  color: var(--ws-ink);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.tf-q-arrow {
+  border-color: transparent;
+  background: transparent;
+  font-size: 16px;
+  line-height: 1;
+}
+.tf-q-tab.done {
+  border-color: color-mix(in srgb, var(--ws-accent) 45%, var(--ws-line-2));
+  color: var(--ws-accent);
+}
+.tf-q-tab.on {
+  border-color: var(--ws-accent);
+  background: var(--ws-accent);
+  color: var(--ws-bg);
+}
+.tf-q-tab:disabled,
+.tf-q-arrow:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+.tf-q-count {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--ws-muted);
+}
+/* Send stays in sight however long the question: the bar sticks to the bottom of the pin as it scrolls. */
+.tf-question > .tf-pin-acts {
+  position: sticky;
+  bottom: -10px;
+  margin: 0 -12px -10px;
+  padding: 8px 12px 10px;
+  background: linear-gradient(var(--ws-wait-soft), var(--ws-wait-soft)), var(--ws-bg);
+  border-top: 1px solid var(--ws-line-2);
+}
+.tf-q-option.other textarea {
+  margin-top: 4px;
+}
+.tf-q-summary {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.tf-q-sumrow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 12px;
+  align-items: baseline;
+  width: 100%;
+  padding: 4px 10px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 8px;
+  background: var(--ws-bg);
+  text-align: left;
+  font-size: 13px;
+  cursor: pointer;
+}
+.tf-q-sumq {
+  color: var(--ws-muted);
+  overflow-wrap: anywhere;
+}
+.tf-q-suma {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  flex-wrap: wrap;
+  color: var(--ws-ink);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.tf-q-suma.recommended {
+  font-weight: 400;
+}
+.tf-q-error {
+  font-size: 13px;
+  color: var(--ws-fail);
+  overflow-wrap: anywhere;
+}
+.ws-btn.danger {
+  color: var(--ws-fail);
+}
+/* A step that cannot be undone (Remove and delete files): filled, not only coloured. */
+.ws-btn.danger.solid {
+  background: var(--ws-fail);
+  border-color: var(--ws-fail);
+  color: var(--ws-bg);
+  font-weight: 600;
+}
+.ws-btn:disabled:hover {
+  border-color: var(--ws-line-2);
+}
+.tf-cbox textarea:disabled {
+  cursor: default;
+}
+
+/* The run's panel. */
+/* The run's panel, the body of a Run panel right of the centre (`.ws-win`); the panel scrolls it. */
+.tf-panel {
+  display: grid;
+  gap: 16px;
+  align-content: start;
+  min-width: 0;
+  font-size: 13px;
+}
+.tf-phead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+}
+.tf-pad {
+  margin: 0;
+}
+.tf-pstate {
+  color: var(--ws-muted);
+}
+.tf-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ws-faint);
+}
+.tf-dot.run {
+  background: var(--ws-run);
+}
+.tf-dot.wait {
+  background: var(--ws-wait);
+}
+.tf-dot.fail {
+  background: var(--ws-fail);
+}
+.tf-dot.done {
+  background: var(--ws-done);
+}
+.tf-sec h3 {
+  margin: 0 0 6px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--ws-faint);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.tf-rail {
+  display: grid;
+  position: relative;
+}
+.tf-rail::before {
+  content: "";
+  position: absolute;
+  left: 11px;
+  top: 12px;
+  bottom: 12px;
+  width: 1px;
+  background: var(--ws-line-2);
+}
+.tf-ri {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+  padding: 4px;
+  border-radius: 6px;
+  font: inherit;
+  font-size: 13px;
+  color: inherit;
+  background: none;
+  border: 0;
+  text-align: left;
+  position: relative;
+  cursor: pointer;
+}
+.tf-ri:hover:not(:disabled) {
+  background: var(--ws-hover);
+}
+.tf-ri .tf-st {
+  position: relative;
+  z-index: 1;
+  box-shadow: 0 0 0 2px var(--ws-bg);
+}
+.tf-ri .n {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tf-ri .n small {
+  color: var(--ws-faint);
+  font-size: 11.5px;
+}
+.tf-ri .m {
+  font-size: 11.5px;
+  color: var(--ws-faint);
+  white-space: nowrap;
+}
+.tf-ri.cur {
+  background: var(--ws-run-soft);
+}
+.tf-ri.todo {
+  color: var(--ws-faint);
+  cursor: default;
+}
+.tf-files {
+  display: grid;
+  gap: 1px;
+  font-size: 12.5px;
+}
+/* A changed file: one line, its path and its counts; a press opens it in a window on the right. */
+.tf-file {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  width: 100%;
+  min-width: 0;
+  margin: 0 -6px;
+  padding: 2px 6px;
+  box-sizing: content-box;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.tf-file:hover {
+  background: var(--ws-hover);
+}
+.tf-file .p {
+  font-family: var(--mono);
+  font-size: 12px;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tf-file .a,
+.tf-fh .a,
+.ws-wt .a {
+  color: var(--ws-done);
+  font-size: 11.5px;
+}
+.tf-file .d,
+.tf-fh .d,
+.ws-wt .d {
+  color: var(--ws-fail);
+  font-size: 11.5px;
+}
+.tf-file .l {
+  color: var(--ws-faint);
+  font-size: 11.5px;
+}
+.tf-fh {
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+}
+button.tf-art {
+  background: none;
+  font: inherit;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+button.tf-art:hover {
+  background: var(--ws-hover);
+  border-color: var(--ws-accent);
+}
+.tf-review {
+  display: grid;
+  gap: 6px;
+  margin-top: 6px;
+  min-width: 0;
+}
+.tf-rh {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ws-muted);
+}
+.tf-code {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.tf-code-pr {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.tf-code-tag {
+  font-size: 11px;
+  padding: 0 5px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  color: var(--muted);
+}
+.tf-code-tag.bad {
+  color: var(--bad);
+  border-color: var(--bad);
+}
+.tf-code-moved {
+  margin: 0;
+  color: var(--wait);
+}
+.tf-code-checks {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 2px;
+}
+.tf-code-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.tf-code-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--faint);
+}
+.tf-code-check.failed .tf-code-dot {
+  background: var(--bad);
+}
+.tf-code-check.running .tf-code-dot {
+  background: var(--run);
+}
+.tf-code-check.passed .tf-code-dot {
+  background: var(--ok);
+}
+.tf-gcomments {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.tf-gcomment {
+  display: grid;
+  gap: 2px;
+  width: 100%;
+  min-width: 0;
+  padding: 5px 8px;
+  border: 1px solid var(--ws-line);
+  border-left: 3px solid var(--ws-wait);
+  border-radius: 6px;
+  background: var(--ws-bg);
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.tf-gcomment:hover {
+  background: var(--ws-hover);
+}
+.tf-gcomment.draft {
+  border-left-style: dashed;
+}
+/* A comment on the whole gate opens no file. */
+.tf-gcomment.whole {
+  cursor: default;
+}
+.tf-gcomment.whole:hover {
+  background: var(--ws-bg);
+}
+/* A comment of the confirmation with its ×, which takes it out of the gate. */
+.tf-gcrow {
+  position: relative;
+  min-width: 0;
+}
+.tf-gcrow .tf-gcomment {
+  padding-right: 28px;
+}
+.tf-gc-x {
+  position: absolute;
+  top: 3px;
+  right: 4px;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--ws-muted);
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+}
+.tf-gc-x:hover:not(:disabled) {
+  background: var(--ws-hover);
+  color: var(--ws-ink);
+}
+/* A comment on the whole gate, added in the confirmation: the field and its button on one line. */
+.tf-gc-add {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  min-width: 0;
+}
+.tf-gc-add .tf-pin-text {
+  flex: 1;
+  min-width: 0;
+}
+.tf-gc-add .ws-btn {
+  flex: none;
+  font-size: 12.5px;
+  padding: 4px 12px;
+  white-space: nowrap;
+}
+.tf-gc-top {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  min-width: 0;
+}
+.tf-gc-at {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--ws-muted);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tf-gc-draft {
+  flex: none;
+  font-size: 11px;
+  color: var(--ws-faint);
+  border: 1px solid var(--ws-line-2);
+  border-radius: 8px;
+  padding: 0 6px;
+}
+.tf-gc-mark {
+  flex: none;
+  font-size: 11px;
+  border: 1px solid currentColor;
+  border-radius: 8px;
+  padding: 0 6px;
+}
+.tf-gc-mark.m-changed {
+  color: var(--ws-done);
+}
+.tf-gc-mark.m-unchanged {
+  color: var(--ws-wait);
+}
+.tf-gprev-all {
+  margin: 0;
+  font-size: 13px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.tf-gsent {
+  margin-top: 6px;
+}
+.tf-gc-quote {
+  font-size: 12px;
+  font-style: italic;
+  color: var(--ws-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tf-gc-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.tf-words {
+  font-size: 13px;
+  border-left: 3px solid var(--ws-wait);
+  padding-left: 10px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.tf-words.cut .tf-words-text {
+  max-height: 11.5em;
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(to bottom, #000 70%, transparent);
+  mask-image: linear-gradient(to bottom, #000 70%, transparent);
+}
+.tf-words .md > :first-child {
+  margin-top: 0;
+}
+.tf-words .md > :last-child {
+  margin-bottom: 0;
+}
+.tf-more {
+  justify-self: start;
+  border: 0;
+  background: none;
+  padding: 2px 0;
+  font: inherit;
+  font-size: 12px;
+  color: var(--ws-accent);
+  cursor: pointer;
+}
+.tf-bar {
+  height: 6px;
+  border-radius: 3px;
+  background: var(--ws-sunk);
+  display: flex;
+  overflow: hidden;
+}
+.tf-bar i {
+  display: block;
+  min-width: 2px;
+}
+.tf-legend {
+  display: flex;
+  gap: 4px 10px;
+  font-size: 11.5px;
+  color: var(--ws-muted);
+  flex-wrap: wrap;
+  margin-top: 6px;
+}
+.tf-legend span::before {
+  content: "";
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  margin-right: 4px;
+  background: var(--c);
+}
+.tf-kv {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 4px 12px;
+  font-size: 12.5px;
+  margin-top: 8px;
+}
+.tf-kv > span:nth-child(odd) {
+  color: var(--ws-faint);
+}
+.tf-kv > span {
+  overflow-wrap: anywhere;
+}
+.tf-racts {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.tf-cancel {
+  display: grid;
+  gap: 8px;
+  margin-top: 10px;
+}
+.tf-cancel p {
+  margin: 0;
+  color: var(--ws-muted);
+}
+
+/* A run's card on the board: its status opens the run's panel, Open its feed. */
+.ws-cfoot {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px 9px 12px;
+  margin-top: -4px;
+}
+.ws .ws-cstat:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+/* A file of a run in its window (viewer.tsx): the review of a gate is done here, on selected text. */
+.rv-count {
+  flex: none;
+  font-size: 11px;
+  font-weight: 600;
+  color: #fff;
+  background: var(--ws-wait);
+  border-radius: 8px;
+  padding: 0 6px;
+}
+.rv-pad {
+  padding: 12px 16px;
+}
+.rv-file {
+  min-width: 0;
+}
+.rv-fhead {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 8px 16px;
+  background: var(--ws-bg);
+  border-bottom: 1px solid var(--ws-line);
+  min-width: 0;
+}
+.rv-fpath {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rv-fhead .tf-fh {
+  width: auto;
+  flex: none;
+  gap: 6px;
+}
+.rv-modes {
+  display: inline-flex;
+  gap: 4px;
+  flex: none;
+}
+.rv-modes .ws-chip {
+  font-size: 12px;
+  padding: 2px 8px;
+}
+.rv-since {
+  padding: 6px 16px 0;
+}
+.rv-fcomments {
+  padding: 6px 16px;
+  display: grid;
+  gap: 6px;
+}
+.rv-link {
+  justify-self: start;
+  border: 0;
+  background: none;
+  padding: 0;
+  font: inherit;
+  font-size: 12px;
+  color: var(--ws-accent);
+  cursor: pointer;
+}
+.rv-link:hover {
+  text-decoration: underline;
+}
+.rv-md {
+  padding: 4px 16px 16px 0;
+}
+.rv-block {
+  display: grid;
+  grid-template-columns: 4.6em minmax(0, 1fr);
+  border-radius: 4px;
+}
+.rv-block.add {
+  background: var(--add-bg);
+}
+/* A place with a comment: a bar at its side, the quoted words marked; a press shows the comments. */
+.rv-block.noted,
+.rv-row.noted {
+  box-shadow: inset 3px 0 0 var(--ws-wait);
+  cursor: pointer;
+}
+::highlight(kodel-comment) {
+  background-color: color-mix(in srgb, var(--ws-wait) 32%, transparent);
+}
+.rv-block .md {
+  padding: 2px 0;
+  min-width: 0;
+}
+.rv-no {
+  padding: 0 8px 0 0;
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: inherit;
+  color: var(--ws-faint);
+  text-align: right;
+  user-select: none;
+  align-self: start;
+}
+/*
+ * Where a comment can be made, a line's number starts one: a comment mark shows left of the number while the line is
+ * under the pointer, and the number stays.
+ */
+.can-comment .rv-no:not(.off) {
+  cursor: pointer;
+  position: relative;
+}
+.can-comment .rv-block:hover > .rv-no:not(.off)::before,
+.can-comment .rv-row:hover > .rv-no:not(.off)::before {
+  content: "";
+  position: absolute;
+  left: 4px;
+  top: 50%;
+  width: 14px;
+  height: 14px;
+  margin-top: -7px;
+  background: var(--ws-faint);
+  -webkit-mask:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M2 3.5A1.5 1.5 0 0 1 3.5 2h9A1.5 1.5 0 0 1 14 3.5v6a1.5 1.5 0 0 1-1.5 1.5H7l-3 3v-3h-.5A1.5 1.5 0 0 1 2 9.5z'/%3E%3C/svg%3E")
+    center / contain no-repeat;
+  mask:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M2 3.5A1.5 1.5 0 0 1 3.5 2h9A1.5 1.5 0 0 1 14 3.5v6a1.5 1.5 0 0 1-1.5 1.5H7l-3 3v-3h-.5A1.5 1.5 0 0 1 2 9.5z'/%3E%3C/svg%3E")
+    center / contain no-repeat;
+}
+.can-comment .rv-no:not(.off):hover {
+  color: var(--ws-accent);
+}
+.can-comment .rv-no:not(.off):hover::before {
+  background: var(--ws-accent);
+}
+.can-comment .rv-block:hover > .rv-no:not(.off)::before {
+  top: 6px;
+  margin-top: 0;
+}
+.rv-block .rv-no {
+  padding-top: 4px;
+}
+.rv-code .d-sign {
+  user-select: none;
+}
+.rv-code {
+  border-top: 0;
+}
+.rv-row {
+  display: grid;
+  grid-template-columns: 4.6em 1.4em minmax(0, 1fr);
+}
+.rv-gap {
+  padding: 2px 16px 2px 4.6em;
+  color: var(--ws-faint);
+  background: var(--hunk);
+  font-size: 12px;
+}
+.rv-comment,
+.rv-edit {
+  border: 1px solid var(--ws-line);
+  border-left: 3px solid var(--ws-wait);
+  border-radius: 6px;
+  background: var(--ws-bg);
+  padding: 6px 10px;
+  display: grid;
+  gap: 4px;
+  font-size: 13px;
+}
+.rv-edit {
+  border-left-color: var(--ws-accent);
+}
+.rv-comment.sent {
+  opacity: 0.75;
+}
+.rv-comment-top,
+.rv-edit-top {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.rv-ref {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--ws-muted);
+}
+.rv-comment-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.rv-quote {
+  font-size: 12px;
+  font-style: italic;
+  color: var(--ws-muted);
+  overflow-wrap: anywhere;
+}
+/* What a selection shows: a Comment button by it, and the editor it opens; a press on a mark shows the comments. */
+.rv-fbody {
+  position: relative;
+}
+.rv-selbtn {
+  position: absolute;
+  z-index: 3;
+  padding: 2px 10px;
+  font-size: 12px;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 18%);
+}
+.rv-pop {
+  position: absolute;
+  z-index: 3;
+  width: calc(100% - 8px);
+  display: grid;
+  gap: 6px;
+  padding: 6px;
+  border: 1px solid var(--ws-line);
+  border-radius: 8px;
+  background: var(--ws-bg);
+  box-shadow: 0 6px 24px rgb(0 0 0 / 18%);
+  font-family: var(--sans);
+}
+.rv-pop .rv-edit,
+.rv-pop .rv-comment {
+  border-top: 0;
+  border-right: 0;
+  border-bottom: 0;
+  border-radius: 0;
+}
+.ws-win.file .ws-wt .rv-count {
+  align-self: center;
+}
+/* The viewer in a file's window (file-window.tsx): the narrow column keeps tighter margins. */
+.ws-wfile-body .rv-fhead {
+  padding: 6px 12px;
+}
+.ws-wfile-body .rv-since {
+  padding: 6px 12px 0;
+}
+.ws-wfile-body .rv-md {
+  padding: 4px 12px 12px 0;
+}
+/* Code in the narrow window keeps its lines whole and scrolls sideways, as an editor does. */
+.ws-wfile-body .rv-code {
+  overflow-x: auto;
+}
+.ws-wfile-body .rv-code .rv-row {
+  width: max-content;
+  min-width: 100%;
+}
+.ws-wfile-body .rv-code .d-code {
+  white-space: pre;
+}
+
+/* An empty column of the board: a strip with its name written down the side. */
+.ws-col.empty {
+  min-width: 0;
+  border-radius: 8px;
+  background: var(--ws-sunk);
+  padding: 8px 0;
+  justify-items: center;
+}
+.ws-col.empty h4 {
+  writing-mode: vertical-rl;
+  padding: 0;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+/* A link of the workspace is clicked, never dragged: WebKit would drag it as a link (a "+" cursor, its text as a ghost). */
+.ws a,
+.ws img {
+  -webkit-user-drag: none;
+}
+
+/* ── pipelines (`pipelines.tsx`) ─────────────────────────────────────────── */
+.pl-place {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+.pl-scroll {
+  flex: 1;
+  overflow: auto;
+  min-height: 0;
+}
+.pl-col {
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 18px 24px 40px;
+}
+.pl-col.narrow {
+  max-width: 640px;
+}
+.pl-hbtn {
+  padding: 4px 12px;
+  font-size: 12.5px;
+}
+.pl-file {
+  font-size: 12px;
+}
+.pl-h {
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ws-muted);
+  margin: 22px 0 10px;
+}
+.pl-h:first-child {
+  margin-top: 4px;
+}
+.pl-h .ws-faint {
+  letter-spacing: 0;
+  margin-left: 4px;
+}
+.pl-h3n {
+  text-transform: none;
+  letter-spacing: 0;
+  font-weight: 400;
+  margin-left: 4px;
+}
+/* the list */
+.pl-wait {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid color-mix(in srgb, var(--ws-wait) 45%, transparent);
+  background: var(--ws-wait-soft);
+  border-radius: 10px;
+  font-size: 13.5px;
+}
+.pl-wtext {
+  flex: 1;
+  line-height: 1.5;
+}
+.pl-wtext .ws-faint {
+  font-size: 12.5px;
+}
+.pl-card {
+  display: block;
+  padding: 13px 14px 12px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 10px;
+  margin-bottom: 10px;
+  background: var(--ws-bg);
+}
+.pl-card:hover {
+  background: var(--ws-sunk);
+}
+.pl-card.bad {
+  border-color: color-mix(in srgb, var(--ws-fail) 40%, transparent);
+}
+.pl-ctop {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.pl-cname {
+  font-weight: 600;
+  font-size: 14.5px;
+}
+.pl-cstats {
+  display: flex;
+  gap: 14px;
+  font-size: 12px;
+  color: var(--ws-muted);
+}
+.pl-going {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ws-run);
+  font-size: 12px;
+}
+.pl-going .ws-dot {
+  margin: 0;
+}
+.pl-cdesc {
+  margin: 5px 0 10px;
+  font-size: 13px;
+  color: var(--ws-muted);
+}
+.pl-cerr {
+  margin: 6px 0 0;
+  font-size: 13px;
+  color: var(--ws-fail);
+}
+.pl-cerr .mono {
+  font-size: 12.5px;
+}
+.pl-cbot {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.pl-cfacts {
+  font-size: 12px;
+}
+.pl-foot {
+  font-size: 12.5px;
+  margin-top: 18px;
+}
+.pl-badge {
+  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--ws-line-2);
+  color: var(--ws-muted);
+}
+.pl-badge.wait {
+  color: var(--ws-wait);
+  border-color: color-mix(in srgb, var(--ws-wait) 45%, transparent);
+}
+.pl-badge.mine {
+  color: var(--ws-mgr);
+  border-color: color-mix(in srgb, var(--ws-mgr) 45%, transparent);
+}
+.pl-badge.bad {
+  color: var(--ws-fail);
+  border-color: color-mix(in srgb, var(--ws-fail) 45%, transparent);
+}
+.pl-strip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.pl-strip i,
+.pl-sfork i {
+  display: block;
+  width: 14px;
+  height: 6px;
+  border-radius: 2px;
+}
+.pl-sfork {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.k-agent {
+  --k: var(--ws-run);
+}
+.k-command {
+  --k: var(--ws-faint);
+}
+.k-human {
+  --k: var(--ws-wait);
+}
+.pl-strip i,
+.pl-sfork i {
+  background: var(--k);
+  opacity: 0.8;
+}
+/* one pipeline: the diagram */
+.pl-sub {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 24px 4px;
+  font-size: 13px;
+  color: var(--ws-muted);
+}
+.pl-legend {
+  display: flex;
+  gap: 16px;
+  padding: 6px 24px 6px;
+  font-size: 11.5px;
+  color: var(--ws-faint);
+}
+.pl-legend > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.pl-legend .k-agent::before,
+.pl-legend .k-command::before,
+.pl-legend .k-human::before {
+  content: "";
+  width: 3px;
+  height: 12px;
+  border-radius: 2px;
+  background: var(--k);
+}
+.pl-lgdash::before {
+  content: "";
+  width: 16px;
+  border-top: 1.5px dashed var(--ws-faint);
+}
+.pl-graph {
+  position: relative;
+  margin: 8px 24px 30px;
+}
+.pl-svg {
+  position: absolute;
+  inset: 0;
+  overflow: visible;
+}
+.pl-e {
+  fill: none;
+  stroke: color-mix(in srgb, var(--ws-muted) 55%, transparent);
+  stroke-width: 1.3;
+}
+.pl-e.dash {
+  stroke-dasharray: 4 3;
+}
+.pl-e.hot {
+  stroke: var(--ws-fail);
+  stroke-width: 1.5;
+}
+.pl-ahead {
+  fill: color-mix(in srgb, var(--ws-muted) 70%, transparent);
+}
+.pl-ahead.hot {
+  fill: var(--ws-fail);
+}
+.pl-elabel {
+  position: absolute;
+  font: 10.5px var(--mono);
+  color: var(--ws-faint);
+  background: var(--ws-bg);
+  padding: 0 3px;
+  white-space: nowrap;
+}
+.pl-elabel.hot {
+  color: var(--ws-fail);
+}
+.pl-elabel.vert {
+  transform: translate(-50%, -50%) rotate(-90deg);
+  transform-origin: center;
+}
+.pl-node {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 10px 0 11px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 8px;
+  background: var(--ws-bg);
+  font-size: 13px;
+  text-align: left;
+  box-shadow: inset 3px 0 0 var(--k);
+  cursor: pointer;
+}
+.pl-node:hover {
+  background: var(--ws-sunk);
+}
+.pl-node.sel {
+  border-color: var(--ws-ink);
+  box-shadow:
+    inset 3px 0 0 var(--k),
+    0 0 0 1px var(--ws-ink);
+}
+.pl-node.d-new {
+  border-color: color-mix(in srgb, var(--ws-done) 60%, transparent);
+  background: color-mix(in srgb, var(--ws-done) 7%, var(--ws-bg));
+}
+.pl-node.bad.sel {
+  border-color: var(--ws-fail);
+  box-shadow:
+    inset 3px 0 0 var(--k),
+    0 0 0 1px var(--ws-fail);
+}
+.pl-nname {
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.pl-holder {
+  font-size: 10.5px;
+  color: var(--ws-muted);
+  border: 1px solid var(--ws-line-2);
+  border-radius: 5px;
+  padding: 0 5px;
+  line-height: 16px;
+  white-space: nowrap;
+}
+.k-human .pl-holder,
+.pl-holder.you {
+  color: var(--ws-wait);
+  border-color: color-mix(in srgb, var(--ws-wait) 40%, transparent);
+}
+.pl-holder.big {
+  font-size: 12px;
+  line-height: 20px;
+  padding: 0 8px;
+}
+.pl-tag {
+  font-size: 10.5px;
+  color: var(--ws-faint);
+  white-space: nowrap;
+}
+.pl-node .pl-tag + .pl-tag::before {
+  content: "· ";
+}
+.pl-back {
+  font-size: 11px;
+  color: var(--ws-faint);
+  white-space: nowrap;
+}
+.pl-stat {
+  font-size: 11px;
+  color: var(--ws-muted);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.pl-back + .pl-stat::before {
+  content: "·";
+  margin-right: 5px;
+  color: var(--ws-faint);
+}
+.pl-diff {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  padding: 0 5px;
+  border-radius: 4px;
+  line-height: 15px;
+}
+.pl-diff.new {
+  color: var(--ws-done);
+  background: color-mix(in srgb, var(--ws-done) 16%, transparent);
+}
+.pl-diff.changed {
+  color: var(--ws-run);
+  background: var(--ws-run-soft);
+}
+.pl-dock {
+  flex: none;
+}
+/* a step's window */
+.pl-wbtn {
+  padding: 2px 10px;
+  font-size: 12px;
+}
+.pl-wnote {
+  font-size: 11.5px;
+}
+.pl-step {
+  font-size: 13px;
+}
+.pl-step .tf-sec {
+  margin-top: 16px;
+}
+.pl-shead {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+.pl-prompt {
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--ws-ink);
+  background: var(--ws-sunk);
+  border-radius: 8px;
+  padding: 9px 11px;
+}
+.pl-prompt code,
+.pl-ta code {
+  font-size: 11.5px;
+}
+.pl-check {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  margin: 6px 0;
+  font-size: 12.5px;
+}
+.pl-check.sub {
+  padding-left: 2px;
+}
+.pl-ck {
+  font: 11px var(--mono);
+  color: var(--ws-accent);
+  min-width: 46px;
+}
+.pl-ck.fail {
+  color: var(--ws-fail);
+}
+.pl-pill {
+  display: inline-block;
+  font: 11px var(--mono);
+  padding: 0 6px;
+  margin: 0 3px 3px 0;
+  border-radius: 5px;
+  background: var(--ws-sunk);
+  color: var(--ws-muted);
+  line-height: 18px;
+}
+.pl-pill.on {
+  background: color-mix(in srgb, var(--ws-fail) 16%, transparent);
+  color: var(--ws-fail);
+}
+.pl-route {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 0;
+  font-size: 12.5px;
+}
+.pl-when {
+  font: 11.5px var(--mono);
+}
+.pl-when.ok {
+  color: var(--ws-done);
+}
+.pl-when.bad {
+  color: var(--ws-fail);
+}
+.pl-arrow {
+  color: var(--ws-faint);
+}
+.pl-bars > div {
+  display: grid;
+  grid-template-columns: 128px 1fr auto;
+  gap: 10px;
+  align-items: center;
+  font-size: 12px;
+  color: var(--ws-muted);
+  margin: 6px 0;
+}
+.pl-bars i {
+  height: 6px;
+  border-radius: 3px;
+  background: linear-gradient(90deg, var(--c) var(--w), var(--ws-sunk) var(--w));
+}
+.pl-bars b {
+  font-weight: 500;
+  color: var(--ws-ink);
+  font-variant-numeric: tabular-nums;
+}
+.pl-insight {
+  font-size: 12.5px;
+  color: var(--ws-muted);
+  margin: 10px 0 0;
+  line-height: 1.5;
+}
+.pl-insight a,
+.pl-err a {
+  color: var(--ws-accent);
+}
+/* the form */
+.pl-form .pl-row {
+  display: grid;
+  grid-template-columns: 84px 1fr;
+  gap: 10px;
+  align-items: start;
+  margin: 0 0 10px;
+}
+.pl-rname {
+  color: var(--ws-muted);
+  font-size: 12.5px;
+  padding-top: 5px;
+}
+.pl-rval {
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.pl-form .ws-seg button {
+  font-size: 12px;
+}
+.pl-ta {
+  width: 100%;
+  font-size: 12.5px;
+  line-height: 1.55;
+  border: 1px solid var(--ws-ink);
+  border-radius: 8px;
+  padding: 8px 10px 6px;
+  background: var(--ws-bg);
+}
+.pl-caret {
+  display: inline-block;
+  width: 1.5px;
+  height: 14px;
+  background: var(--ws-ink);
+  vertical-align: -2px;
+  margin-left: 1px;
+}
+.pl-ta-foot {
+  display: flex;
+  gap: 6px;
+  margin-top: 6px;
+  font-size: 11.5px;
+}
+.pl-ph {
+  font: 11px var(--mono);
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--ws-sunk);
+  color: var(--ws-muted);
+}
+.pl-select {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 7px;
+  padding: 3px 9px;
+  font-size: 12.5px;
+  background: var(--ws-bg);
+}
+.pl-select.sm {
+  font-size: 12px;
+  padding: 1px 8px;
+  font-family: var(--mono);
+}
+.pl-select.changed {
+  border-color: color-mix(in srgb, var(--ws-run) 60%, transparent);
+}
+.pl-was {
+  font-size: 11.5px;
+  color: var(--ws-faint);
+}
+.pl-checkbox {
+  border: 1px solid var(--ws-line-2);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 12.5px;
+}
+.pl-ctitle {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  margin-bottom: 6px;
+}
+.pl-cols {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  margin: 4px 0;
+}
+.pl-cols .mono {
+  font-size: 11.5px;
+  min-width: 76px;
+}
+.pl-cols.fail {
+  border-top: 1px solid var(--ws-line);
+  padding-top: 7px;
+  margin-top: 7px;
+}
+.pl-cols.fail > span:first-child {
+  color: var(--ws-muted);
+  min-width: 76px;
+}
+.pl-add {
+  display: block;
+  border: 0;
+  background: none;
+  color: var(--ws-accent);
+  font-size: 12.5px;
+  padding: 6px 0 0;
+  cursor: pointer;
+  text-align: left;
+}
+.pl-add .ws-faint {
+  font-size: 11.5px;
+}
+.pl-add.wide {
+  width: 100%;
+  border: 1px dashed var(--ws-line-2);
+  border-radius: 10px;
+  padding: 12px 14px;
+  margin-top: 10px;
+}
+.pl-route.bad .pl-select {
+  border-color: var(--ws-fail);
+}
+.pl-err {
+  margin: 2px 0 4px;
+  font-size: 12px;
+  color: var(--ws-fail);
+  line-height: 1.45;
+}
+.pl-more {
+  margin-top: 14px;
+  font-size: 12.5px;
+  color: var(--ws-muted);
+}
+.pl-more summary {
+  cursor: pointer;
+}
+.pl-draft .tf-pin-bar {
+  gap: 10px;
+}
+.tf-pin.pl-draft {
+  border-color: color-mix(in srgb, var(--ws-mgr) 45%, transparent);
+  background: var(--ws-sunk);
+}
+.tf-pin.pl-draft.bad {
+  border-color: color-mix(in srgb, var(--ws-fail) 45%, transparent);
+}
+/* YAML */
+.pl-yscroll {
+  background: var(--ws-bg);
+}
+.pl-yaml {
+  font: 12.5px / 1.65 var(--mono);
+  padding: 10px 0 30px;
+}
+.y-row {
+  display: grid;
+  grid-template-columns: 58px 1fr;
+}
+.y-n {
+  color: var(--ws-faint);
+  text-align: right;
+  padding-right: 14px;
+  user-select: none;
+  position: relative;
+}
+.y-mark {
+  color: var(--ws-fail);
+  position: absolute;
+  left: 8px;
+  font-size: 10px;
+}
+.y-t {
+  white-space: pre;
+  color: var(--ws-ink);
+}
+.y-add {
+  background: color-mix(in srgb, var(--ws-done) 9%, transparent);
+}
+.y-add .y-n {
+  box-shadow: inset 2px 0 0 var(--ws-done);
+}
+.y-err {
+  text-decoration: underline wavy var(--ws-fail);
+  text-underline-offset: 3px;
+}
+.y-row.y-err {
+  background: color-mix(in srgb, var(--ws-fail) 9%, transparent);
+  text-decoration: none;
+}
+.y-k {
+  color: var(--ws-run);
+}
+.y-s {
+  color: var(--ws-wait);
+}
+.y-c {
+  color: var(--ws-faint);
+}
+.y-msg {
+  margin: 2px 16px 6px 58px;
+  padding: 6px 10px;
+  border-left: 2px solid var(--ws-fail);
+  background: color-mix(in srgb, var(--ws-fail) 8%, transparent);
+  font: 12.5px var(--sans);
+  color: var(--ws-ink);
+  border-radius: 0 6px 6px 0;
+}
+.y-gap {
+  color: var(--ws-faint);
+  padding: 2px 0 2px 72px;
+  font-family: var(--sans);
+  font-size: 11.5px;
+}
+.pl-prob {
+  display: flex;
+  gap: 10px;
+  font-size: 13px;
+}
+.pl-ptext {
+  color: var(--ws-muted);
+  margin: 3px 0 8px;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.pl-ptext .mono {
+  font-size: 11.5px;
+  color: var(--ws-ink);
+}
+.pl-pacts {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.pl-pacts .ws-btn {
+  font-size: 12px;
+  padding: 3px 10px;
+}
+.pl-pnote {
+  font-size: 12px;
+  margin: 12px 0 0;
+  line-height: 1.5;
+}
+/* a proposal */
+.pl-ask {
+  margin: 4px 0 12px;
+}
+.pl-agent {
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--ws-ink);
+}
+.pl-who {
+  display: block;
+  font-size: 11.5px;
+  color: var(--ws-mgr);
+  font-weight: 600;
+  margin-bottom: 3px;
+}
+.pl-changes {
+  border: 1px solid var(--ws-line-2);
+  border-radius: 10px;
+}
+.pl-chg {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  border-top: 1px solid var(--ws-line);
+  font-size: 13px;
+}
+.pl-chg:first-child {
+  border-top: 0;
+}
+.pl-chg .ws-faint {
+  font-size: 12.5px;
+}
+.pl-cslug {
+  font-weight: 600;
+}
+.pl-runsnote {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  font-size: 12.5px;
+  color: var(--ws-muted);
+  margin: 10px 2px 0;
+}
+.pl-runsnote .ws-dot {
+  margin: 0;
+}
+.pl-diffbox {
+  border: 1px solid var(--ws-line-2);
+  border-radius: 10px;
+  overflow: hidden;
+  border-top: 1px solid var(--ws-line-2);
+  font-size: 12.5px;
+}
+.pl-diffbox .d-row {
+  cursor: default;
+}
+.pl-vers {
+  display: grid;
+  gap: 2px;
+}
+.pl-ver {
+  display: grid;
+  grid-template-columns: 12px 1fr;
+  gap: 2px 8px;
+  align-items: start;
+  text-align: left;
+  border: 0;
+  background: none;
+  padding: 8px 8px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+.pl-ver .ws-dot {
+  margin: 6px 0 0;
+}
+.pl-ver:hover,
+.pl-ver.cur {
+  background: var(--ws-sunk);
+}
+.pl-vt {
+  display: flex;
+  flex-direction: column;
+  font-size: 12.5px;
+}
+.pl-vt b {
+  font-weight: 500;
+}
+.pl-vt .ws-faint {
+  font-size: 11.5px;
+}
+.pl-vs {
+  grid-column: 2;
+  font-size: 11.5px;
+  color: var(--ws-muted);
+}
+/* a new pipeline */
+.pl-empty {
+  text-align: center;
+  padding: 26px 20px 8px;
+}
+.pl-empty h2 {
+  font-size: 16px;
+  margin: 12px 0 6px;
+}
+.pl-empty p {
+  font-size: 13.5px;
+  max-width: 480px;
+  margin: 0 auto;
+  line-height: 1.55;
+}
+.pl-eicon {
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  background: var(--ws-sunk);
+  display: inline-grid;
+  place-items: center;
+  color: var(--ws-muted);
+}
+.pl-eicon svg {
+  width: 20px;
+  height: 20px;
+}
+.pl-design {
+  margin-top: 22px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 12px;
+  padding: 14px 14px 12px;
+}
+.pl-dtitle {
+  font-size: 14px;
+}
+.pl-design p {
+  font-size: 13px;
+  margin: 4px 0 10px;
+}
+.pl-dbox {
+  margin: 0;
+}
+.pl-tpls {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.pl-tpl {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  text-align: left;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 10px;
+  background: var(--ws-bg);
+  padding: 11px 12px;
+  cursor: pointer;
+}
+.pl-tpl:hover {
+  background: var(--ws-sunk);
+}
+.pl-tname {
+  font-weight: 600;
+  font-size: 13.5px;
+}
+.pl-tdesc {
+  font-size: 12.5px;
+  line-height: 1.45;
+  min-height: 36px;
+}
+.pl-sub .ws-chip,
+.pl-going {
+  white-space: nowrap;
+  flex: none;
+}
+.pl-sub > span:first-child {
+  min-width: 0;
+}
+.pl-back {
+  color: var(--ws-muted);
+}
+.pl-legend > span {
+  white-space: nowrap;
+}
+.pl-node.k-human {
+  background: color-mix(in srgb, var(--ws-wait) 9%, var(--ws-bg));
+  border-color: color-mix(in srgb, var(--ws-wait) 35%, var(--ws-line-2));
+}
+.pl-node {
+  font-size: 12.5px;
+}
+.pl-cl {
+  color: var(--ws-muted);
+  min-width: 76px;
+}
+.pl-lbl {
+  font-size: 11.5px;
+  color: var(--ws-fail);
+}
+.pl-draft .tf-pin-name {
+  color: var(--ws-ink);
+}
+.pl-node.k-human {
+  background: color-mix(in srgb, var(--ws-wait) 6%, var(--ws-bg));
+}
+.pl-foot .mono {
+  font-size: 11.5px;
+}
+.pl-wait .tf-st {
+  flex: none;
+}
+.y-t {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.y-gap {
+  padding-left: 76px;
+}
+.pl-tpl .pl-strip i,
+.pl-tpl .pl-sfork i {
+  width: 9px;
+  height: 5px;
+}
+.pl-tbot {
+  margin-top: 4px;
+}
+.pl-tdesc {
+  min-height: 0;
+}
+
+.ws a.pl-link {
+  color: var(--ws-accent);
+}
+.pl-gwrap {
+  overflow-x: auto;
+  padding: 0 0 0 0;
+}
+.pl-loading {
+  margin: 8px 0;
+}
+.pl-proj + .pl-proj {
+  margin-top: 26px;
+}
+.pl-none {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px;
+  border: 1px dashed var(--ws-line-2);
+  border-radius: 10px;
+  font-size: 13px;
+}
+.pl-none p {
+  margin: 0;
+  flex: 1;
+}
+.pl-diff.gone {
+  color: var(--ws-fail);
+  background: color-mix(in srgb, var(--ws-fail) 14%, transparent);
+}
+.pl-small {
+  font-size: 12px;
+  margin: 4px 0;
+}
+.pl-cwords {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+}
+.pl-cwords .mono {
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+.pl-fails {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  font-size: 12px;
+}
+button.pl-pill {
+  border: 0;
+  cursor: pointer;
+  font: 11px var(--mono);
+}
+.pl-prompt {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.pl-prompt.mono {
+  font: 12px / 1.5 var(--mono);
+}
+.pl-ta {
+  display: block;
+  resize: vertical;
+  font: inherit;
+  font-size: 12.5px;
+  color: var(--ws-ink);
+  min-height: 64px;
+}
+.pl-ta.mono {
+  font: 12px / 1.5 var(--mono);
+}
+.pl-ta:focus {
+  outline: none;
+  border-color: var(--ws-accent);
+}
+.pl-line {
+  padding: 3px 9px;
+  font-size: 12.5px;
+  width: 180px;
+}
+.pl-form .pl-row:last-child {
+  margin-bottom: 0;
+}
+select.pl-select {
+  color: var(--ws-ink);
+  font: inherit;
+  font-size: 12.5px;
+}
+select.pl-select.sm {
+  font: 12px var(--mono);
+}
+.pl-stepacts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.pl-addstep {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.pl-addstep .ws-ap-input {
+  width: 140px;
+  padding: 4px 8px;
+  font-size: 12.5px;
+}
+.pl-err p {
+  margin: 0 0 4px;
+}
+/* YAML, being edited */
+.pl-yedit {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+.pl-issues {
+  padding: 10px 24px 6px;
+  border-bottom: 1px solid var(--ws-line);
+}
+.pl-issue {
+  display: flex;
+  gap: 8px;
+  font-size: 12.5px;
+  margin: 3px 0;
+  align-items: baseline;
+}
+.pl-linelink {
+  border: 0;
+  background: none;
+  padding: 0 6px 0 0;
+  color: var(--ws-fail);
+  font: 600 12px var(--sans);
+  cursor: pointer;
+}
+.pl-ybox {
+  flex: 1;
+  min-height: 360px;
+  display: grid;
+  grid-template-columns: 52px 1fr;
+}
+.pl-ygutter {
+  overflow: hidden;
+  padding: 10px 12px 60px 0;
+  text-align: right;
+  color: var(--ws-faint);
+  font: 12.5px / 20px var(--mono);
+  user-select: none;
+}
+.pl-ygutter .bad {
+  color: var(--ws-fail);
+  font-weight: 600;
+}
+.pl-ytext {
+  border: 0;
+  outline: none;
+  resize: none;
+  background: transparent;
+  color: var(--ws-ink);
+  font: 12.5px / 20px var(--mono);
+  padding: 10px 16px 30px 4px;
+  white-space: pre;
+  overflow: auto;
+  tab-size: 2;
+}
+.pl-scroll:has(.pl-yedit) {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+/* history and review */
+.pl-vopen {
+  margin-top: 16px;
+}
+.pl-vhead {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  margin-bottom: 8px;
+}
+.pl-savebar {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-top: 16px;
+}
+.pl-summary {
+  flex: 1;
+  padding: 6px 10px;
+  font-size: 13px;
+}
+.pl-cmds {
+  display: grid;
+  gap: 6px;
+}
+.pl-cmd {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 8px;
+}
+.pl-cmd code {
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.pl-namerow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 22px 0 0;
+  font-size: 13px;
+}
+.pl-namerow input.ws-ap-input {
+  width: 220px;
+  padding: 5px 9px;
+  font-size: 13px;
+}
+.pl-nameerr {
+  font-size: 12px;
+}
+.pl-tpl:disabled,
+.pl-add:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.ws-head select.pl-select {
+  padding: 2px 6px;
+}
+.tf-pipe {
+  color: inherit;
+  text-decoration: none;
+  border-bottom: 1px dotted currentColor;
+}
+.tf-pipe:hover {
+  color: var(--ws-ink);
+}
+
+/* The cards a manager shows in its conversation (cards.tsx, `ui://kodel/*`): framed like a step card of a run. */
+.uc {
+  --uc-wait-soft: #fbf1e1;
+  --uc-done-soft: #e5f3ea;
+  --uc-fail-soft: #fbe9e4;
+  --uc-run-soft: #e9eefc;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 12px;
+  background: var(--ws-bg);
+  font-size: 13.5px;
+  line-height: 1.45;
+  min-width: 0;
+  overflow: hidden;
+}
+:root[data-theme="dark"] .uc {
+  --uc-wait-soft: #33281a;
+  --uc-done-soft: #1a2e22;
+  --uc-fail-soft: #3a211c;
+  --uc-run-soft: #1f2640;
+}
+.uc.waiting {
+  border-color: color-mix(in srgb, var(--ws-wait) 55%, var(--ws-line-2));
+}
+.uc .tf-st.passed,
+.uc .tf-st.approved {
+  background: var(--uc-done-soft);
+}
+.uc .tf-st.failed,
+.uc .tf-st.rejected {
+  background: var(--uc-fail-soft);
+}
+.uc .tf-st.waiting {
+  background: var(--uc-wait-soft);
+}
+.uc .tf-st.running {
+  background: var(--uc-run-soft);
+}
+/* A run id or a task key: a link to it. */
+.uc-ref {
+  font-family: var(--mono);
+  font-size: 0.86em;
+  color: var(--ws-ink);
+  background: var(--ws-sunk);
+  border-radius: 5px;
+  padding: 1px 4px;
+  cursor: pointer;
+  white-space: nowrap;
+  text-decoration: none;
+}
+.uc-ref:hover {
+  background: var(--ws-hover);
+  box-shadow: inset 0 -1px 0 var(--ws-faint);
+}
+/* A card this window does not draw: one quiet line, like a tool line. */
+.uc-cannot {
+  color: var(--ws-faint);
+}
+.uc-gate {
+  display: grid;
+  gap: 10px;
+  padding: 12px 14px;
+  min-width: 0;
+}
+.uc-gtop {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 12.5px;
+  color: var(--ws-muted);
+}
+.uc-gtop b {
+  color: var(--ws-ink);
+  font-weight: 600;
+}
+.uc-gtop .uc-ref {
+  margin-left: auto;
+}
+.uc-gtitle {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  min-width: 0;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.uc-gtitle .uc-ref {
+  font-weight: 400;
+  font-size: 12px;
+}
+.uc-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  font-size: 12.5px;
+  color: var(--ws-muted);
+}
+.uc-meta b {
+  font-weight: 500;
+  color: var(--ws-ink);
+}
+.uc-lbl {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ws-muted);
+  margin-bottom: 4px;
+}
+.uc-words {
+  font-size: 13.5px;
+  border-left: 3px solid var(--ws-wait);
+  padding: 1px 0 1px 10px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.uc-look {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.uc-look:empty {
+  display: none;
+}
+.uc-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 7px;
+  padding: 2px 9px;
+  font: inherit;
+  font-size: 12.5px;
+  background: var(--ws-bg);
+  color: var(--ws-ink);
+}
+button.uc-item {
+  cursor: pointer;
+}
+button.uc-item:hover {
+  background: var(--ws-hover);
+}
+.uc-item .m {
+  font-family: var(--mono);
+  font-size: 12px;
+}
+.uc-item .n {
+  color: var(--ws-muted);
+}
+.uc-item .add,
+.uc-item .del {
+  font-family: var(--mono);
+  font-size: 11.5px;
+}
+.uc-item .add {
+  color: var(--ws-done);
+}
+.uc-item .del {
+  color: var(--ws-fail);
+}
+.uc-acts {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding-top: 2px;
+}
+.uc-acts .ws-btn {
+  font-size: 12.5px;
+  padding: 4px 12px;
+  text-decoration: none;
+}
+.uc-acts .ws-sp {
+  flex: 1;
+}
+/* The confirmation of a decision, opened in the card: the panel of the run's gate pin. */
+.uc-confirm {
+  border-top: 1px solid color-mix(in srgb, var(--ws-wait) 45%, var(--ws-line));
+  background: var(--uc-wait-soft);
+  padding: 10px 14px 12px;
+}
+.uc-confirm .tf-gcomment {
+  background: var(--ws-bg);
+}
+.uc-confirm .tf-pin-top {
+  margin-bottom: 0;
+}
+.uc-confirm .tf-pin-text {
+  display: block;
+  margin: 0;
+}
+.uc-confirm .tf-pin-label {
+  margin: 4px 0 -4px;
+}
+/* A gate that no longer waits: the card stays, quiet, with what became of it and where the run is now. */
+.uc-done {
+  color: var(--ws-muted);
+  font-weight: 500;
+}
+.uc-done.approved {
+  color: var(--ws-done);
+}
+.uc-done.rejected {
+  color: var(--ws-fail);
+}
+.uc-now {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--ws-muted);
+  border-top: 1px solid var(--ws-line);
+  padding: 8px 14px;
+  background: var(--ws-side);
+}
+.uc-now b {
+  color: var(--ws-ink);
+  font-weight: 500;
+}
+/* A run's steps as the card was shown, and the reason a failed run gives. */
+.uc-steps {
+  margin-top: 0;
+}
+.uc-steps .uc-item.at {
+  border-color: color-mix(in srgb, var(--ws-wait) 55%, var(--ws-line-2));
+}
+.uc-runs {
+  margin-top: 0;
+}
+a.uc-item {
+  text-decoration: none;
+}
+a.uc-item:hover {
+  background: var(--ws-hover);
+}
+.uc-runs .ws-pill {
+  font-size: 12px;
+}
+.uc-why {
+  font-size: 12.5px;
+  color: var(--ws-fail);
+  overflow-wrap: anywhere;
+}
+.uc-note {
+  font-size: 12.5px;
+  color: var(--ws-muted);
+}
+.uc-note code {
+  font-family: var(--mono);
+  font-size: 12px;
+  background: var(--ws-sunk);
+  border-radius: 5px;
+  padding: 1px 4px;
+  color: var(--ws-ink);
+}
+.uc-pwords {
+  border-left-color: var(--ws-mgr);
+}
+.uc-plugincard .is-off {
+  pointer-events: none;
+  opacity: 0.5;
+}
+.uc-meta .uc-ref {
+  margin-left: auto;
+}
+
+/* A list of a card (`ui://kodel/inbox`, `ui://kodel/tasks`): its header, its projects, its rows, its foot. */
+.uc-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px 9px 14px;
+  border-bottom: 1px solid var(--ws-line);
+  min-height: 40px;
+}
+.uc-title {
+  font-weight: 600;
+}
+.uc-count {
+  color: var(--ws-muted);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+.uc-count.changed {
+  color: var(--ws-ink);
+}
+.uc-q {
+  display: inline-flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.uc-qchip {
+  font-size: 12px;
+  color: var(--ws-muted);
+  background: var(--ws-sunk);
+  border-radius: 6px;
+  padding: 1px 7px;
+}
+.uc-qchip b {
+  color: var(--ws-ink);
+  font-weight: 500;
+}
+.uc-link {
+  margin-left: auto;
+  font-size: 12.5px;
+  color: var(--ws-muted);
+  white-space: nowrap;
+  text-decoration: none;
+}
+.uc-link:hover {
+  color: var(--ws-ink);
+}
+.uc-empty {
+  padding: 12px 14px;
+  font-size: 12.5px;
+  color: var(--ws-muted);
+}
+.uc-group {
+  padding: 2px 0 6px;
+}
+.uc-group + .uc-group {
+  border-top: 1px solid var(--ws-line);
+}
+.uc-ghead {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 9px 14px 3px;
+  font-size: 12px;
+  color: var(--ws-muted);
+}
+.uc-ghead b {
+  font-weight: 600;
+  color: var(--ws-ink);
+}
+.uc-ghead .uc-count {
+  font-size: 12px;
+  color: var(--ws-faint);
+}
+/* One row: what it is, what it is about, how long it waits; its actions show in place of its age. */
+.uc-row {
+  display: grid;
+  grid-template-columns: 16px 96px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  margin: 0 6px;
+  padding: 5px 8px;
+  min-height: 34px;
+  border-radius: 8px;
+  cursor: pointer;
+  outline: none;
+}
+.uc-row.flat {
+  cursor: default;
+}
+.uc-row:hover,
+.uc-row:focus-within {
+  background: var(--ws-hover);
+}
+.uc-row:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--ws-run-soft);
+}
+.uc-tasks .uc-row {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+.uc-tasks .uc-key {
+  min-width: 78px;
+}
+.uc-kind {
+  font-size: 12px;
+  color: var(--ws-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.uc-main {
+  min-width: 0;
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.uc-key {
+  flex: none;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--ws-muted);
+}
+.uc-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.uc-sub {
+  flex: none;
+  font-size: 12px;
+  color: var(--ws-faint);
+}
+.uc-end {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  justify-content: flex-end;
+  min-height: 24px;
+}
+.uc-age,
+.uc-was {
+  font-size: 12px;
+  color: var(--ws-faint);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  text-align: right;
+}
+.uc-age {
+  min-width: 34px;
+}
+.uc-was.approved,
+.uc-was.started {
+  color: var(--ws-done);
+}
+.uc-was.rejected {
+  color: var(--ws-fail);
+}
+.uc-tag {
+  font-size: 11.5px;
+  color: var(--ws-muted);
+  border: 1px solid var(--ws-line-2);
+  border-radius: 999px;
+  padding: 0 7px;
+  white-space: nowrap;
+}
+.uc-tag.high {
+  color: var(--ws-fail);
+  border-color: color-mix(in srgb, var(--ws-fail) 40%, var(--ws-line-2));
+}
+.uc-acts-hover {
+  display: none;
+  gap: 6px;
+}
+.uc-acts-hover .ws-btn {
+  padding: 2px 10px;
+  text-decoration: none;
+}
+.uc-row:hover .uc-acts-hover,
+.uc-row:focus-within .uc-acts-hover {
+  display: flex;
+}
+.uc-row:hover .uc-age,
+.uc-row:focus-within .uc-age {
+  display: none;
+}
+/* A row whose thing was decided or is gone: it stays, dimmed, with what happened in place of its age. */
+.uc-row.was .uc-kind,
+.uc-row.was .uc-main,
+.uc-row.was .tf-st,
+.uc-row.was .uc-tag,
+.uc-row.was .ws-pill {
+  opacity: 0.5;
+}
+/* A row opened in place: the full card, inset in the list, under the row's own header. */
+.uc-open {
+  margin: 4px 8px 6px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 10px;
+  overflow: hidden;
+}
+.uc-open.waiting {
+  border-color: color-mix(in srgb, var(--ws-wait) 55%, var(--ws-line-2));
+}
+.uc-open > .uc-row {
+  margin: 0;
+  padding: 5px 7px;
+  border-radius: 0;
+  background: var(--ws-side);
+}
+.uc-open.waiting > .uc-row {
+  background: var(--uc-wait-soft);
+}
+.uc-open > .uc-row .uc-acts-hover {
+  display: none;
+}
+.uc-open > .uc-row .uc-age {
+  display: inline;
+}
+.uc-open .uc-gate {
+  border-top: 1px solid var(--ws-line);
+}
+.uc-foot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border-top: 1px solid var(--ws-line);
+  padding: 8px 14px;
+  font-size: 12.5px;
+  color: var(--ws-muted);
+}
+.uc-foot .ws-btn {
+  margin-left: auto;
+  text-decoration: none;
+}
+.uc-problems {
+  border-top: 1px solid var(--ws-line);
+  padding: 6px 14px;
+  font-size: 12px;
+  color: var(--ws-faint);
+}
+
+/* Where a run or a session works (where.tsx, RWSP): a line under the feed's header, and the Workspace window. */
+.wh-line {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 6px 16px 8px;
+  border-bottom: 1px solid var(--ws-line);
+  font-size: 12.5px;
+}
+.wh-btn {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  padding: 0;
+  border: 1px solid var(--ws-line);
+  border-radius: 8px;
+  background: var(--ws-sunk);
+  color: var(--ws-muted);
+  font: inherit;
+  cursor: pointer;
+}
+.wh-btn:hover,
+.wh-btn[aria-pressed="true"] {
+  border-color: var(--ws-line-2);
+  color: var(--ws-ink);
+}
+.wh-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  padding: 4px 9px;
+  white-space: nowrap;
+  border-left: 1px solid var(--ws-line);
+}
+.wh-seg:first-child {
+  border-left: 0;
+}
+/* The branch gives way first when the line is narrow. */
+.wh-seg#wh-branch {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.wh-seg b {
+  color: var(--ws-ink);
+  font-weight: 600;
+}
+.wh-seg svg {
+  flex: none;
+  color: var(--ws-faint);
+}
+.wh-mono {
+  font-family: var(--mono);
+  font-size: 11.5px;
+}
+.wh-add {
+  color: var(--ws-done);
+}
+.wh-del {
+  color: var(--ws-fail);
+}
+.wh-warn {
+  color: var(--ws-wait);
+}
+.wh-panel {
+  display: grid;
+  gap: 10px;
+}
+.wh-loc {
+  display: grid;
+  gap: 6px;
+  font-size: 12.5px;
+}
+.wh-kv {
+  display: grid;
+  grid-template-columns: 56px minmax(0, 1fr);
+  gap: 8px;
+  align-items: baseline;
+}
+.wh-v {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 6px;
+  min-width: 0;
+}
+.wh-path {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.wh-copy {
+  padding: 0 7px;
+  font-size: 11px;
+}
+.wh-repo {
+  display: grid;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--ws-line);
+  border-radius: 10px;
+  background: var(--ws-sunk);
+  font-size: 13px;
+}
+.wh-rtop {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.wh-rtop b {
+  font-weight: 600;
+}
+.wh-rtop > .wh-mono {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wh-count {
+  flex: none;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.wh-rmeta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--ws-muted);
+}
+.wh-note {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.wh-ports {
+  display: grid;
+  gap: 6px;
+}
+.wh-ports-head {
+  font-size: 13px;
+}
+.wh-port .ws-src-acts {
+  margin-top: 4px;
+}
+.wh-open {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  gap: 6px;
+}
+.wh-big {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  text-align: left;
+}
+.wh-big > span {
+  display: grid;
+  gap: 1px;
+  font-size: 12.5px;
+}
+.wh-big .ws-faint {
+  font-size: 11px;
+}
+
+/* The windows of a working copy, to read (workspace-windows.tsx): its files and its history. */
+.wf-filter {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.wf-filter .ws-input {
+  flex: 1;
+  min-width: 0;
+  font-size: 12.5px;
+  padding: 4px 8px;
+}
+.wf-filter .ws-chip {
+  flex: none;
+  font-size: 12px;
+  padding: 2px 9px;
+  white-space: nowrap;
+}
+.wf-tree {
+  display: grid;
+  max-height: 60vh;
+  overflow-y: auto;
+  font-size: 12.5px;
+}
+.wf-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  min-width: 0;
+  padding: 3px 6px 3px calc(6px + var(--d, 0) * 16px);
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--ws-ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.wf-row:hover {
+  background: var(--ws-hover);
+}
+.wf-dir {
+  color: var(--ws-muted);
+}
+.wf-row svg {
+  flex: none;
+  color: var(--ws-faint);
+}
+.wf-note {
+  color: var(--ws-faint);
+  font-size: 11.5px;
+  cursor: default;
+}
+.wf-note:hover {
+  background: none;
+}
+.wf-tw {
+  flex: none;
+  width: 10px;
+  color: var(--ws-faint);
+  font-size: 10px;
+}
+.wf-n {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono);
+  font-size: 12px;
+}
+.wf-size {
+  flex: none;
+  color: var(--ws-faint);
+  font-size: 11px;
+}
+.wf-m {
+  flex: none;
+  width: 12px;
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 600;
+  text-align: center;
+}
+.wf-m-M,
+.wf-m-u {
+  color: var(--ws-wait);
+}
+.wf-m-A {
+  color: var(--ws-done);
+}
+.wf-m-D {
+  color: var(--ws-fail);
+}
+.wf-dm,
+.wf-unc {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ws-wait);
+}
+.wf-flat .wh-add,
+.wf-flat .wh-del,
+.wf-cf .wh-add,
+.wf-cf .wh-del {
+  flex: none;
+  font-size: 11.5px;
+}
+.wf-hhead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+  font-size: 12.5px;
+}
+.wf-br {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.wf-unc-box {
+  display: grid;
+  margin-bottom: 6px;
+  border: 1px dashed var(--ws-line-2);
+  border-radius: 8px;
+  background: var(--ws-sunk);
+}
+.wf-unc-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border: 0;
+  background: none;
+  color: var(--ws-ink);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.wf-log {
+  display: grid;
+  max-height: 60vh;
+  overflow-y: auto;
+}
+.wf-ch {
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr) auto;
+  column-gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+.wf-ch:hover {
+  background: var(--ws-hover);
+}
+.wf-c.on > .wf-ch {
+  background: color-mix(in srgb, var(--ws-accent) 12%, transparent);
+}
+.wf-c:not(.own) {
+  opacity: 0.65;
+}
+.wf-cg {
+  grid-row: 1 / 3;
+  width: 9px;
+  height: 9px;
+  margin-top: 4px;
+  border: 2px solid var(--ws-faint);
+  border-radius: 50%;
+  box-sizing: border-box;
+}
+.wf-c.own .wf-cg {
+  border-color: var(--ws-accent);
+}
+.wf-cs {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ws-ink);
+}
+.wf-cw {
+  grid-column: 2 / 4;
+  font-size: 11.5px;
+}
+.wf-cfiles {
+  display: grid;
+  gap: 2px;
+  padding: 2px 8px 8px 30px;
+}
+.wf-cf {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--ws-muted);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.wf-cf:hover {
+  background: var(--ws-hover);
+  color: var(--ws-ink);
+}
+.wf-msg {
+  margin: 4px 0 0;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--ws-sunk);
+  color: var(--ws-muted);
+  font-size: 11.5px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.wf-base {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 4px 0;
+  color: var(--ws-faint);
+  font-size: 11px;
+}
+.wf-base::before,
+.wf-base::after {
+  content: "";
+  flex: 1;
+  border-top: 1px dashed var(--ws-line-2);
+}
+.wf-more {
+  justify-self: start;
+  margin-top: 6px;
+  font-size: 12px;
+}
+
+/* MCP connectors (TASK-YX58): the node's catalog and a project's grants, a card a connector. */
+.ws-cn {
+  gap: 10px;
+}
+.ws-cn-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+.ws-cn-lead {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ws-muted);
+}
+.ws-cn-empty,
+.ws-cn-error {
+  margin: 0;
+  font-size: 13px;
+}
+.ws-cn-empty {
+  padding: 14px;
+  border: 1px dashed var(--ws-line-2);
+  border-radius: 8px;
+  color: var(--ws-muted);
+  text-align: center;
+}
+.ws-cn-list {
+  display: grid;
+  gap: 8px;
+}
+.ws-cn-card {
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 8px;
+  background: var(--ws-bg);
+  font-size: 13px;
+}
+.ws-cn-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 26px;
+}
+.ws-cn-name {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.ws-cn-name b {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ws-ink);
+}
+.ws-cn-id {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--ws-faint);
+}
+.ws-cn-kind {
+  padding: 0 6px;
+  border-radius: 4px;
+  background: var(--ws-sunk);
+  font-size: 11px;
+  color: var(--ws-muted);
+}
+.ws-cn-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  font-size: 12px;
+  color: var(--ws-muted);
+  white-space: nowrap;
+}
+.ws-cn-badge.t-done {
+  color: var(--ws-done);
+}
+.ws-cn-badge.t-wait {
+  color: var(--ws-wait);
+}
+.ws-cn-acts {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+.ws-cn-end {
+  justify-content: flex-end;
+}
+.ws-cn-reach {
+  overflow: hidden;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--ws-faint);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ws-cn-warn,
+.ws-cn-quiet-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+.ws-cn-warn {
+  color: var(--ws-ink);
+}
+.ws-cn-quiet-line {
+  color: var(--ws-muted);
+}
+.ws-cn-card code {
+  font-size: 11.5px;
+}
+.ws-cn-details {
+  display: grid;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--ws-line);
+}
+.ws-cn-dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 4px 14px;
+  margin: 0;
+  font-size: 12px;
+}
+.ws-cn-dl div {
+  display: contents;
+}
+.ws-cn-dl dt {
+  color: var(--ws-faint);
+}
+.ws-cn-dl dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.ws-cn-quiet {
+  display: flex;
+  gap: 6px;
+}
+.ws-btn.ws-cn-danger {
+  color: var(--ws-fail);
+}
+.ws-cn-review {
+  display: grid;
+  gap: 8px;
+  margin-top: 4px;
+  padding: 10px 12px;
+  border-radius: 6px;
+  background: var(--ws-sunk);
+}
+.ws-cn-review-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.ws-cn-tools {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+  table-layout: fixed;
+}
+.ws-cn-tools td {
+  padding: 5px 8px 5px 0;
+  border-top: 1px solid var(--ws-line-2);
+  vertical-align: baseline;
+}
+.ws-cn-tool {
+  width: 38%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ws-cn-tags {
+  width: 150px;
+}
+.ws-cn-desc {
+  overflow: hidden;
+  color: var(--ws-muted);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ws-cn-tag {
+  display: inline-block;
+  margin-right: 4px;
+  padding: 0 6px;
+  border-radius: 4px;
+  background: var(--ws-bg);
+  font-size: 11px;
+  color: var(--ws-muted);
+}
+.ws-cn-tag.g-new {
+  background: var(--ws-done);
+  color: var(--ws-bg);
+}
+.ws-cn-tag.g-changed {
+  background: var(--ws-wait);
+  color: var(--ws-bg);
+}
+.ws-cn-tag.g-bad {
+  background: var(--ws-fail);
+  color: var(--ws-bg);
+}
+.ws-cn-review-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.ws-cn-note {
+  margin: 0;
+  font-size: 12px;
+  color: var(--ws-muted);
+}
+.ws-cn-form {
+  gap: 10px;
+}
+.ws-cn-form .ws-cn-row {
+  justify-content: space-between;
+}
+.ws-cn-grid {
+  display: grid;
+  grid-template-columns: 200px minmax(0, 1fr);
+  gap: 8px 12px;
+}
+.ws-cn-grid label {
+  display: grid;
+  gap: 3px;
+  font-size: 12px;
+  color: var(--ws-muted);
+}
+.ws-cn-grid .ws-cn-wide {
+  grid-column: 1 / -1;
+}
+.ws-cn-secrets {
+  display: grid;
+  gap: 6px;
+  margin-top: 8px;
+}
+.ws-cn-sub {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ws-ink);
+}
+.ws-cn-secret-list {
+  display: grid;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 8px;
+}
+.ws-cn-secret {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 10px;
+  font-size: 12.5px;
+}
+.ws-cn-secret + .ws-cn-secret {
+  border-top: 1px solid var(--ws-line);
+}
+.ws-cn-secret-form,
+.ws-cn-masks {
+  display: grid;
+  grid-template-columns: 200px minmax(0, 1fr) auto;
+  gap: 6px;
+}
+.ws-cn-masks {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+.ws-cn-grid .ws-ap-input,
+.ws-cn-masks .ws-ap-input,
+.ws-cn-secret-form .ws-ap-input {
+  margin: 0;
+}
+.ws-cn-manager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+/* The Plugins window (plugin-dev.tsx, TASK-YX58): the plugins developed on the node with an agent. */
+.pd-col {
+  display: grid;
+  gap: 12px;
+}
+.pd-list,
+.pd-proposals {
+  display: grid;
+  gap: 8px;
+}
+.pd-proposals .pd-h {
+  margin: 0;
+}
+.pd-proposal {
+  border-color: color-mix(in srgb, var(--ws-mgr) 40%, var(--ws-line-2));
+}
+.pd-why-label {
+  margin-right: 4px;
+  font-weight: 600;
+  color: var(--ws-muted);
+}
+.pd-idea-text {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ws-ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.pd-row {
+  color: inherit;
+  text-decoration: none;
+}
+.pd-row:hover {
+  border-color: var(--ws-faint);
+}
+.pd-new {
+  gap: 8px;
+}
+.pd-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ws-ink);
+}
+.pd-kinds {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.pd-kinds legend {
+  margin-bottom: 6px;
+  padding: 0;
+}
+.pd-kind {
+  display: grid;
+  gap: 2px;
+  padding: 8px 10px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 8px;
+  background: var(--ws-bg);
+  color: var(--ws-ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.pd-kind span {
+  font-size: 12px;
+  color: var(--ws-muted);
+}
+.pd-kind[aria-pressed="true"] {
+  border-color: var(--ws-accent);
+  background: var(--ws-sunk);
+}
+.pd-idea {
+  resize: vertical;
+  font-family: inherit;
+}
+.pd-place {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 340px;
+  height: 100%;
+  min-height: 0;
+}
+.pd-main {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.pd-main > .ws-view {
+  flex: 1;
+  min-height: 0;
+}
+.pd-side {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px 14px 24px;
+  border-left: 1px solid var(--ws-line);
+  background: var(--ws-side);
+}
+.pd-side-head {
+  display: grid;
+  gap: 2px;
+}
+.pd-back {
+  font-size: 12px;
+  text-decoration: none;
+}
+.pd-name {
+  margin: 0;
+  font-family: var(--mono);
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--ws-ink);
+  overflow-wrap: anywhere;
+}
+.pd-h {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ws-ink);
+}
+.pd-headline {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ws-ink);
+}
+.pd-changes {
+  display: grid;
+  gap: 3px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.pd-changes li {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+.pd-changes code {
+  overflow-wrap: anywhere;
+}
+.pd-st {
+  flex: none;
+  width: 64px;
+  font-size: 12px;
+  color: var(--ws-muted);
+}
+.pd-st.s-A {
+  color: var(--ws-done);
+}
+.pd-st.s-D {
+  color: var(--ws-fail);
+}
+.pd-abilities {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--ws-sunk);
+}
+.pd-abilities div {
+  display: grid;
+  grid-template-columns: 92px minmax(0, 1fr);
+  gap: 8px;
+}
+.pd-abilities dt {
+  font-size: 12px;
+  color: var(--ws-muted);
+}
+.pd-abilities dd {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--ws-ink);
+  overflow-wrap: anywhere;
+}
+.pd-diff {
+  margin-top: 0;
+}
+.pd-pre {
+  max-height: 360px;
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  overflow: auto;
+  border-radius: 6px;
+  background: var(--ws-bg);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  white-space: pre;
+}
+.pd-accept {
+  justify-self: start;
+}
+.pd-good {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ws-done);
+  overflow-wrap: anywhere;
+}
+.pd-use {
+  display: grid;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--ws-line);
+}
+.pd-v {
+  display: grid;
+  gap: 2px;
+  padding-top: 6px;
+  border-top: 1px solid var(--ws-line);
+}
+.pd-v:first-of-type {
+  border-top: 0;
+}
+.pd-v .ws-cn-name {
+  flex-wrap: wrap;
+  row-gap: 0;
+}
+.pd-v .ws-chip {
+  white-space: nowrap;
+}
+.pd-v-note {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--ws-ink);
+}
+.pd-conv {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  color: var(--ws-ink);
+  text-decoration: none;
+  font-size: 12.5px;
+}
+.pd-conv:hover,
+.pd-conv[aria-current="page"] {
+  background: var(--ws-hover);
+}
+.pd-conv-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@media (max-width: 900px) {
+  .pd-place {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) auto;
+  }
+  .pd-side {
+    border-left: 0;
+    border-top: 1px solid var(--ws-line);
+    max-height: 45vh;
+  }
+  .pd-kinds {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+/* Task sources of a project (plugins.tsx, docs/ui.md): one card per source, adding one in steps. */
+.ws-src-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+.ws-src-lead {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ws-muted);
+}
+.ws-src-list {
+  display: grid;
+  gap: 12px;
+}
+.ws-src-empty {
+  margin: 0;
+  padding: 14px 16px;
+  border: 1px dashed var(--ws-line-2);
+  border-radius: 10px;
+  font-size: 13px;
+  color: var(--ws-muted);
+}
+.ws-src-card {
+  display: grid;
+  gap: 12px;
+  padding: 14px 16px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 10px;
+  background: var(--ws-bg);
+  font-size: 13px;
+}
+.ws-src-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.ws-src-name {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.ws-src-name b {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ws-ink);
+}
+.ws-src-origin {
+  color: var(--ws-muted);
+  overflow-wrap: anywhere;
+}
+.ws-src-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  padding: 2px 10px;
+  border-radius: 999px;
+  background: var(--ws-sunk);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.ws-src-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.ws-src-badge.t-ok {
+  color: var(--ws-done);
+}
+.ws-src-badge.t-wait {
+  color: var(--ws-wait);
+}
+.ws-src-badge.t-bad {
+  color: var(--ws-fail);
+}
+.ws-src-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border-left: 3px solid currentColor;
+  background: var(--ws-sunk);
+  color: var(--ws-ink);
+  overflow-wrap: anywhere;
+}
+.ws-src-notice > span {
+  flex: 1 1 260px;
+}
+.ws-src-notice.t-bad {
+  border-left-color: var(--ws-fail);
+}
+.ws-src-notice.t-wait {
+  border-left-color: var(--ws-wait);
+}
+/* Workspaces of a project (workspaces.tsx): the line that says what a removal does. */
+.ws-wsp-say {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ws-ink);
+}
+.ws-src-review {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--ws-line);
+  border-radius: 8px;
+}
+.ws-src-dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 4px 14px;
+  margin: 0;
+}
+.ws-src-dl > div {
+  display: contents;
+}
+.ws-src-dl dt {
+  color: var(--ws-muted);
+}
+.ws-src-dl dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+/* The choices of how a repository comes into a workspace (repositories.tsx): a word per button, never broken. */
+.ws-src-dl .ws-seg,
+.ws-src-ctl .ws-seg {
+  flex-wrap: wrap;
+}
+.ws-src-dl .ws-seg button,
+.ws-src-ctl .ws-seg button {
+  white-space: nowrap;
+  overflow-wrap: normal;
+}
+.ws-src-form {
+  display: grid;
+  gap: 0;
+  border-top: 1px solid var(--ws-line);
+}
+.ws-src-field {
+  display: grid;
+  grid-template-columns: minmax(140px, 220px) minmax(0, 1fr);
+  gap: 16px;
+  align-items: center;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--ws-line);
+}
+/* The name and its (i) flow as one line of text, so the (i) stays after the last word when the name wraps. */
+.ws-src-label {
+  line-height: 1.4;
+}
+.ws-src-label .ws-info {
+  margin-left: 6px;
+  vertical-align: -2px;
+}
+.ws-src-label > span:first-child {
+  color: var(--ws-ink);
+  font-weight: 500;
+}
+.ws-src-help {
+  margin: 0;
+  font-size: 12px;
+  color: var(--ws-muted);
+  overflow-wrap: anywhere;
+}
+.ws-src-ctl {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-height: 30px;
+}
+.ws-src-pick {
+  width: 100%;
+}
+.ws-src-pick .ws-picker-btn {
+  width: 100%;
+}
+.ws-src-input {
+  width: 100%;
+}
+.ws-src-secrets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+}
+.ws-src-more {
+  display: grid;
+  gap: 4px;
+  padding-top: 10px;
+}
+.ws-src-disclose {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  justify-self: start;
+  padding: 2px 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 13px;
+  color: var(--ws-muted);
+  cursor: pointer;
+}
+.ws-src-disclose:hover {
+  color: var(--ws-ink);
+}
+.ws-src-caret {
+  width: 0;
+  height: 0;
+  border-top: 4px solid transparent;
+  border-bottom: 4px solid transparent;
+  border-left: 5px solid currentColor;
+  transition: transform 0.12s;
+}
+.ws-src-caret.open {
+  transform: rotate(90deg);
+}
+.ws-src-options .ws-src-field:last-child {
+  border-bottom: 0;
+}
+.ws-src-error {
+  margin: 8px 0 0;
+}
+.ws-src-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 12px;
+}
+.ws-src-acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.ws-sync {
+  display: grid;
+  gap: 8px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--ws-line);
+}
+.ws-sync .ws-src-acts {
+  justify-content: flex-end;
+  align-items: center;
+}
+.ws-src-why {
+  font-size: 12px;
+  color: var(--ws-muted);
+}
+.ws-btn.quiet {
+  border-color: transparent;
+  color: var(--ws-muted);
+}
+.ws-btn.quiet:hover {
+  border-color: var(--ws-line-2);
+  color: var(--ws-ink);
+}
+a.ws-btn {
+  text-decoration: none;
+}
+.ws-src-add {
+  border-color: var(--ws-ink);
+}
+.ws-src-steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin: 2px 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: 12px;
+  color: var(--ws-faint);
+}
+.ws-src-steps li.on {
+  color: var(--ws-ink);
+  font-weight: 600;
+}
+.ws-src-steps li.done {
+  color: var(--ws-muted);
+}
+.ws-src-kinds {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 10px;
+}
+.ws-src-kind {
+  display: grid;
+  align-content: start;
+  gap: 4px;
+  padding: 12px 14px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 8px;
+  background: var(--ws-bg);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  color: var(--ws-muted);
+  cursor: pointer;
+}
+.ws-src-kind b {
+  font-size: 14px;
+  color: var(--ws-ink);
+}
+.ws-src-kind:hover:not(:disabled) {
+  border-color: var(--ws-ink);
+}
+.ws-src-kind:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+@media (max-width: 640px) {
+  .ws-src-field {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+  }
+}
+
+/* The frame of the settings (settings-frame.tsx): the menu of a project's sections and the node's on the left,
+   one section beside it. Narrow (a phone, a thin window), the menu is a strip of sections above. */
+.ws-cfg-box {
+  container: ws-cfg / inline-size;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+.ws-cfg {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+.ws-cfg-nav {
+  display: grid;
+  align-content: start;
+  gap: 18px;
+  padding: 22px 10px 22px 16px;
+  border-right: 1px solid var(--ws-line);
+  overflow: auto;
+}
+.ws-cfg-group {
+  display: grid;
+  gap: 2px;
+}
+.ws-cfg-gh {
+  padding: 0 8px;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--ws-faint);
+}
+.ws-cfg-short {
+  display: none;
+}
+.ws-cfg-name {
+  padding: 2px 8px 6px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ws-ink);
+  overflow-wrap: anywhere;
+}
+.ws-cfg-pick {
+  margin: 2px 0 6px;
+}
+.ws-cfg-pick .ws-picker-btn {
+  width: 100%;
+}
+.ws-cfg-items {
+  display: grid;
+  gap: 1px;
+}
+.ws-cfg-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  font-size: 13px;
+  color: var(--ws-muted);
+  text-decoration: none;
+  white-space: nowrap;
+}
+.ws-cfg-item:hover {
+  background: var(--ws-hover);
+  color: var(--ws-ink);
+}
+.ws-cfg-item[aria-current="page"] {
+  background: var(--ws-sunk);
+  color: var(--ws-ink);
+  font-weight: 600;
+}
+.ws-cfg-item.danger {
+  color: var(--ws-fail);
+}
+.ws-cfg-flag {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ws-fail);
+}
+.ws-cfg-main {
+  min-width: 0;
+  overflow: auto;
+}
+.ws-cfg-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px 16px;
+  margin-bottom: 6px;
+}
+.ws-cfg-main .ws-set-h,
+.ws-cfg-head .ws-set-h {
+  margin: 0 0 4px;
+  font-size: 18px;
+  font-weight: 600;
+  text-transform: none;
+  letter-spacing: 0;
+  color: var(--ws-ink);
+}
+.ws-cfg-lead {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ws-muted);
+}
+.ws-rd-group {
+  margin-top: 10px;
+}
+.ws-rd-gh {
+  margin: 0 0 2px;
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--ws-muted);
+}
+@container ws-cfg (max-width: 720px) {
+  .ws-cfg-nav {
+    grid-auto-flow: row;
+    gap: 6px;
+    padding: 10px 12px;
+    border-right: 0;
+    border-bottom: 1px solid var(--ws-line);
+  }
+  .ws-cfg-group {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+  .ws-cfg-gh {
+    flex: none;
+    display: grid;
+    width: 84px;
+    padding: 0;
+    font-size: 10px;
+  }
+  .ws-cfg-short {
+    display: block;
+    overflow: hidden;
+    font-size: 12px;
+    font-weight: 600;
+    text-transform: none;
+    letter-spacing: 0;
+    color: var(--ws-ink);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .ws-cfg-name,
+  .ws-cfg-pick {
+    display: none;
+  }
+  .ws-cfg-items {
+    display: flex;
+    gap: 4px;
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+    padding-right: 24px;
+    mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
+  }
+  .ws-cfg-item {
+    flex: none;
+    padding: 5px 10px;
+    border: 1px solid var(--ws-line-2);
+    border-radius: 999px;
+  }
+  .ws-cfg-main .ws-set {
+    padding: 16px 14px 32px;
+  }
+}
+@container ws-cfg (max-width: 720px) {
+  .ws-cfg {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+}
+
+/* Task sources: the list of them on the left, the one picked beside it. */
+.ws-src-split {
+  container: ws-src / inline-size;
+  display: grid;
+  grid-template-columns: 200px minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+.ws-src-nav {
+  display: grid;
+  gap: 2px;
+}
+.ws-src-pickrow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: none;
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  color: var(--ws-ink);
+  cursor: pointer;
+}
+.ws-src-pickrow:hover {
+  background: var(--ws-hover);
+}
+.ws-src-pickrow[aria-current="true"] {
+  border-color: var(--ws-line-2);
+  background: var(--ws-sunk);
+  font-weight: 600;
+}
+.ws-src-pickrow.add {
+  color: var(--ws-muted);
+}
+.ws-src-pickname {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ws-src-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--ws-faint);
+}
+.ws-src-dot.t-ok {
+  background: var(--ws-done);
+}
+.ws-src-dot.t-wait {
+  background: var(--ws-wait);
+}
+.ws-src-dot.t-bad {
+  background: var(--ws-fail);
+}
+.ws-src-plus {
+  width: 8px;
+  text-align: center;
+}
+.ws-src-detail {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+@container ws-cfg (max-width: 720px) {
+  .ws-src-split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ws-src-nav {
+    display: flex;
+    gap: 4px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .ws-src-pickrow {
+    flex: none;
+    border-color: var(--ws-line-2);
+    border-radius: 999px;
+    padding: 5px 12px;
+  }
+  .ws-src-field {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+  }
+  .ws-src-pick,
+  .ws-src-input {
+    width: 100%;
+    max-width: none;
+  }
+  .ws-src-card {
+    padding: 12px;
+  }
+  .ws-srow {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+  }
+}
+
+/* An on/off switch (ui.tsx Switch): a checkbox drawn as a knob that slides right when it is on. */
+.ws-switch {
+  appearance: none;
+  position: relative;
+  flex: none;
+  width: 34px;
+  height: 20px;
+  margin: 0;
+  border-radius: 999px;
+  background: var(--ws-line-2);
+  cursor: pointer;
+  transition: background 0.15s;
+}
+.ws-switch::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--ws-bg);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.25);
+  transition: transform 0.15s;
+}
+.ws-switch:checked {
+  background: var(--ws-ink);
+}
+.ws-switch:checked::after {
+  transform: translateX(14px);
+}
+.ws-switch:focus-visible {
+  outline: 2px solid var(--ws-ink);
+  outline-offset: 2px;
+}
+.ws-switch:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* A phone, below 760 px (docs/ui.md, "Phone"): one screen at a time. The bar on top opens the left column as a menu
+   over the whole screen; a panel covers the centre; nothing is dragged or resized. */
+/* Fixed to the edges of the screen: on iOS 100dvh misses the status bar's height in an app added to the home screen.
+   With the keyboard open it keeps to what the keyboard leaves (workspace.tsx sets --ws-vv-h and --ws-vv-top), as iOS
+   would push the page up under it instead. */
+.ws.phone,
+.ws.phone.no-right {
+  position: fixed;
+  inset: 0;
+  height: auto;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+}
+:root.ws-kb .ws.phone {
+  top: var(--ws-vv-top, 0);
+  bottom: auto;
+  height: var(--ws-vv-h, 100%);
+}
+/* Whatever iOS shows past the workspace (the edges of a home-screen app) is the workspace's colour, not black. */
+body:has(.ws.phone) {
+  background: #ffffff;
+}
+:root[data-theme="dark"] body:has(.ws.phone) {
+  background: #1a1b1e;
+}
+.ws.phone .ws-composer {
+  padding: 8px 12px calc(10px + env(safe-area-inset-bottom));
+}
+:root.ws-kb .ws.phone .ws-composer {
+  padding-bottom: 8px;
+}
+/* With the keyboard up the list keeps what room is left: the hint under the field goes. */
+:root.ws-kb .ws.phone .ws-cbar .ws-hint {
+  visibility: hidden;
+}
+.ws-phonebar {
+  position: relative;
+  z-index: 32;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: calc(58px + env(safe-area-inset-top));
+  padding: calc(6px + env(safe-area-inset-top)) 12px 0 6px;
+  border-bottom: 1px solid var(--ws-line);
+  background: var(--ws-bg);
+}
+.ws-menubtn {
+  position: relative;
+  width: 40px;
+  height: 40px;
+  border: 0;
+  border-radius: 9px;
+  background: none;
+  color: var(--ws-ink);
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+}
+.ws-menubadge {
+  position: absolute;
+  top: 2px;
+  right: 0;
+  min-width: 16px;
+  padding: 0 4px;
+  border-radius: 99px;
+  background: var(--ws-wait);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 16px;
+}
+.ws-phonetitle {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  color: inherit;
+  text-decoration: none;
+  line-height: 1.25;
+}
+.ws-phonetitle b {
+  font-size: 16px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ws-phonetitle .ws-faint {
+  font-size: 12px;
+}
+.ws.phone .ws-left {
+  position: absolute;
+  inset: 0;
+  z-index: 31;
+  padding: calc(66px + env(safe-area-inset-top)) 14px calc(12px + env(safe-area-inset-bottom));
+  border-right: 0;
+  overflow-y: auto;
+}
+.ws.phone:not(.menu) .ws-left {
+  display: none;
+}
+/* The menu and the panels lie over the phone's screen, which is their containing block. */
+.ws.phone .ws-right {
+  position: absolute;
+  top: calc(58px + env(safe-area-inset-top));
+  left: 0;
+  right: 0;
+  bottom: 0;
+  max-width: none;
+  z-index: 30;
+  border-left: 0;
+  box-shadow: none;
+}
+.ws.phone .ws-pcol {
+  flex: 1;
+  width: 100%;
+}
+.ws.phone .ws-colgrip,
+.ws.phone .ws-pgrip {
+  display: none;
+}
+.ws.phone .ws-pbar {
+  cursor: default;
+}
+.ws.phone .ws-wbody {
+  padding-bottom: calc(14px + env(safe-area-inset-bottom));
+}
+/* The board of a phone is a list of rows of two lines (the list's own narrow layout), with no buttons: what the
+   person is asked shows in the pill, and the task opens where the decision is made. */
+.ws.phone .ws-lrow .ws-cacts {
+  display: none;
+}
+.ws.phone .ws-lrow .ws-ct {
+  font-size: 15px;
+}
+/* The bar on top says what the board shows and adds a task: the board's own head is not repeated. */
+.ws.phone .ws-home > .ws-head {
+  display: none;
+}
+.ws.phone .ws-plugin-banner > span {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+.ws.phone .ws-plugin-banner > a {
+  display: none;
+}
+.ws.phone .ws-comp,
+.ws.phone .ws-comp > *,
+.ws.phone .ws-cbox > * {
+  min-width: 0;
+}
+.ws.phone .ws-hint {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ws-phonenew {
+  margin-left: auto;
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  border-radius: 9px;
+  color: var(--ws-ink);
+  font-size: 22px;
+  text-decoration: none;
+}
+
+/* The microphone's box in the message field, and a talk's mark on its conversation in the side list (voice.tsx). */
+.ws-mic-box {
+  position: relative;
+  display: inline-flex;
+}
+.ws-voice-mark {
+  margin-left: auto;
+  flex: none;
+  font-size: 11px;
+  color: var(--ws-done);
+  font-variant-numeric: tabular-nums;
+}
+
+/* How loud the person is, beside the state of a talk (voice.tsx): bars that follow the microphone. */
+.ws-vp-meter {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 18px;
+  flex: none;
+}
+.ws-vp-meter i {
+  display: block;
+  width: 3px;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--ws-faint);
+  transition: height 0.06s linear;
+}
+.ws-vp-meter.on i {
+  background: var(--ws-done);
+}
+.ws-vp-orb {
+  transform-origin: center;
+}
+/* A conversation with earlier talks: the first press opens them, the next one talks (voice.tsx, MicButton). */
+.ws-mic.earlier::after {
+  content: "";
+  position: absolute;
+  top: -1px;
+  right: -1px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--ws-wait);
+  box-shadow: 0 0 0 2px var(--ws-bg);
+}
+
+/* The node's MCP access (`mcp-access.tsx`): the endpoint, how an engine connects, the tokens. */
+.ws-mcp .ws-cn-card + .ws-cn-head {
+  margin-top: 18px;
+}
+.ws-mcp-h {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+.ws-mcp-tokens-head {
+  align-items: center;
+  margin: 18px 0 8px;
+}
+.ws-mcp-addr {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ws-mcp-addr code {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  padding: 6px 10px;
+  border: 1px solid var(--ws-line);
+  border-radius: 6px;
+  background: var(--ws-sunk);
+  font-family: var(--mono);
+  font-size: 12px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ws-mcp-copy {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 6px;
+  background: var(--ws-bg);
+  color: var(--ws-muted);
+  font-size: 13px;
+  cursor: pointer;
+}
+.ws-mcp-copy svg {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.4;
+}
+.ws-mcp-copy:hover {
+  color: var(--ws-ink);
+}
+.ws-mcp-fold summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ws-ink);
+}
+.ws-mcp-fold {
+  padding-top: 8px;
+  border-top: 1px solid var(--ws-line);
+}
+.ws-mcp-tabs {
+  display: flex;
+  gap: 2px;
+  margin-top: 8px;
+  border-bottom: 1px solid var(--ws-line-2);
+}
+.ws-mcp-tabs button {
+  margin-bottom: -1px;
+  padding: 6px 10px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: var(--ws-muted);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.ws-mcp-tabs button[aria-selected="true"] {
+  border-bottom-color: var(--ws-ink);
+  color: var(--ws-ink);
+  font-weight: 600;
+}
+.ws-mcp-code {
+  position: relative;
+  margin-top: 8px;
+}
+.ws-mcp-code pre {
+  margin: 0;
+  padding: 10px 44px 10px 12px;
+  border-radius: 8px;
+  background: #1c1d21;
+  color: #e8e8ea;
+  font-family: var(--mono);
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.ws-mcp-code .ws-mcp-copy {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 26px;
+  height: 26px;
+  border-color: #44464d;
+  background: transparent;
+  color: #c8c9cf;
+}
+.ws-mcp-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ws-mcp-chip {
+  padding: 1px 8px;
+  border: 1px solid var(--ws-line);
+  border-radius: 10px;
+  background: var(--ws-sunk);
+  font-size: 12px;
+}
+.ws-mcp-chip.strong {
+  border-color: color-mix(in srgb, var(--ws-wait) 30%, transparent);
+  background: color-mix(in srgb, var(--ws-wait) 12%, transparent);
+  color: var(--ws-ink);
+}
+.ws-mcp-form {
+  display: grid;
+  gap: 6px;
+}
+/* The page's own label and input rules are for its old forms: a radio, a box and a label here keep their size. */
+.ws-mcp-form label {
+  margin: 0;
+}
+.ws-mcp-form input[type="radio"],
+.ws-mcp-form input[type="checkbox"]:not(.ws-switch) {
+  flex: none;
+  width: auto;
+  margin: 3px 0 0;
+  padding: 0;
+}
+.ws-mcp-form .ws-switch {
+  padding: 0;
+  border: 0;
+}
+.ws-mcp-label {
+  margin-top: 10px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.ws-mcp-choice {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  padding: 8px 10px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 8px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.ws-mcp-choice.on {
+  border-color: var(--ws-accent);
+  background: color-mix(in srgb, var(--ws-accent) 7%, transparent);
+}
+.ws-mcp-choice input {
+  margin-top: 3px;
+}
+.ws-mcp-choice > span {
+  display: grid;
+  flex: 1;
+  gap: 2px;
+  min-width: 0;
+}
+.ws-mcp-projects label {
+  display: flex;
+  gap: 6px;
+  align-items: flex-start;
+}
+.ws-mcp-projects {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px 12px;
+  padding: 0 10px;
+  font-size: 13px;
+}
+.ws-mcp-rights {
+  display: grid;
+  padding: 0 4px 0 10px;
+}
+.ws-mcp-right {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  padding: 8px 0;
+  border-top: 1px solid var(--ws-line);
+}
+.ws-mcp-right:first-child {
+  border-top: 0;
+}
+.ws-mcp-what {
+  display: grid;
+  flex: 1;
+  gap: 2px;
+  font-size: 13px;
+}
+.ws-mcp-warn {
+  color: var(--ws-wait);
+  font-size: 12.5px;
+}
+.ws-mcp-notice {
+  padding: 8px 10px;
+  border: 1px solid color-mix(in srgb, var(--ws-wait) 30%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--ws-wait) 10%, transparent);
+  font-size: 13px;
+}
+.ws-btn.ws-mcp-revoke {
+  border-color: var(--ws-fail);
+  background: var(--ws-fail);
+  color: #fff;
+}
+.ws-mcp-table {
+  width: 100%;
+  border-collapse: collapse;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 8px;
+  border-spacing: 0;
+  overflow: hidden;
+  background: var(--ws-bg);
+  font-size: 13px;
+}
+.ws-mcp-table th {
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--ws-line-2);
+  color: var(--ws-faint);
+  font-size: 12px;
+  font-weight: 500;
+  text-align: left;
+}
+.ws-mcp-table td {
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--ws-line);
+  vertical-align: middle;
+}
+.ws-mcp-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+.ws-mcp-table tbody tr:hover td {
+  background: var(--ws-hover);
+}
+.ws-mcp-tname {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ws-mcp-tprojects {
+  max-width: 200px;
+  overflow: hidden;
+  color: var(--ws-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ws-mcp-chip {
+  white-space: nowrap;
+}
+.ws-mcp-tmade {
+  white-space: nowrap;
+}
+.ws-mcp-tacts {
+  width: 1%;
+  text-align: right;
+  white-space: nowrap;
+}
+.ws-mcp-link {
+  width: auto;
+  margin-left: 4px;
+  padding: 2px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ws-muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.ws-mcp-link:hover:not(:disabled) {
+  background: var(--ws-sunk);
+  color: var(--ws-ink);
+}
+.ws-mcp-link.danger:hover:not(:disabled) {
+  color: var(--ws-fail);
+}
+.ws-mcp-link:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+@media (max-width: 640px) {
+  .ws-mcp-table,
+  .ws-mcp-table tbody {
+    display: block;
+  }
+  .ws-mcp-table thead {
+    display: none;
+  }
+  .ws-mcp-table tr {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 4px 8px;
+    padding: 9px 12px;
+    border-bottom: 1px solid var(--ws-line);
+  }
+  .ws-mcp-table tbody tr:last-child {
+    border-bottom: 0;
+  }
+  .ws-mcp-table td {
+    padding: 0;
+    border: 0;
+  }
+  .ws-mcp-table .ws-mcp-tprojects,
+  .ws-mcp-table .ws-mcp-tmade {
+    max-width: none;
+  }
+  .ws-mcp-table td:nth-child(3) {
+    grid-column: 1 / -1;
+  }
+  .ws-mcp-tacts {
+    grid-row: 1;
+    grid-column: 2;
+  }
+  .ws-mcp-tmade {
+    display: none;
+  }
+  .ws-mcp-table .ws-mcp-chips {
+    flex-wrap: wrap;
+  }
+}
+
+/* Settings → Manager (manager-settings.tsx): the engines of the node, a row each, and the instructions. */
+.ws-mgs-engines {
+  display: grid;
+}
+.ws-mgs-engine {
+  display: grid;
+  grid-template-columns: 160px 1fr;
+  gap: 14px;
+  align-items: center;
+  padding: 10px 0;
+  border-top: 1px solid var(--ws-line);
+}
+.ws-mgs-engine:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+.ws-mgs-name {
+  display: grid;
+}
+.ws-mgs-name b {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ws-ink);
+}
+.ws-mgs-name small {
+  color: var(--ws-muted);
+  font-size: 12px;
+}
+.ws-mgs-facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  font-size: 13px;
+}
+.ws-mgs-why {
+  color: var(--ws-muted);
+}
+.ws-mgs-text {
+  width: 100%;
+  min-height: 84px;
+  resize: vertical;
+  font: inherit;
+  line-height: 1.5;
+}
+
+/* The engine, the model and the effort of a manager conversation, at the left of the bar under its field. */
+.ws-cbar-opts {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.ws-opt.ws-opt-chip .ws-picker-btn {
+  border-radius: 999px;
+  padding: 2px 10px;
+}
+.ws-engine-tag {
+  font-size: 12px;
+  font-weight: 600;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--ws-sunk);
+  color: var(--ws-ink);
+}
+
+/* How full a conversation is (usage-ring.tsx): one ring beside the message field, its details on a click. */
+.ws-ring-box {
+  position: relative;
+  display: inline-flex;
+}
+.ws-ring {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 0;
+  background: none;
+  padding: 2px 4px;
+  border-radius: 7px;
+  font-size: 12px;
+  color: var(--ws-muted);
+  cursor: pointer;
+}
+.ws-ring:hover {
+  background: var(--ws-sunk);
+}
+.ws-ring-bg {
+  stroke: var(--ws-line-2);
+}
+.ws-ring-fg {
+  stroke: var(--ws-faint);
+}
+.ws-ring.t-wait .ws-ring-fg {
+  stroke: var(--ws-wait);
+}
+.ws-ring.t-fail .ws-ring-fg {
+  stroke: var(--ws-fail);
+}
+.ws-ring.t-wait b {
+  color: var(--ws-wait);
+}
+.ws-ring.t-fail b {
+  color: var(--ws-fail);
+}
+.ws-ring-pop {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 8px);
+  z-index: 20;
+  width: 320px;
+  padding: 10px 12px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 10px;
+  background: var(--ws-bg);
+  box-shadow: 0 10px 30px rgba(20, 22, 30, 0.14);
+  font-size: 13px;
+  color: var(--ws-ink);
+}
+.ws-ring-h {
+  font-weight: 600;
+  margin: 2px 0 6px;
+}
+.ws-ring-h:not(:first-child) {
+  margin-top: 10px;
+}
+.ws-ring-row {
+  display: grid;
+  grid-template-columns: 84px 1fr auto;
+  gap: 8px;
+  align-items: center;
+  padding: 3px 0;
+}
+.ws-ring-bar {
+  position: relative;
+  height: 5px;
+  border-radius: 3px;
+  background: var(--ws-sunk);
+  overflow: hidden;
+}
+.ws-ring-bar i {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: 3px;
+  background: var(--ws-done);
+}
+.ws-ring-bar i.t-wait {
+  background: var(--ws-wait);
+}
+.ws-ring-bar i.t-fail {
+  background: var(--ws-fail);
+}
+.ws-ring-said {
+  color: var(--ws-muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.ws-ring-foot {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--ws-line);
+  color: var(--ws-muted);
+  font-size: 12px;
+}
+.ws-mgs-limit {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ws-muted);
+}
+.ws-mgs-limit .ws-ring-bar {
+  display: inline-block;
+  width: 46px;
 }

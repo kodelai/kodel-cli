@@ -1,12 +1,17 @@
 /**
  * The sessions a person starts by hand, with no run (the web UI's Worker mode): a coding agent of `worker: sdk` in a
- * worktree, a first message, a stream, an interrupt and a stop. This is the node's side of `GET|POST /workers`: what
+ * worktree, a first message, a stream, an interrupt and a stop. A session that went to sleep (its holder ended it, idle:
+ * `sdk.idle_stop_ms`) or was stopped is continued by the next message, in a new session that takes its name and resumes
+ * the engine's conversation; its stream shows every session of that chain in order. This is the node's side of
+ * `GET|POST /workers`: what
  * the routes in `handler.ts` call, behind ports so that the rules are tested without a socket, a git or an agent.
  *
  * What it decides, and what it does not: it decides nothing for the person about any run. The agent it starts has the
  * tools of a worker (never a decision tool), no pipeline and no gate, and no one wakes it (`wake` is the holder's, and
- * only for the agent of a run). It starts only on a person's request, and the engine's settings it uses are the ones
- * `check` compared with the commit and the caller had confirmed, handed on as they were compared.
+ * only for the agent of a run). It starts on a person's request, or on a manager's whose project allows it
+ * (`decisions.agent.start_task`, `manager_session_start`); the engine's settings it uses are the ones `check` compared
+ * with the commit and the caller had confirmed (a manager never confirms: it is refused where there is anything to),
+ * handed on as they were compared.
  */
 import { randomInt } from "node:crypto";
 import {
@@ -18,22 +23,30 @@ import {
 } from "@kodel-ai/local";
 import type { EngineDiff, WorkerEngine, WorkerView } from "@kodel-ai/node-client";
 import {
+  MODEL_NAME,
+  modelOfFeed,
   type SessionAdapter,
+  type SessionEvent,
   type SessionListEntry,
   type SessionWorker,
+  type Started,
+  type StopVia,
   sdkCapabilities,
+  sessionTaskDraft,
+  type TaskDraft,
 } from "@kodel-ai/pipeline-core";
 import { stateLabel } from "../agent-commands";
 import { AGENT_PROFILES, settingsFor, workerMechanismOf } from "../agent-profiles";
 import { plain } from "../plain";
 import {
+  type ContinueSessionInput,
   type StartSessionInput,
   WORKER_ID_PATTERN,
   workerSessionNameOf,
   workerSessionWidOf,
 } from "../worker-launcher";
 import { startedOf } from "../worker-launcher-session";
-import { type AgentLink, type AgentTarget, agentOver, type WebAgent } from "./agent";
+import { type AgentLink, type AgentTarget, agentOver, redactDeep, type WebAgent } from "./agent";
 
 export type { EngineDiff, WorkerEngine, WorkerView } from "@kodel-ai/node-client";
 
@@ -51,6 +64,10 @@ export interface StartWorkerInput {
   engine?: string;
   /** `same`: the worktree of the task's open run, if it has one. */
   branch: "same" | "own";
+  /** The manager session that asked for it (`spec.parent`): the link its wake-up follows. */
+  parent?: string;
+  /** Who started it; a person at the page when absent. */
+  startedBy?: Started;
 }
 
 /**
@@ -83,6 +100,10 @@ export type WorkerAct =
 export interface WorkerSessions {
   /** The live sessions and the last twenty that ended, the live ones first. */
   list(): Promise<WorkerView[]>;
+  /** The same list, each with the session that started it (`parent`), when one did. */
+  records(): Promise<{ view: WorkerView; parent?: string }[]>;
+  /** What the feed of a session kept (completed events only), redacted; nothing for a session that is not ours. */
+  feed(wid: string): Promise<{ view: WorkerView; events: SessionEvent[] } | undefined>;
   get(wid: string): Promise<WorkerView | undefined>;
   /** The engines a session can be started with, or why they cannot be told. */
   engines(): Promise<{ ok: true; engines: WorkerEngine[] } | { ok: false; reason: string }>;
@@ -94,8 +115,29 @@ export interface WorkerSessions {
   ) => Promise<(Awaited<ReturnType<WebAgent["agentEvents"]>> & { agent: WorkerView }) | undefined>;
   interrupt(wid: string): Promise<WorkerAct>;
   send(wid: string, text: string): Promise<WorkerAct>;
-  stop(wid: string): Promise<WorkerAct>;
+  /** The model from the next turn on; a session that is over takes it when it is continued. */
+  setModel(
+    wid: string,
+    model: string,
+  ): Promise<WorkerAct | { ok: false; code: "not_supported"; reason: string }>;
+  /** A person's stop; `via` says the path (the page by default, `manager` for a manager's). */
+  stop(wid: string, via?: StopVia): Promise<WorkerAct>;
+  /**
+   * Ties a session started without a task to one afterwards (TS5): every session of its chain from the newest on
+   * (a continuation keeps it), with a note on the task.
+   */
+  linkTask(wid: string, typed: string, by?: "person" | "agent"): Promise<WorkerLinkResult>;
+  /** A task drafted from the session (what the person asked, the branch); nothing for a session that is not ours. */
+  taskDraft(wid: string): Promise<TaskDraft | undefined>;
 }
+
+export type WorkerLinkResult =
+  | { ok: true; key: string; already: boolean; warning?: string }
+  | {
+      ok: false;
+      code: "not_found" | "no_tasks" | "task_not_found" | "already_linked" | "not_supported";
+      reason: string;
+    };
 
 /** A directory made for a session, as the provider says it (`GitWorktreeProvider.prepareSession`). */
 export interface WorkerWorkdir {
@@ -103,14 +145,23 @@ export interface WorkerWorkdir {
   branch: string;
   created: boolean;
   shared: boolean;
+  /** The node's record of the folder (TASK-WS). */
+  workspace?: string;
 }
 
 export interface WorkerSessionsDeps {
-  adapter: AgentLink["adapter"] & Pick<SessionAdapter, "list" | "stop">;
+  adapter: AgentLink["adapter"] &
+    Pick<SessionAdapter, "list" | "stop" | "feed" | "setModel" | "linkTask">;
   /** The launcher's start of a session with no run. */
   startSession(input: StartSessionInput): Promise<{ id: string; name: string }>;
+  /** The launcher's continuation of one that is over; absent: a message to it is refused. */
+  continueSession?(input: ContinueSessionInput): Promise<{ id: string; name: string }>;
   worktrees: {
-    prepareSession(input: { wid: string; sharedWith?: string }): Promise<WorkerWorkdir | undefined>;
+    prepareSession(input: {
+      wid: string;
+      sharedWith?: string;
+      task?: string;
+    }): Promise<WorkerWorkdir | undefined>;
     discard(workdir: WorkerWorkdir): Promise<void>;
   };
   /** The open runs of a task, with the folder each works in (nothing for one that works in the root). */
@@ -119,6 +170,17 @@ export interface WorkerSessionsDeps {
   taskExists(key: string): Promise<"found" | "missing" | "off">;
   /** The `engines` block of the working copy against the commit. Throws when the working copy does not load. */
   engines(): Promise<EnginesAgainstHead>;
+  /** The engines found on the node's machine; absent: every engine counts as found. */
+  installed?(): Promise<string[]>;
+  /**
+   * The tracker, for a session tied to a task afterwards (TS5): the key as it resolves it (throws for one that is
+   * not there), and a note on the task that names the session (a warning when it could not be written). Absent: this
+   * project keeps no tasks.
+   */
+  tasks?: {
+    resolve(typed: string): Promise<string>;
+    note(key: string, text: string): Promise<string | undefined>;
+  };
   /** The project's redaction. */
   redact: (text: string) => string;
   /** A new id; random unless a test gives one. */
@@ -159,6 +221,8 @@ const isLive = (entry: SessionListEntry): boolean =>
 
 export function workerSessions(deps: WorkerSessionsDeps): WorkerSessions {
   const newWid = deps.newWid ?? newWorkerId;
+  /** The model a person chose for a session while it did not run, by `wid`: the session that continues it takes it. */
+  const chosenModels = new Map<string, string>();
 
   /** The sessions started by hand: a name of ours, a `worker` record, an sdk session, a record that can be read. */
   const ours = (entry: SessionListEntry): entry is SessionListEntry & { worker: SessionWorker } =>
@@ -197,6 +261,15 @@ export function workerSessions(deps: WorkerSessionsDeps): WorkerSessions {
     return found.filter(ours).sort((a, b) => (a.id < b.id ? 1 : -1))[0];
   };
 
+  /** Every session of a name, oldest first: the first one and each that continued it. */
+  const chainOf = async (
+    wid: string,
+  ): Promise<(SessionListEntry & { worker: SessionWorker })[]> => {
+    if (!WORKER_ID_PATTERN.test(wid)) return [];
+    const found = await deps.adapter.list({ name: workerSessionNameOf(wid) });
+    return found.filter(ours).sort((a, b) => (a.id < b.id ? -1 : 1));
+  };
+
   const targetOf = async (wid: string): Promise<AgentTarget | undefined> => {
     const entry = await find(wid);
     if (entry === undefined) return undefined;
@@ -221,6 +294,12 @@ export function workerSessions(deps: WorkerSessionsDeps): WorkerSessions {
     reason: `there is no session ${wid} started by hand`,
   });
 
+  const notOurs = (wid: string): WorkerLinkResult => ({
+    ok: false,
+    code: "not_found",
+    reason: `there is no session ${wid} started by hand`,
+  });
+
   const act = async (
     wid: string,
     what: () => Promise<{ ok: true } | { ok: false; reason: string }>,
@@ -231,12 +310,14 @@ export function workerSessions(deps: WorkerSessionsDeps): WorkerSessions {
   };
 
   /** The engines of the working copy that are `worker: sdk`, the default first. */
-  const sdkEngines = (found: EnginesAgainstHead): string[] => {
+  const sdkEngines = async (found: EnginesAgainstHead): Promise<string[]> => {
+    const installed = deps.installed === undefined ? undefined : new Set(await deps.installed());
     const usable = Object.values(AGENT_PROFILES)
       .filter(
         (p) =>
           p.mechanisms.includes("sdk") &&
-          workerMechanismOf(settingsFor(found.engines, p.name)) === "sdk",
+          workerMechanismOf(settingsFor(found.engines, p.name)) === "sdk" &&
+          (installed === undefined || installed.has(p.name)),
       )
       .map((p) => p.name);
     return [
@@ -264,15 +345,50 @@ export function workerSessions(deps: WorkerSessionsDeps): WorkerSessions {
     };
   };
 
+  const listed = async (): Promise<(SessionListEntry & { worker: SessionWorker })[]> => {
+    // One row a session: the newest record of a name (the ones before it are the conversation it continues).
+    const newest = new Map<string, SessionListEntry & { worker: SessionWorker }>();
+    for (const entry of (await deps.adapter.list()).filter(ours)) {
+      const name = entry.name ?? "";
+      const known = newest.get(name);
+      if (known === undefined || known.id < entry.id) newest.set(name, entry);
+    }
+    const entries = [...newest.values()];
+    const live = entries.filter(isLive).sort((a, b) => (a.id < b.id ? 1 : -1));
+    const ended = entries
+      .filter((e) => !isLive(e))
+      .sort((a, b) => (a.id < b.id ? 1 : -1))
+      .slice(0, ENDED_SESSIONS_LISTED);
+    return [...live, ...ended];
+  };
+
   return {
     async list() {
-      const entries = (await deps.adapter.list()).filter(ours);
-      const live = entries.filter(isLive).sort((a, b) => (a.id < b.id ? 1 : -1));
-      const ended = entries
-        .filter((e) => !isLive(e))
-        .sort((a, b) => (a.id < b.id ? 1 : -1))
-        .slice(0, ENDED_SESSIONS_LISTED);
-      return [...live, ...ended].map(viewOf);
+      return (await listed()).map(viewOf);
+    },
+
+    async records() {
+      return (await listed()).map((entry) => ({
+        view: viewOf(entry),
+        ...(entry.parent === undefined ? {} : { parent: entry.parent }),
+      }));
+    },
+
+    async feed(wid) {
+      const entry = await find(wid);
+      if (entry === undefined) return undefined;
+      let events: SessionEvent[] = [];
+      if (deps.adapter.feed !== undefined) {
+        try {
+          events = await deps.adapter.feed(entry.id, 0);
+        } catch {
+          // A feed that cannot be read is an empty conversation, as the page shows it.
+        }
+      }
+      return {
+        view: viewOf(entry),
+        events: events.map((event) => redactDeep(event, deps.redact) as SessionEvent),
+      };
     },
 
     get,
@@ -285,7 +401,7 @@ export function workerSessions(deps: WorkerSessionsDeps): WorkerSessions {
         return { ok: false, reason: plain(deps.redact(messageOf(error))) };
       }
       const asking = new Set(engineDiffs(found).map((d) => d.engine));
-      const names = sdkEngines(found);
+      const names = await sdkEngines(found);
       const first = names.includes(DEFAULT_WORKER_ENGINE) ? DEFAULT_WORKER_ENGINE : names[0];
       return {
         ok: true,
@@ -317,7 +433,7 @@ export function workerSessions(deps: WorkerSessionsDeps): WorkerSessions {
           message: `the engines block of the working copy cannot be loaded: ${plain(deps.redact(messageOf(error)))}`,
         };
       }
-      const names = sdkEngines(found);
+      const names = await sdkEngines(found);
       const engine =
         input.engine ?? (names.includes(DEFAULT_WORKER_ENGINE) ? DEFAULT_WORKER_ENGINE : names[0]);
       if (engine === undefined || !names.includes(engine)) {
@@ -326,7 +442,7 @@ export function workerSessions(deps: WorkerSessionsDeps): WorkerSessions {
           code: "bad_request",
           message:
             engine === undefined
-              ? "no engine has worker: sdk in the engines block of the config"
+              ? "no engine that can start a session is installed on the node's machine (claude, codex or opencode)"
               : `${engine} is not an engine a session can be started with (worker: sdk)`,
         };
       }
@@ -360,6 +476,7 @@ export function workerSessions(deps: WorkerSessionsDeps): WorkerSessions {
         workdir = await deps.worktrees.prepareSession({
           wid,
           ...(sharedWith === undefined ? {} : { sharedWith }),
+          ...(input.task === undefined ? {} : { task: input.task }),
         });
       } catch (error) {
         return {
@@ -390,6 +507,8 @@ export function workerSessions(deps: WorkerSessionsDeps): WorkerSessions {
           engine: checked.engine,
           settings: checked.settings,
           worker,
+          ...(input.parent === undefined ? {} : { parent: input.parent }),
+          ...(input.startedBy === undefined ? {} : { startedBy: input.startedBy }),
         });
       } catch (error) {
         let note = "";
@@ -422,12 +541,41 @@ export function workerSessions(deps: WorkerSessionsDeps): WorkerSessions {
     },
 
     async events(wid, opts) {
-      const entry = await find(wid);
+      const chain = await chainOf(wid);
+      const entry = chain[chain.length - 1];
       if (entry === undefined) return undefined;
-      const stream = await chat.agentEvents(wid, opts);
+      // Where the feed starts: after the cursor's event in its session, from the beginning of every later session; a
+      // cursor of a session this chain does not have starts the whole feed.
+      const at =
+        opts.from === undefined ? -1 : chain.findIndex((row) => row.id === opts.from?.session);
+      const headFrom = at === chain.length - 1 ? opts.from : undefined;
+      const earlier: { session: string; events: SessionEvent[] }[] = [];
+      for (let i = Math.max(at, 0); i < chain.length - 1; i++) {
+        const row = chain[i] as SessionListEntry;
+        const after = i === at ? (opts.from?.seq ?? 0) : 0;
+        let events: SessionEvent[] = [];
+        if (deps.adapter.feed !== undefined) {
+          events = await deps.adapter.feed(row.id, after).catch(() => []);
+        }
+        earlier.push({
+          session: row.id,
+          events: events
+            .filter((e) => e.seq > after && (opts.native || e.type !== "native"))
+            .map((e) => redactDeep(e, deps.redact) as SessionEvent),
+        });
+      }
+      const stream = await chat.agentEvents(wid, {
+        native: opts.native,
+        ...(headFrom === undefined ? {} : { from: headFrom }),
+      });
       if (stream === undefined) return undefined;
       return {
         ...stream,
+        // The earlier sessions first, each event with its own session; then the latest one's, as it comes.
+        onEvent: (listener) => {
+          for (const part of earlier) for (const e of part.events) listener(e, part.session);
+          stream.onEvent(listener);
+        },
         agent: {
           ...viewOf(entry),
           capabilities: stream.agent.capabilities,
@@ -438,16 +586,169 @@ export function workerSessions(deps: WorkerSessionsDeps): WorkerSessions {
 
     // A session that is not ours is not there for these: the same answer as for one that never was.
     interrupt: (wid) => act(wid, () => chat.agentInterrupt(wid)),
-    send: (wid, text) => act(wid, () => chat.agentSend(wid, text)),
+    async send(wid, text) {
+      const entry = await find(wid);
+      if (entry === undefined) return missing(wid);
+      if (isLive(entry)) return act(wid, () => chat.agentSend(wid, text));
+      // Over (asleep, or stopped): continued in a new session that resumes the engine's conversation.
+      const conversation = entry.agent?.session;
+      const engine = entry.agent?.engine;
+      if (
+        deps.continueSession === undefined ||
+        conversation === undefined ||
+        engine === undefined
+      ) {
+        return {
+          ok: false,
+          code: "not_running",
+          reason: `${entry.name} is ${stateLabel(entry)} and cannot be continued`,
+        };
+      }
+      if (entry.cwd === undefined) {
+        return {
+          ok: false,
+          code: "not_running",
+          reason: `${entry.name} is ${stateLabel(entry)}: its folder is not known`,
+        };
+      }
+      // The model it ran with last, or the one a person chose while it slept.
+      let model = chosenModels.get(wid);
+      if (model === undefined && deps.adapter.feed !== undefined) {
+        model = modelOfFeed(await deps.adapter.feed(entry.id, 0).catch(() => []));
+      }
+      try {
+        await deps.continueSession({
+          wid,
+          workdir: entry.cwd,
+          text,
+          previous: { id: entry.id, conversation, engine },
+          worker: entry.worker,
+          ...(entry.parent === undefined ? {} : { parent: entry.parent }),
+          ...(model === undefined ? {} : { model }),
+        });
+        chosenModels.delete(wid);
+      } catch (error) {
+        return {
+          ok: false,
+          code: "not_running",
+          reason: `${entry.name} could not be continued: ${plain(deps.redact(messageOf(error)))}`,
+        };
+      }
+      return { ok: true };
+    },
 
-    async stop(wid) {
+    async setModel(wid, model) {
+      const entry = await find(wid);
+      if (entry === undefined) return missing(wid);
+      if (!MODEL_NAME.test(model)) {
+        return { ok: false, code: "not_supported", reason: "that is not the name of a model" };
+      }
+      if (isLive(entry) && deps.adapter.setModel !== undefined) {
+        const events =
+          deps.adapter.feed === undefined
+            ? []
+            : await deps.adapter.feed(entry.id, 0).catch(() => []);
+        const started = events.find((e) => e.type === "session.started");
+        if (started?.type === "session.started" && !started.capabilities.setModel) {
+          return {
+            ok: false,
+            code: "not_supported",
+            reason: `${entry.agent?.engine ?? "this engine"} cannot change its model`,
+          };
+        }
+        try {
+          await deps.adapter.setModel(entry.id, model);
+          return { ok: true };
+        } catch (error) {
+          const code = (error as { code?: string }).code;
+          if (code !== "NOT_RUNNING" && code !== "NOT_FOUND" && code !== "NOT_ATTACHABLE")
+            throw error;
+          // gone since the list was read: kept for the session that continues it
+        }
+      }
+      chosenModels.set(wid, model);
+      return { ok: true };
+    },
+
+    async linkTask(wid, typed, by = "person") {
+      const entry = await find(wid);
+      if (entry === undefined) return notOurs(wid);
+      if (deps.tasks === undefined) {
+        return { ok: false, code: "no_tasks", reason: "this project keeps no tasks" };
+      }
+      if (deps.adapter.linkTask === undefined) {
+        return { ok: false, code: "not_supported", reason: "sessions cannot be linked here" };
+      }
+      let key: string;
+      try {
+        key = await deps.tasks.resolve(typed);
+      } catch (error) {
+        return {
+          ok: false,
+          code: "task_not_found",
+          reason: plain(deps.redact(messageOf(error))),
+        };
+      }
+      if (entry.worker.task !== undefined) {
+        return entry.worker.task === key
+          ? { ok: true, key, already: true }
+          : {
+              ok: false,
+              code: "already_linked",
+              reason: `${entry.name} is already tied to task ${entry.worker.task}; a session belongs to one task`,
+            };
+      }
+      try {
+        await deps.adapter.linkTask(entry.id, key, by);
+      } catch (error) {
+        const code = (error as { code?: string }).code;
+        if (code === "UNSUPPORTED") {
+          return { ok: false, code: "already_linked", reason: plain(messageOf(error)) };
+        }
+        if (code === "NOT_FOUND") return notOurs(wid);
+        throw error;
+      }
+      const warning = await deps.tasks
+        .note(key, `session ${entry.name} (branch ${entry.worker.branch}) was linked to this task`)
+        .catch((error: unknown) => `the task was not updated: ${messageOf(error)}`);
+      return {
+        ok: true,
+        key,
+        already: false,
+        ...(warning === undefined ? {} : { warning: plain(deps.redact(warning)) }),
+      };
+    },
+
+    async taskDraft(wid) {
+      const chain = await chainOf(wid);
+      const newest = chain.at(-1);
+      if (newest === undefined) return undefined;
+      const messages: string[] = [];
+      if (deps.adapter.feed !== undefined) {
+        for (const entry of chain) {
+          const events = await deps.adapter.feed(entry.id, 0).catch(() => []);
+          for (const event of events) {
+            if (event.type === "message.person") messages.push(deps.redact(event.text));
+          }
+        }
+      }
+      return sessionTaskDraft({
+        name: newest.name ?? workerSessionNameOf(wid),
+        title: deps.redact(newest.worker.title),
+        branch: deps.redact(newest.worker.branch),
+        messages,
+        files: [],
+      });
+    },
+
+    async stop(wid, via = "web") {
       const entry = await find(wid);
       if (entry === undefined) return missing(wid);
       if (!isLive(entry)) {
         return { ok: false, code: "not_running", reason: `${entry.name} is ${stateLabel(entry)}` };
       }
       try {
-        await deps.adapter.stop(entry.id, { by: "person", via: "web" });
+        await deps.adapter.stop(entry.id, { by: "person", via });
       } catch (error) {
         const code = (error as { code?: string }).code;
         if (code === "NOT_RUNNING" || code === "NOT_FOUND") {

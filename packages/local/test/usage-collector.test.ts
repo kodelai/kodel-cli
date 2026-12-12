@@ -18,7 +18,7 @@ import { ClaudeLogBuilder, claudeFolderName, installClaudeSession } from "../../
 import { claudeCodeCollector } from "../src/history";
 
 const MARKER = join(".kodel", "config.yaml");
-const GOLDEN = fileURLToPath(new URL("../../../fixtures/formats/v1/history/", import.meta.url));
+const GOLDEN = fileURLToPath(new URL("../../../fixtures/agent-history/", import.meta.url));
 /** The hand-made session with the 1-hour cache tier; see its README. */
 const TIERS = fileURLToPath(
   new URL("../../../fixtures/history/claude-code/v2.1.310/", import.meta.url),

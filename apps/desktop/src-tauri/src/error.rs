@@ -54,6 +54,32 @@ pub const NODE_START_FAILED: &str = "NODE_START_FAILED";
 pub const NODE_START_TIMEOUT: &str = "NODE_START_TIMEOUT";
 /// The node's record names a live `kodel daemon`, and nothing answers on its socket.
 pub const NODE_NOT_ANSWERING: &str = "NODE_NOT_ANSWERING";
+/// The address of a remote node is not one the app takes (`src/node/remote.rs`).
+pub const BAD_NODE_ADDRESS: &str = "BAD_NODE_ADDRESS";
+/// The window named a node the app does not know.
+pub const NODE_UNKNOWN: &str = "NODE_UNKNOWN";
+/// The node refused the pairing code (wrong, used, older than five minutes, too many tries).
+pub const NODE_PAIR_REFUSED: &str = "NODE_PAIR_REFUSED";
+/// The app has no credential for a remote node it knows (the keychain lost it): pair it again.
+pub const NODE_NOT_PAIRED: &str = "NODE_NOT_PAIRED";
+/// The list of nodes could not be read or written in the app's data folder.
+pub const NODES_STORE_FAILED: &str = "NODES_STORE_FAILED";
 pub const NOTIFY_INVALID: &str = "NOTIFY_INVALID";
 pub const NOTIFY_FAILED: &str = "NOTIFY_FAILED";
 pub const TRAY_FAILED: &str = "TRAY_FAILED";
+/// `pick_folder` was called with a title it does not show.
+pub const PICK_INVALID: &str = "PICK_INVALID";
+/// The system's folder chooser could not be shown, or gave no usable path.
+pub const PICK_FAILED: &str = "PICK_FAILED";
+/// `open_external` was given an address it does not open (not `https:` or `http:`, no host, credentials in it).
+pub const OPEN_INVALID: &str = "OPEN_INVALID";
+/// The system could not open the address in a browser.
+pub const OPEN_FAILED: &str = "OPEN_FAILED";
+/// This build installs no update itself (no updater, or a deb).
+pub const UPDATE_UNAVAILABLE: &str = "UPDATE_UNAVAILABLE";
+/// No update was found by the last check.
+pub const UPDATE_NONE: &str = "UPDATE_NONE";
+/// An update is already being installed.
+pub const UPDATE_BUSY: &str = "UPDATE_BUSY";
+/// The check, the download, its signature or the install failed.
+pub const UPDATE_FAILED: &str = "UPDATE_FAILED";

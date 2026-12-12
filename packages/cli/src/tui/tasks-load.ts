@@ -6,6 +6,7 @@
 import type {
   CardSlot,
   NewTaskInput,
+  PublishedTask,
   TaskCardData,
   TaskComment,
   TaskLinkData,
@@ -24,6 +25,7 @@ import { plain } from "../plain";
 export type {
   CardSlot,
   NewTaskInput,
+  PublishedTask,
   TaskCardData,
   TaskComment,
   TaskLinkData,
@@ -58,9 +60,31 @@ export type TaskCommenter = (key: string, text: string) => Promise<void>;
  */
 export type TaskCreator = (input: NewTaskInput) => Promise<{ key: string }>;
 
+/**
+ * A person's publish of a task to another task source (`kodel task publish`), reached only from the page's confirmed
+ * "Publish to" of a task card. `targets` names where the task a card shows may go.
+ */
+export interface TaskPublisher {
+  publish(key: string, to: string): Promise<PublishedTask>;
+  targets(task: { source?: string; state: TaskState; moved_to?: string }): string[];
+}
+
+/**
+ * A person's approval of a task an agent made or changed (`kodel task approve`), reached only from the window's
+ * Approve of a task the person was shown: `seen` is the `updated_at` it was shown with, and a task changed since is
+ * refused. No agent tool reaches it.
+ */
+export type TaskApprover = (key: string, seen: string) => Promise<void>;
+
 export type TasksHandle =
-  | { status: "on"; source: TasksSource; comment?: TaskCommenter; create?: TaskCreator }
-  | { status: "off" }
+  | {
+      status: "on";
+      source: TasksSource;
+      comment?: TaskCommenter;
+      create?: TaskCreator;
+      publish?: TaskPublisher;
+      approve?: TaskApprover;
+    }
   | { status: "error"; message: string };
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
@@ -116,6 +140,7 @@ export function parseRow(raw: unknown): TaskRow | undefined {
   const priority = text(raw.priority);
   const parent = text(raw.parent);
   const blockedBy = keyList(raw.blocked_by);
+  const changedAt = timeOf(raw.updated_at) ?? timeOf(raw.created_at);
   return {
     key,
     title,
@@ -126,7 +151,15 @@ export function parseRow(raw: unknown): TaskRow | undefined {
     runCount: typeof raw.run_count === "number" ? raw.run_count : 0,
     ...(raw.needs_approval === true ? { waitsForApproval: true } : {}),
     ...(blockedBy === undefined ? {} : { blockedBy }),
+    ...(changedAt === undefined ? {} : { changedAt }),
   };
+}
+
+/** Milliseconds of an ISO 8601 time a source sent; undefined when it is not one. */
+function timeOf(raw: unknown): number | undefined {
+  if (typeof raw !== "string") return undefined;
+  const ms = Date.parse(raw);
+  return Number.isFinite(ms) ? ms : undefined;
 }
 
 /** A full task carries the marks, not the summary's flag: the card works it out the same way. */
@@ -165,6 +198,7 @@ function parseCard(raw: unknown, subtasks: unknown): TaskCardData | undefined {
     }
   }
   const body = typeof raw.body === "string" && raw.body !== "" ? raw.body : undefined;
+  const movedTo = keyList([raw.moved_to])?.[0];
   return {
     key: row.key,
     title: row.title,
@@ -181,6 +215,8 @@ function parseCard(raw: unknown, subtasks: unknown): TaskCardData | undefined {
     ...(body === undefined ? {} : { body }),
     comments,
     subtasks: kids,
+    ...(movedTo === undefined ? {} : { movedTo }),
+    ...(text(raw.updated_at) === undefined ? {} : { updatedAt: text(raw.updated_at) as string }),
   };
 }
 
@@ -231,9 +267,8 @@ export function messageOf(error: unknown): string {
   return plain(error instanceof Error ? error.message : String(error)).trim();
 }
 
-/** The tasks for both screens. A handle that is off or broken reads as itself; a failed read is an error state. */
+/** The tasks for both screens. A broken handle reads as itself; a failed read is an error state. */
 export async function loadTasks(handle: TasksHandle): Promise<TasksLoad> {
-  if (handle.status === "off") return { status: "off" };
   if (handle.status === "error") return { status: "error", message: plain(handle.message) };
   try {
     const screen = await page(handle.source, {
@@ -272,7 +307,7 @@ export async function loadTask(handle: TasksHandle, key: string): Promise<CardSl
   if (handle.status !== "on") {
     return {
       status: "failed",
-      message: handle.status === "off" ? "Tasks are off." : plain(handle.message),
+      message: plain(handle.message),
     };
   }
   try {
@@ -281,7 +316,16 @@ export async function loadTask(handle: TasksHandle, key: string): Promise<CardSl
     const answer: Record<string, unknown> = got;
     const card = parseCard(answer.task, answer.subtasks);
     if (card === undefined) throw new Error("the tracker answered a task that cannot be read");
-    return { status: "ready", card };
+    const raw = answer.task as { source?: unknown };
+    const targets = handle.publish?.targets({
+      ...(typeof raw.source === "string" ? { source: raw.source } : {}),
+      state: card.state,
+      ...(card.movedTo === undefined ? {} : { moved_to: card.movedTo }),
+    });
+    return {
+      status: "ready",
+      card: targets !== undefined && targets.length > 0 ? { ...card, publishTo: targets } : card,
+    };
   } catch (error) {
     return { status: "failed", message: messageOf(error) };
   }

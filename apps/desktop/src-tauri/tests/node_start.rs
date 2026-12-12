@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use kodel_desktop::kodel::Kodel;
 use kodel_desktop::node::Node;
-use kodel_desktop::node::start::{Outcome, answers, log_paths, record_path};
+use kodel_desktop::node::start::{Outcome, answers, log_paths, record_path, started_by_app};
 use serde_json::{Value, json};
 use tauri::ipc::{CallbackFn, InvokeBody};
 use tauri::test::{INVOKE_KEY, MockRuntime, get_ipc_response, mock_builder};
@@ -135,6 +135,11 @@ fn with_no_node_the_app_starts_one_that_outlives_it_and_never_a_second() {
         "what the node prints goes to its log"
     );
     assert!(node_answers(&base.socket()));
+    // The app notes the node it started: an update restarts that one.
+    assert_eq!(started_by_app(&base.0), Some(pid));
+    let check = invoke(&app, "main", "update_check").expect("a build with no updater answers");
+    assert_eq!(check["node"], "app", "{check}");
+    assert_eq!(check["install"], "none", "{check}");
 
     // Asked again, the app finds it running and starts nothing.
     let again = invoke(&app, "main", "node_start").expect("the node runs");
@@ -198,9 +203,11 @@ fn a_daemon_that_exits_is_reported_with_its_first_error_line() {
 #[test]
 fn a_daemon_that_never_answers_is_given_up_on_and_left_running() {
     let base = Base::new("hang");
+    // Long enough for the fake (a Bun process) to take its record on a loaded machine: a shorter wait gave up before
+    // the record was there, and the answer named no pid.
     let app = app(
         fake_kodel(),
-        Node::in_base(&base.0).with_start_timeout(Duration::from_secs(2)),
+        Node::in_base(&base.0).with_start_timeout(Duration::from_secs(6)),
     );
     let (code, message) = error(invoke(&app, "main", "node_start"));
     assert_eq!(code, "NODE_START_TIMEOUT");

@@ -1,8 +1,7 @@
 /**
  * The project config: `config.yaml` in the store root (by default `<root>/.kodel`). It is the
- * person's file, like the pipelines: it is not an MCP tool and the agent has no way to change it.
- * The node makes one allow-listed edit in it, of `tasks.enabled`, when the person asks for it in a
- * window (`config-edit.ts`, `docs/daemon.md`). Without the file everything has its default.
+ * person's file, like the pipelines: it is not an MCP tool and the agent has no way to change it,
+ * and the node does not write it either. Without the file everything has its default.
  */
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -10,6 +9,7 @@ import {
   AGENT_LOG_KINDS,
   AGENT_LOG_MODES,
   type AgentsConfig,
+  COMMAND_NAME_PATTERN,
   DEFAULT_AGENTS,
   DEFAULT_TASK_ON_RUN,
   defaultAgentLog,
@@ -29,7 +29,7 @@ import {
   TASK_ON_RUN_MODES,
   type TaskOnRunMode,
 } from "@kodel-ai/pipeline-core";
-import type { ServeRules } from "@kodel-ai/pipeline-core/serve";
+import { NO_START_RULE, type ServeConfig } from "@kodel-ai/pipeline-core/serve";
 import { parse } from "yaml";
 import { z } from "zod";
 import { canBeWorkerEngine, type EngineProfile, enginesSchema } from "./engines";
@@ -48,8 +48,11 @@ export const DEFAULT_WORKTREE_DIR = ".kodel/worktrees";
 export interface WorktreeConfig {
   /** `auto`: each run gets its own git worktree. `off`: runs work in the repository root. */
   mode: "auto" | "off";
-  /** Where the worktrees are made: relative to the repository root, or absolute. */
-  dir: string;
+  /**
+   * Where the worktrees are made: relative to the repository root, or absolute. Absent: in the node's folder of
+   * workspaces, outside the checkout (`worktreesDirOf`).
+   */
+  dir?: string;
 }
 
 export interface PipelineConfig {
@@ -67,6 +70,12 @@ export interface AgentHintsConfig {
    * instructions say so). Off for a project whose agent should only end its turn and be told.
    */
   wait: boolean;
+  /**
+   * Whether the server of a session a person works in by hand (the Worker mode, an interactive agent) tells
+   * the agent to offer once to create or link a task when it is asked for a change of the code with no task.
+   * Off for a project whose sessions should never be asked. It never blocks work without a task.
+   */
+  suggest_task: boolean;
 }
 
 export interface DecisionsConfig {
@@ -89,24 +98,25 @@ export interface DecisionsConfig {
     start_task: boolean;
     /** `manager_stop_agent`: stop the agent of a run. */
     stop_agent: boolean;
+    /**
+     * `manager_exec`: run any command line in a working copy of the project (TASK-WSPC). Read only as committed,
+     * at every call.
+     */
+    exec: boolean;
+    /** `pipeline_answer_question`: answer the question of a step for the person (TASK-F8Y4); never `accept` of the engine's. */
+    answer_question: boolean;
   };
 }
 
+/**
+ * What the project's config says of its tasks. Tasks are always on; where they are kept and which
+ * adapter keeps them are the person's settings of the project on this machine (`readProjectSettings`).
+ */
 export interface TasksConfig {
-  /** Off by default: the MCP server then has no task tools at all. */
-  enabled: boolean;
-  /** The kind of the adapter that keeps the tasks. */
-  adapter: string;
   /** How long one call of the adapter may take, in seconds. */
   timeout_s: number;
   /** What the engine does to a task that a run was started for: see `TASK_ON_RUN_MODES`. */
   on_run: { mode: TaskOnRunMode };
-  /**
-   * The settings of each adapter, one block per kind. They are kept unchecked here: the adapter in
-   * use checks its own block, and the others are ignored, so switching `adapter` does not mean
-   * rewriting them. The group has its own key so a core key can never collide with an adapter name.
-   */
-  adapters: Record<string, unknown>;
 }
 
 export interface ProjectConfig {
@@ -132,30 +142,61 @@ export interface ProjectConfig {
    */
   engines: Record<string, EngineProfile>;
   /**
-   * What `kodel serve` may do (TASK-G8KM, T-44): the person's block, off by default. Without `start`
-   * rules the daemon starts nothing and only resumes and watches.
+   * By which rules the node starts the project's tasks (TASK-G8KM, T-44): the person's block. Without `start` the
+   * node makes the rule from the pipelines (one pipeline: its ready tasks); `start: []` starts nothing on its own.
    */
-  serve: ServeRules;
+  serve: ServeConfig;
   /**
    * Which tools each role of `kodel mcp` serves, over the built-in lists (5M9D). The person's block:
    * the agent never edits it. A block that cannot be used stops `kodel mcp`.
    */
   mcp: { roles: RoleOverrides };
+  /**
+   * The project's named commands (TASK-WSPC), by name: what `manager_run_command` runs in a working copy. Committed
+   * with the project; a manager reads them only as committed, so a working copy cannot add one.
+   */
+  commands: Record<string, string>;
+  /**
+   * Keys of the config that moved to the host and are no longer read (`MOVED_TO_HOST`): passed over, so a config
+   * written before the move still opens; the node says once where each one went.
+   */
+  moved?: string[];
 }
+
+/**
+ * Limits that are the host's now, not the repository's (`docs/serve.md`, "The limits"), each with where it went. A
+ * config that still has one opens; the key is not read.
+ */
+export const MOVED_TO_HOST: Readonly<Record<string, string>> = {
+  "serve.enabled":
+    "the node starts tasks by its own autostart setting (projects.yaml), and a person pauses its queue from the board",
+  "serve.max_workers":
+    "the limit is executor.max_agents in the node's projects.yaml, and agents.max in the project's settings at the host",
+  "serve.max_runs": "the limit is agents.max_runs in the project's settings at the host",
+  "agents.max_parallel": "the limit is agents.max_parallel in the project's settings at the host",
+};
+
+/** The words for keys that moved to the host. */
+export const movedWords = (keys: readonly string[]): string =>
+  keys
+    .map(
+      (key) =>
+        `${key} in .kodel/config.yaml is no longer read: ${MOVED_TO_HOST[key] ?? "the host decides it"}`,
+    )
+    .join("; ");
 
 export { DEFAULT_AGENTS };
 
-export const DEFAULT_SERVE: ServeRules = {
-  enabled: false,
-  max_workers: 1,
-  max_runs: 1,
+/** A config that writes no `serve.start`: the node makes the rule from the pipelines (`withDefaultRules`). */
+export const DEFAULT_SERVE: ServeConfig = {
   stalled_after_s: 1800,
   start: [],
+  no_rule: NO_START_RULE,
 };
 
-export const DEFAULT_WORKTREE: WorktreeConfig = { mode: "auto", dir: DEFAULT_WORKTREE_DIR };
+export const DEFAULT_WORKTREE: WorktreeConfig = { mode: "auto" };
 export const DEFAULT_PIPELINE: PipelineConfig = { uncommitted: "ask" };
-export const DEFAULT_AGENT_HINTS: AgentHintsConfig = { wait: true };
+export const DEFAULT_AGENT_HINTS: AgentHintsConfig = { wait: true, suggest_task: true };
 export const DEFAULT_DECISIONS: DecisionsConfig = {
   dialog: false,
   agent: {
@@ -164,15 +205,20 @@ export const DEFAULT_DECISIONS: DecisionsConfig = {
     cancel_run: false,
     start_task: false,
     stop_agent: false,
+    exec: false,
+    answer_question: false,
   },
 };
 export const DEFAULT_TASKS: TasksConfig = {
-  enabled: false,
-  adapter: "local",
   timeout_s: 30,
   on_run: { mode: DEFAULT_TASK_ON_RUN },
-  adapters: {},
 };
+
+/**
+ * The keys of the `tasks` block that moved to the settings of the project on this machine. `enabled` is not among
+ * them: tasks are always on, so a leftover `enabled` asks for what is already so and is passed over.
+ */
+const MOVED_TASK_KEYS = ["adapter", "adapters"];
 
 export { CONFIG_FILE };
 
@@ -260,6 +306,7 @@ export const HISTORY_SECTION_KEYS = Object.keys(historySchema.shape);
 const agentHintsSchema = z
   .object({
     wait: z.boolean().optional(),
+    suggest_task: z.boolean().optional(),
   })
   .strict();
 
@@ -268,9 +315,10 @@ const names = z.array(z.string().min(1).max(64)).max(64);
 // Strict at every level: a misspelled key of a rule must not widen what the daemon starts.
 export const serveSchema = z
   .object({
-    enabled: z.boolean().optional(),
-    max_workers: z.number().int().min(1).max(64).optional(),
-    max_runs: z.number().int().min(1).max(64).optional(),
+    // Moved to the node and the host (`MOVED_TO_HOST`): accepted and not read.
+    enabled: z.unknown().optional(),
+    max_workers: z.unknown().optional(),
+    max_runs: z.unknown().optional(),
     stalled_after_s: z.number().int().min(0).max(86_400).optional(),
     start: z
       .array(
@@ -284,6 +332,18 @@ export const serveSchema = z
               .optional(),
             match: z
               .object({
+                source: z
+                  .array(
+                    z
+                      .string()
+                      .regex(
+                        /^[a-z][a-z0-9_-]{0,31}$/,
+                        "a source is the name of one in tasks.sources",
+                      ),
+                  )
+                  .min(1)
+                  .max(16)
+                  .optional(),
                 status: names.optional(),
                 priority: names.optional(),
                 parent: z.string().min(1).max(64).optional(),
@@ -299,17 +359,16 @@ export const serveSchema = z
   })
   .strict();
 
-/** The `serve` block with its defaults. */
-export function serveRulesOf(given: z.infer<typeof serveSchema> | undefined): ServeRules {
+/** The `serve` block with its defaults; a block with no `start` gets its rules from the pipelines (`defaultStartRules`). */
+export function serveRulesOf(given: z.infer<typeof serveSchema> | undefined): ServeConfig {
   return {
-    enabled: given?.enabled ?? DEFAULT_SERVE.enabled,
-    max_workers: given?.max_workers ?? DEFAULT_SERVE.max_workers,
-    max_runs: given?.max_runs ?? DEFAULT_SERVE.max_runs,
     stalled_after_s: given?.stalled_after_s ?? DEFAULT_SERVE.stalled_after_s,
+    ...(given?.start === undefined ? { no_rule: NO_START_RULE } : {}),
     start: (given?.start ?? []).map((rule) => ({
       pipeline: rule.pipeline,
       ...(rule.engine === undefined ? {} : { engine: rule.engine }),
       match: {
+        ...(rule.match?.source === undefined ? {} : { source: rule.match.source }),
         ...(rule.match?.status === undefined ? {} : { status: rule.match.status }),
         ...(rule.match?.priority === undefined ? {} : { priority: rule.match.priority }),
         ...(rule.match?.parent === undefined ? {} : { parent: rule.match.parent }),
@@ -337,6 +396,25 @@ const toolNames = z.array(z.string().min(1).max(64)).max(64);
 const roleOverrideSchema = z
   .object({ add: toolNames.optional(), remove: toolNames.optional() })
   .strict();
+
+/** The most named commands a project keeps, and the longest command line. */
+export const MAX_COMMANDS = 50;
+export const MAX_COMMAND_CHARS = 2_000;
+
+/** `commands`: a name (`build`, `test:unit`) to the command line a shell runs. */
+export const commandsSchema = z
+  .record(
+    z
+      .string()
+      .regex(
+        COMMAND_NAME_PATTERN,
+        "a command's name is lower-case letters, digits, `_`, `.`, `:` and `-`",
+      ),
+    z.string().trim().min(1).max(MAX_COMMAND_CHARS),
+  )
+  .refine((commands) => Object.keys(commands).length <= MAX_COMMANDS, {
+    message: `at most ${MAX_COMMANDS} commands`,
+  });
 
 // Strict at every level: a misspelled role or key must not leave a tool served that the person removed.
 const mcpSchema = z
@@ -388,6 +466,8 @@ const configSchema = z
             cancel_run: z.boolean().optional(),
             start_task: z.boolean().optional(),
             stop_agent: z.boolean().optional(),
+            exec: z.boolean().optional(),
+            answer_question: z.boolean().optional(),
           })
           .strict()
           .optional(),
@@ -396,22 +476,23 @@ const configSchema = z
       .optional(),
     tasks: z
       .object({
-        enabled: z.boolean().optional(),
-        adapter: z.string().min(1).optional(),
+        // Tasks are always on: a config written when they could be off still opens.
+        enabled: z.unknown().optional(),
         timeout_s: z.number().int().min(1).max(300).optional(),
         on_run: z
           .object({ mode: z.enum(TASK_ON_RUN_MODES).optional() })
           .strict()
           .optional(),
-        adapters: z.record(z.unknown()).optional(),
       })
       .strict()
+      .transform(({ enabled: _enabled, ...tasks }) => tasks)
       .optional(),
     history: historySchema.optional(),
     agents: z
       .object({
         subagents: z.enum(["auto", "yes", "no"]).optional(),
-        max_parallel: z.number().int().min(1).max(64).optional(),
+        // Moved to the host (`MOVED_TO_HOST`): accepted and not read.
+        max_parallel: z.unknown().optional(),
         claim_ttl_s: z.number().int().min(1).max(86_400).optional(),
       })
       .strict()
@@ -421,6 +502,7 @@ const configSchema = z
     engines: enginesSchema.optional(),
     serve: serveSchema.optional(),
     mcp: mcpSchema.optional(),
+    commands: commandsSchema.optional(),
   })
   .strict();
 
@@ -438,7 +520,11 @@ export async function loadAgentHints(storeRoot: string): Promise<AgentHintsConfi
     const block =
       raw !== null && typeof raw === "object" ? Reflect.get(raw, "agent_hints") : undefined;
     const parsed = agentHintsSchema.safeParse(block ?? {});
-    return { wait: (parsed.success ? parsed.data.wait : undefined) ?? DEFAULT_AGENT_HINTS.wait };
+    return {
+      wait: (parsed.success ? parsed.data.wait : undefined) ?? DEFAULT_AGENT_HINTS.wait,
+      suggest_task:
+        (parsed.success ? parsed.data.suggest_task : undefined) ?? DEFAULT_AGENT_HINTS.suggest_task,
+    };
   } catch {
     return { ...DEFAULT_AGENT_HINTS };
   }
@@ -501,7 +587,7 @@ export async function loadConfig(storeRoot: string): Promise<ProjectConfig> {
         pipeline: { ...DEFAULT_PIPELINE },
         agent_hints: { ...DEFAULT_AGENT_HINTS },
         decisions: { dialog: false, agent: { ...DEFAULT_DECISIONS.agent } },
-        tasks: { ...DEFAULT_TASKS, on_run: { ...DEFAULT_TASKS.on_run }, adapters: {} },
+        tasks: { ...DEFAULT_TASKS, on_run: { ...DEFAULT_TASKS.on_run } },
         history: {
           ...defaultHistory(),
           agent_log: defaultAgentLog(),
@@ -513,6 +599,7 @@ export async function loadConfig(storeRoot: string): Promise<ProjectConfig> {
         engines: {},
         serve: serveRulesOf(undefined),
         mcp: { roles: {} },
+        commands: {},
       };
     }
     throw error;
@@ -539,6 +626,15 @@ export function parseConfigText(text: string, file?: string): ProjectConfig {
     const where = first?.path.join(".");
     // zod names the unknown keys of a strict object in `keys`; say them, so the person sees which.
     const keys = first && "keys" in first ? `: ${(first.keys as string[]).join(", ")}` : "";
+    const moved =
+      first && "keys" in first && first.path.join(".") === "tasks"
+        ? (first.keys as string[]).filter((key) => MOVED_TASK_KEYS.includes(key))
+        : [];
+    if (moved.length > 0) {
+      throw refused(
+        `${moved.map((key) => `tasks.${key}`).join(", ")} is no longer read from the project's config: tasks are always on, and where they are kept and which adapter keeps them are settings of the project on this machine (docs/tasks.md); remove the key`,
+      );
+    }
     // A key of the top level that this engine does not know may belong to a newer one: say that
     // too, so a person with an older build knows what to do (upgrade, or remove the key).
     if (first && "keys" in first && first.path.length === 0) {
@@ -586,6 +682,12 @@ export function parseConfigText(text: string, file?: string): ProjectConfig {
     parsed.data.engines ?? {},
   );
   if (engineProblem !== undefined) throw refused(engineProblem);
+  const moved = [
+    ...(parsed.data.serve?.enabled === undefined ? [] : ["serve.enabled"]),
+    ...(parsed.data.serve?.max_workers === undefined ? [] : ["serve.max_workers"]),
+    ...(parsed.data.serve?.max_runs === undefined ? [] : ["serve.max_runs"]),
+    ...(parsed.data.agents?.max_parallel === undefined ? [] : ["agents.max_parallel"]),
+  ];
   let version: { version: string; major: number };
   try {
     version = parseVersion(parsed.data.version ?? 1);
@@ -602,10 +704,13 @@ export function parseConfigText(text: string, file?: string): ProjectConfig {
     version: version.version,
     worktree: {
       mode: parsed.data.worktree?.mode ?? DEFAULT_WORKTREE.mode,
-      dir: parsed.data.worktree?.dir ?? DEFAULT_WORKTREE.dir,
+      ...(parsed.data.worktree?.dir === undefined ? {} : { dir: parsed.data.worktree.dir }),
     },
     pipeline: { uncommitted: parsed.data.pipeline?.uncommitted ?? DEFAULT_PIPELINE.uncommitted },
-    agent_hints: { wait: parsed.data.agent_hints?.wait ?? DEFAULT_AGENT_HINTS.wait },
+    agent_hints: {
+      wait: parsed.data.agent_hints?.wait ?? DEFAULT_AGENT_HINTS.wait,
+      suggest_task: parsed.data.agent_hints?.suggest_task ?? DEFAULT_AGENT_HINTS.suggest_task,
+    },
     decisions: {
       dialog: parsed.data.decisions?.dialog ?? DEFAULT_DECISIONS.dialog,
       agent: {
@@ -615,19 +720,21 @@ export function parseConfigText(text: string, file?: string): ProjectConfig {
         cancel_run: parsed.data.decisions?.agent?.cancel_run ?? DEFAULT_DECISIONS.agent.cancel_run,
         start_task: parsed.data.decisions?.agent?.start_task ?? DEFAULT_DECISIONS.agent.start_task,
         stop_agent: parsed.data.decisions?.agent?.stop_agent ?? DEFAULT_DECISIONS.agent.stop_agent,
+        exec: parsed.data.decisions?.agent?.exec ?? DEFAULT_DECISIONS.agent.exec,
+        answer_question:
+          parsed.data.decisions?.agent?.answer_question ?? DEFAULT_DECISIONS.agent.answer_question,
       },
     },
     tasks: {
-      enabled: parsed.data.tasks?.enabled ?? DEFAULT_TASKS.enabled,
-      adapter: parsed.data.tasks?.adapter ?? DEFAULT_TASKS.adapter,
       timeout_s: parsed.data.tasks?.timeout_s ?? DEFAULT_TASKS.timeout_s,
       on_run: { mode: parsed.data.tasks?.on_run?.mode ?? DEFAULT_TASKS.on_run.mode },
-      adapters: parsed.data.tasks?.adapters ?? {},
     },
     history: mergeHistory(parsed.data.history),
     agents: {
       subagents: parsed.data.agents?.subagents ?? DEFAULT_AGENTS.subagents,
-      max_parallel: parsed.data.agents?.max_parallel ?? DEFAULT_AGENTS.max_parallel,
+      // The steps of a fork held at once are the person's setting at the host (`agents.max_parallel` of the
+      // project's settings, `docs/serve.md`); the host puts it in when it answers.
+      max_parallel: DEFAULT_AGENTS.max_parallel,
       claim_ttl_s: parsed.data.agents?.claim_ttl_s ?? DEFAULT_AGENTS.claim_ttl_s,
     },
     storage: parsed.data.storage ?? "project",
@@ -635,6 +742,8 @@ export function parseConfigText(text: string, file?: string): ProjectConfig {
     engines: parsed.data.engines ?? {},
     serve: serveRulesOf(parsed.data.serve),
     mcp: { roles: mcpRoles },
+    commands: parsed.data.commands ?? {},
+    ...(moved.length === 0 ? {} : { moved }),
   };
 }
 

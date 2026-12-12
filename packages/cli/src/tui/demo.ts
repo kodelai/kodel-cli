@@ -45,7 +45,7 @@ export function demoSessions(now: number): Loaded {
       workdir: "worktrees/capture-usage-cost",
       headline: "Step «review» waits for your decision",
       prompt:
-        "Review the change. Old runs must read as cost unknown, never as zero. Check the fixtures under fixtures/formats/v1.",
+        "Review the change. Old runs must read as cost unknown, never as zero. Check the fixtures under fixtures/formats/v3.",
       command: "kodel gate approve|reject r_0mvo6g4mi",
       steps: CODE_STEPS,
       log: [

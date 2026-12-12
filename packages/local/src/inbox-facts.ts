@@ -20,12 +20,15 @@ import {
   type Task,
 } from "@kodel-ai/pipeline-core";
 import type { LocalPipelineHost, RunSummary } from "./pipeline-host";
+import { repoAddCommand } from "./project-repositories";
 import type { ServeTasksPort } from "./serve/daemon";
 
 export type FactsHost = Pick<
   LocalPipelineHost,
   "open" | "pipelineProposals" | "pipelineProposal"
 > & {
+  /** The repositories a workspace holds now; a host without it lists a request of a repository until the run ends. */
+  workspaceRepos?(id: string): string[] | undefined;
   /** The state file as it lies; a host without it gives facts whose key has no hash of the file. */
   stateFile?(runId: string): Promise<{ hash: string; mtimeMs: number } | undefined>;
 };
@@ -146,7 +149,7 @@ function agentOf(state: RunState, journal: readonly JournalRecord[]): RunExam["a
           gone: {
             seq: note.seq,
             worker: String(note.worker ?? ""),
-            ...(typeof note.id === "string" ? { id: note.id } : {}),
+            ...(typeof note.session_id === "string" ? { id: note.session_id } : {}),
             reason: typeof note.reason === "string" ? note.reason : "unknown",
             ...(typeof note.at === "number" ? { at: note.at } : {}),
             ts: note.ts,
@@ -221,6 +224,22 @@ export async function openRunFacts(
       part: "runs",
     });
   };
+  const question = (node: string, prompt: string | undefined, command: string) => {
+    const visit = state.active.find((v) => v.node === node);
+    const id = visit?.question?.id ?? "";
+    const opened = journal.find((r) => r.event === "question_opened" && r.question === id);
+    facts.push({
+      kind: "question",
+      id: factId("question", monitorKey.question(runId, node, visit?.attempt ?? 0, id), deps),
+      ...base,
+      node_slug: node,
+      attempt: visit?.attempt,
+      ...(prompt === undefined ? {} : { prompt }),
+      command,
+      at: iso(opened?.ts ?? visit?.startedAt ?? started),
+      part: "runs",
+    });
+  };
   const file = { read: false, info: undefined as { mtimeMs: number } | undefined };
   const paused = async (node: string, prompt: string | undefined, command: string) => {
     const reason = state.pauses.find((p) => p.node === node)?.reason;
@@ -258,6 +277,8 @@ export async function openRunFacts(
   const also = async (list: AlsoWaiting[] | undefined) => {
     for (const other of list ?? []) {
       if (other.reason === "gate") gate(other.node_slug, other.prompt, other.how_to_decide.cli);
+      else if (other.reason === "question")
+        question(other.node_slug, other.prompt, other.how_to_decide.cli);
       else await paused(other.node_slug, other.prompt, other.how_to_decide.cli);
     }
   };
@@ -269,6 +290,8 @@ export async function openRunFacts(
     if (waiting.reason !== "pipeline_changed") {
       if (waiting.reason === "gate") {
         gate(waiting.node_slug, waiting.prompt, waiting.how_to_decide.cli);
+      } else if (waiting.reason === "question") {
+        question(waiting.node_slug, waiting.prompt, waiting.how_to_decide.cli);
       } else {
         await paused(waiting.node_slug, waiting.prompt, waiting.how_to_decide.cli);
       }
@@ -285,6 +308,13 @@ export async function openRunFacts(
   } else if ("running" in step) {
     change = step.running.pipeline_change;
     await also(step.running.also_waiting);
+  } else if ("stopped" in step && step.stopped.standing && step.stopped.node_slug !== undefined) {
+    // Stopped after its step, as the person asked: it waits for their resume like a pause.
+    await paused(
+      step.stopped.node_slug,
+      "The run stopped after its step, as it was asked to.",
+      step.stopped.how_to_resume.cli,
+    );
   }
   if (change !== undefined) {
     // The proposal that waits is the last one the journal has; a change made in the file has no line.
@@ -320,10 +350,51 @@ export async function openRunFacts(
     if (change.source === "file") edited.push(fact);
     else facts.push(fact);
   }
+  facts.push(...repoRequestFacts(runId, base, journal, host, deps));
   return { facts, edited, unlogged, agent: agentOf(state, journal) };
 }
 
-/** A run that completed for a task the engine does not close (`tasks.on_run.mode: ask`) and that is still open. */
+/**
+ * The repositories the run's agent asked the person for (`add: ask`, TASK-WS): each until it is in the workspace. The
+ * first request of a name is the one listed; the agent asks once.
+ */
+export function repoRequestFacts(
+  runId: string,
+  base: Record<string, unknown>,
+  journal: readonly JournalRecord[],
+  host: Pick<FactsHost, "workspaceRepos">,
+  deps: MonitorHash & Pick<FactsDeps, "seenAt">,
+): MonitorFact[] {
+  const facts: MonitorFact[] = [];
+  const seen = new Set<string>();
+  const held = new Map<string, string[] | undefined>();
+  for (const record of journal) {
+    if (record.event !== "repo_requested") continue;
+    const { name, workspace } = record;
+    if (typeof name !== "string" || typeof workspace !== "string" || seen.has(name)) continue;
+    seen.add(name);
+    if (!held.has(workspace)) held.set(workspace, host.workspaceRepos?.(workspace));
+    if (held.get(workspace)?.includes(name) === true) continue;
+    if (journal.some((r) => r.event === "repo_added" && r.name === name && r.seq > record.seq)) {
+      continue;
+    }
+    const branch = typeof record.base_branch === "string" ? record.base_branch : undefined;
+    facts.push({
+      kind: "repo_request",
+      id: factId("repo_request", monitorKey.repo_request(runId, name, record.seq), deps),
+      ...base,
+      name,
+      workspace,
+      ...(branch === undefined ? {} : { base_branch: branch }),
+      command: repoAddCommand(workspace, name, branch),
+      at: iso(record.ts),
+      part: "runs",
+    });
+  }
+  return facts;
+}
+
+/** A run that completed for a task the engine does not close (`tasks.on_run.mode: ask`, or a source whose `transition` is not `agent`) and that is still open. */
 export function taskOpenFact(run: EndedRun, task: Task, deps: FactsDeps): MonitorFact {
   return {
     kind: "task_open",

@@ -18,6 +18,13 @@ it is taken up again.
 Everything below describes what runs once it is on; the code and its tests come with the change that
 adds engine steps (TASK-NNR3), with the flag off.
 
+The reviewer of a check of kind `agent` (`docs/agent-checks.md`) is started by the host in this build all the
+same. It is not an engine step: it produces no work of the run, only a report that the host reads. What keeps
+engine steps off does not reach it. It runs on a copy of the handed-in tree without `.git` and without the
+project's MCP or agent settings, so it is not a kodel client and cannot change the author's files. The built-in
+engines (`claude`, `codex`, `opencode`) are started read-only with no MCP server, and a profile of `engines:` is
+used only as committed, so the author's shell cannot pick the judge's command.
+
 ## The profile
 
 A profile is a block of `engines:` in the project config (`.kodel/config.yaml`). It is the person's
@@ -48,10 +55,15 @@ This part of the block is **on** in this build, whatever the flag of engine step
 `claude` also says how kodel starts Claude Code as the background agent of a run (`s` in `kodel tui`,
 `kodel daemon`, `kodel agent start --pipeline`). Decision T-47 (`docs/decisions.md`).
 
+**With no profile, an engine is a `worker: sdk` agent.** A project needs nothing in its config to start one: claude,
+codex and opencode are all started over their own protocol where the block does not name them. A session started
+by hand (the desktop's and the web page's Worker mode) is offered only the engines found on the node's `PATH`, and
+so is the choice of engine of a task's start.
+
 ```yaml
 engines:
   claude:
-    worker: terminal            # or print, or sdk; terminal when the key is absent
+    worker: terminal            # or print, or sdk; sdk when the key is absent
     terminal:
       command: [claude, --model, opus]
 ```
@@ -77,6 +89,14 @@ engines:
   does not start `kodel wait`: its holder watches the run and, after your decision, gives it one message
   (`docs/serve.md`). Whatever the engine asks for (a permission, a question to you) is refused at once, so no
   turn waits for an answer. It needs no terminal module, only the built kodel on Node or from source.
+  At a gate you can ask the agent a question from the run's feed (`POST .../runs/<run>/agent/question`): it goes
+  to the live session as your message, wrapped in what the agent may do (answer, change no file, hand nothing in, end
+  its turn), and the feed shows your words and its answer under the gate. What you answer to the plan's open
+  questions, or ask to change, the agent records as comments of the gate (one per answer, `Q-1` replacing an earlier
+  answer to it); a Send back in the window carries them to the step as its reason. The server of an `sdk` agent is
+  started with `--decide-in-window`, so its answers point the agent at the gate's buttons, not at `kodel gate`. A person's turn never ends a session. When
+  the session had ended at the gate (a run the node drives, `docs/daemon.md`), its conversation is continued under the
+  same name with the question as your first turn, and it stays at the gate after its answer.
   `kodel agent logs kw-<run>` prints what it does (the feed, `docs/session-formats.md`), and the TUI's card shows
   it; `kodel agent attach kw-<run>` connects nothing and says how to take the conversation over: `kw-<run> is
   driven by kodel over claude's own protocol (worker: sdk): it has no terminal to connect. To take the
@@ -158,6 +178,9 @@ the profile says, and the allow and deny lists of a print agent: the deny list r
 the holder watches. No prompt is in the argv: the holder gives it on the engine's input, and `initialize` is
 the first request it sends. Before a start the argv is read back as for the other mechanisms. The holder starts
 the engine in a process group of its own with `KODEL_ENGINE=1`, and ends the group on every way out.
+`--permission-prompts` came in claude 2.1.332: an older claude is refused before the start (`claude 2.1.259 is older
+than 2.1.332, which a background agent (worker: sdk) needs: run \`claude update\` on the node`), and the node's
+readiness marks it as a problem; above that version the version judges nothing.
 
 An older kodel refuses a config with these keys (`unknown key: …`, or an unknown value of `worker`), see
 `docs/run-formats.md` and `docs/changes.md`.
@@ -307,6 +330,13 @@ are built so that one set runs against any version:
   that nothing in a committed stream is left to redact. The unit tests replay **every** version folder of every
   enabled engine with one set of assertions (`fhxb_recorded_streams_replay_for_every_version`): adding a version
   is recording it and committing the folder, with no change of the tests. An enabled engine with no folder fails.
+- **What people see of each stream.** Beside each recording, `<scenario>.views.txt` keeps what the stream becomes
+  once the holder's rules stamp it into a session's feed: the card of the step and its log, the chat of the
+  session, the manager's lines and turn state, and whether the agent counts as stopped
+  (`packages/cli/test/engine-views.test.ts`). `protocol.txt` keeps every kind of message the version sent
+  (`engine-protocol.test.ts`); a kind a newer version adds or drops fails until its note in `REVIEWED` says what
+  kodel does with it. After a new recording, `KODEL_UPDATE_ENGINE_VIEWS=1 bun test packages/cli/test/engine-views.test.ts
+  packages/cli/test/engine-protocol.test.ts` writes both, and their diff against the version before is what to review.
 - **Real engines.** The scenarios with a real agent take the engines from the environment:
   `KODEL_AGENT_ENGINES` (`claude,codex,opencode`; `claude` by default) and the program of each from
   `KODEL_AGENT_CLAUDE_BIN`, `KODEL_AGENT_CODEX_BIN`, `KODEL_AGENT_OPENCODE_BIN` (a path; the engine's name on
@@ -333,9 +363,9 @@ sandbox, signed in) and commit the folder it writes; nothing else changes. Where
 
 | | claude | codex | opencode |
 |---|---|---|---|
-| Checked version | 2.1.332 | 0.165.0 | 2.0.32 |
-| Recorded streams | `claude/v2.1.332/`: gate, permission, interrupt, resume; unknown by hand | `codex/v0.165.0/`: the same; unknown by hand | `opencode/v2.0.32/`: gate, permission, interrupt, resume, outside; unknown by hand |
-| Mechanisms | `terminal` (default), `print`, `sdk` | `sdk` only | `sdk` only |
+| Checked version | 2.1.335 | 0.165.0 | 2.0.32 |
+| Recorded streams | `claude/v2.1.335/`: gate, permission, interrupt, resume, background (`v2.1.332/` also, with unknown by hand) | `codex/v0.165.0/`: the same; unknown by hand | `opencode/v2.0.32/`: gate, permission, interrupt, resume, outside; unknown by hand |
+| Mechanisms | `sdk` (default), `terminal`, `print` | `sdk` only | `sdk` only |
 | Protocol | `claude -p` stream-json on stdin and stdout | `codex app-server`, JSON-RPC over a WebSocket on a loopback port, bearer token | `opencode serve --stdio`, HTTP and server-sent events on a loopback port, Basic auth |
 | Conversation id | chosen by kodel (`--session-id`) | named by codex (`agent.json` written by the holder, `source: "observed"`) | chosen by kodel (`ses_<uuid>`) |
 | `model` | `--model` | `thread/start` | `provider/model` of the session (required: a model without a provider fails the start) |
@@ -343,11 +373,13 @@ sandbox, signed in) and commit the folder it writes; nothing else changes. Where
 | `steer` (a message enters a running turn) | no: it waits for the turn's end | yes (`turn/steer`) | yes, at the next step of the turn |
 | `usageLimits` | yes (`rate_limit_event`) | yes (`account/rateLimits/updated`) | no (its stream shows none) |
 | `nativeAttach` | `sequential`: stop, then `claude --resume` | `sequential`: stop, then `codex resume` | `live`: `kodel agent attach` opens opencode's TUI beside the holder |
-| `setModel`, `rewind`, `fork`, `compact`, `turnDiff`, `todo` | no | no | no |
+| `setModel` | yes (a `set_model` request; the models are those claude lists to `initialize`) | yes (the `model` of the next `turn/start`; the models are those of `model/list`) | yes (`POST /api/session/{id}/model`) |
+| `setEffort` | yes (`apply_flag_settings` with `effortLevel`; the levels are those `initialize` lists for each model; `--effort` at the start) | yes (the `effort` of the next `turn/start`) | no |
+| `rewind`, `fork`, `compact`, `turnDiff`, `todo` | no | no | no |
 | What holds it | lists, `--strict-mcp-config` | codex's sandbox (above) | the rules of its session, which TASK-3BXC lifts (above) |
 | `kodel agent doctor` | version, sign-in | `codex --version`, `codex login status` | version; sign-in and isolation `?` |
 
-`session.started` of the feed carries all ten keys of these capabilities, and the web UI shows only what the engine
+`session.started` of the feed carries all eleven keys of these capabilities, and the web UI shows only what the engine
 has (no Interrupt without `interrupt`; with `steer` off a message sent during a turn is queued and the box says so).
 Every `yes` is shown by a recorded stream of every checked version (`fhxb_recorded_streams_replay_for_every_version`).
 Only the versions in the table were tried; another version is started all the same (D-8), and `kodel agent doctor`
@@ -355,6 +387,19 @@ prints the one it finds. For codex the recording is the messages of its socket, 
 requests keep only the ids the replay reads: `config/read` and `thread/start` answer with the person's own config.
 For opencode, `outside` is a session changed by a request that did not come from kodel (TASK-3BXC): the holder ends
 it.
+
+### Where background agents run
+
+A background agent of any engine (claude, codex, opencode; a run's worker or a session started by hand) is run by the
+node's **executor**, the machine the node runs on (`docs/daemon.md`, "Host and executor"). The executor says which of
+these engines it finds (`GET /v1/engines` probes the same programs) and runs at most `executor.max_agents` agents at work
+at once, over every project and engine; the project's cap and the queue are the host's (`docs/serve.md`, "The limits").
+An engine's profile is not a limit: the same `max_agents` holds whatever the engine.
+
+The executor runs them in the sandbox the person set for the machine (`executor.sandbox`, `disk` by default;
+`docs/sandbox.md`): only sdk agents then, each engine signed in for the sandbox with `kodel agent login`, and kodel's
+own server served to the engine by the session's holder over HTTP rather than started by the engine. Under kodel's
+sandbox codex's own is off (`dangerFullAccess` on every turn): `sandbox-exec` does not run inside another.
 
 ## The node
 
@@ -500,15 +545,16 @@ Engine steps run on macOS and Linux only.
 A conversation with a manager (`docs/daemon.md`) runs on an engine you choose per conversation among those the node
 offers (`GET /v1/managers/engines`). An engine is offered only when its closure is built, **a real run of its scenario
 (start, a call of the node's manager tool, a stop, a continuation) is recorded here**, its program is on the node's PATH
-and its sign-in is not known to be missing. The model comes from the `manager:` block of `projects.yaml`.
+and its sign-in is not known to be missing. The model is the conversation's (`POST /v1/managers {model}`); the
+engines that are not offered are listed all the same, with the reason (`GET /v1/managers/engines`, `docs/daemon.md`).
 
 | Engine | Closure | Offered |
 | --- | --- | --- |
 | claude | `--tools ""`, a strict MCP config with the node's manager server only, `--permission-mode dontAsk`, an allow list of `mcp__kodel__*` tools only, the built-in tools denied again, `--resume <id>` to continue; the argv is read back before the start | **ready**: a real run is recorded (Claude Code 2.1.335, 2026-12-03, macOS, outside the sandbox): a conversation started with a text that asks for `manager_projects`; the node's server found its holder and answered with the registry's project; a second message was answered; `stop` killed the session; the next message continued the conversation in a new session (`--resume`), and the feed showed the person's three messages through the chain. |
-| codex | not built in this build | no |
-| opencode | not built in this build | no |
+| codex | `codex app-server`, the person's hooks, notify, plugins, apps and MCP servers off, `features.shell_tool`, `features.unified_exec`, web search, images, the browsers, computer use, local automation, sleep, skills and their installs, tool suggestions, goals, multi-agent, remote plugins, workspace dependencies and shell snapshots off (every feature 0.165.0 has on by default that could give a tool); only a codex of a checked version manages (`CODEX_MANAGER_VERSIONS`, 0.165.x: a newer one may bring a tool on by default, so it is refused until it is checked and added); a `config/read` that fails starts no thread (the person's MCP servers are turned off only by its list); every turn read-only (`sdk.readOnly`), `approvalPolicy: never`; the node's manager server its only MCP server; `thread/resume` to continue; the argv is read back before the start. codex calls MCP tools through its code mode, which stays on: tried (2026-12-11), its `exec` had no shell, no file system and no network, and the `apply_patch` it still offers was refused by the read-only sandbox, for a sub-agent too | **ready**: a real run is recorded (codex 0.165.0, 2026-12-11, macOS, outside the sandbox, `tests/agents/sdk-managers.test.ts`): a conversation started with effort `low` and a text that asks for `manager_projects`; the server answered with the registry's project; `stop` ended the session; the next message continued the conversation, which answered from what was said before. The models come from `model/list` (with the efforts of each and its default); the model and the effort go with every `turn/start`, so they change from the next turn. |
+| opencode | `opencode serve`, the person's config and the project's kept out as for a worker; the rules of the session deny everything and allow only the tools of the node's manager server (`kodel_<tool>`), its one MCP server, no Code Mode; a model is required (`provider/model`); the session's id is kodel's (`ses_…`) and continues it; the argv is read back before the start | **ready**: a real run is recorded (opencode 2.0.32, 2026-12-11, macOS, outside the sandbox, `openai/gpt-5.4-mini`, `tests/agents/sdk-managers.test.ts`): `kodel_manager_projects` called and answered, `stop`, the next message continued the conversation; asked to run a command and write a file, it had no tool for either. The models come from `opencode models --standalone` with the person's config kept out (no default: a conversation names one); the model changes for the next turns (`POST /api/session/{id}/model`); opencode takes no effort. |
 
 What the closure leaves, said plainly: the user's own claude settings are not turned off by a flag this build can rely on
 (`--setting-sources` was not checked against the installed claude), so hooks and `CLAUDE.md` of the user may reach a
-conversation that decides in every project; codex's shell and opencode's tools are not part of this build. The manager's
+conversation that decides in every project; codex keeps its collaboration tools (a sub-agent gets the same switches and the read-only sandbox). The manager's
 folder is empty (`<state base>/manager-home`).

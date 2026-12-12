@@ -77,11 +77,42 @@ export const BUILTIN_RULES: RedactRule[] = [
     pattern:
       /([A-Za-z0-9_.-]{0,64}(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|auth(?:orization)?)[A-Za-z0-9_.-]{0,64}["']?\s*[:=]\s*["']?)(?!(?:\d+|null|true|false)(?:[\s"',;&}\]\\]|$))([^\s"',;&]{6,})/gi,
     replace: (match, head: string, value: string) =>
-      value.startsWith("[REDACTED:") || /^(?:bearer|basic|token)$/i.test(value)
+      value.startsWith("[REDACTED:") ||
+      /^(?:bearer|basic|token)$/i.test(value) ||
+      !namesASecret(head)
         ? match
         : `${head}${tag("assignment")}`,
   },
 ];
+
+const SECRET_WORD =
+  /password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|auth(?:orization)?/gi;
+
+/** What may follow a secret word in the same run of letters and still name the secret (SECRETKEY, authkey). */
+const FUSED_SECRET_TAIL = /^(?:keys?|values?|ids?)$/i;
+
+/**
+ * Whether the name of an assignment holds a secret word as a word of its own: where the word ends, the name ends,
+ * goes on past a separator or a plural `s`, starts a camel-case part (githubToken, authKey), or is fused with a
+ * word that still names the secret (SECRETKEY, AUTHKEY, secretvalue). A word that goes on in other letters is
+ * another word ("Co-Authored-By", "author", "tokenizer", "secretary") and names no secret.
+ */
+function namesASecret(head: string): boolean {
+  const name = /^[A-Za-z0-9_.-]*/.exec(head)?.[0] ?? "";
+  for (const m of name.matchAll(SECRET_WORD)) {
+    const end = m.index + m[0].length;
+    const next = name[end];
+    if (next === undefined || !/[A-Za-z]/.test(next)) return true;
+    if (/[A-Z]/.test(next) && /[a-z]/.test(m[0].at(-1) ?? "")) return true;
+    if ((next === "s" || next === "S") && !/[A-Za-z]/.test(name[end + 1] ?? "")) return true;
+    // The letters up to the next separator or camel-case part.
+    const tail = /^[a-z]+|^[A-Z]+(?![a-z])|^[A-Z][a-z]+/.exec(name.slice(end))?.[0] ?? "";
+    if (FUSED_SECRET_TAIL.test(tail) && !/[A-Za-z]/.test(name[end + tail.length] ?? "")) {
+      return true;
+    }
+  }
+  return false;
+}
 
 /** Long, high-entropy words that no rule named: random tokens, base64 blobs. */
 const ENTROPY_WORD = /[A-Za-z0-9+/_=-]{32,}/g;
@@ -93,9 +124,35 @@ function looksRandom(word: string): boolean {
   return mixed && entropy(word) >= ENTROPY_BITS;
 }
 
+/** A known secret shorter than this is not redacted as a literal: it would eat ordinary words. */
+export const KNOWN_SECRET_MIN = 8;
+const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+let known: RedactRule[] = [];
+
+/**
+ * The values this process knows to be secrets (TASK-PSBC: the projects' secrets on a node, the passed-on ones in an
+ * agent's kodel): redacted as literals by every `redactText` from now on, before any other rule, in their plain
+ * and JSON-escaped forms. Replaces what was set before.
+ */
+export function setKnownSecrets(values: readonly string[]): void {
+  const rules: RedactRule[] = [];
+  const seen = new Set<string>();
+  // The longest first, so a secret that holds another is taken whole.
+  for (const value of [...values].sort((a, b) => b.length - a.length)) {
+    if (value.length < KNOWN_SECRET_MIN) continue;
+    const json = JSON.stringify(value).slice(1, -1);
+    for (const form of [value, json, json.replaceAll("/", "\\/")]) {
+      if (seen.has(form)) continue;
+      seen.add(form);
+      rules.push({ name: "secret", pattern: new RegExp(escapeRegExp(form), "g") });
+    }
+  }
+  known = rules;
+}
+
 export function redactText(text: string, extra: RedactRule[] = []): string {
   let out = text;
-  for (const rule of [...BUILTIN_RULES, ...extra]) {
+  for (const rule of [...known, ...BUILTIN_RULES, ...extra]) {
     out = out.replace(rule.pattern, (...args: unknown[]) => {
       const match = args[0] as string;
       if (rule.replace) {

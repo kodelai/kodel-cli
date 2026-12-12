@@ -206,7 +206,7 @@ describe("the session guard's probe", () => {
       writeFileSync(join(dir, "status.json"), JSON.stringify(status));
     };
     const running = {
-      v: 1,
+      v: 2,
       state: "running",
       by: "holder",
       holder: { pid: HOLDER, identity: id("holder") },
@@ -257,7 +257,7 @@ describe("the session guard's probe", () => {
       writeFileSync(join(dir, "status.json"), JSON.stringify(status));
     };
     const over = {
-      v: 1,
+      v: 2,
       by: "holder",
       holder: { pid: HOLDER, identity: id("holder") },
       since: 1,

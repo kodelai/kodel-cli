@@ -349,7 +349,6 @@ export interface TaskInput {
 
 export interface Input {
   text: string;
-  severity: string;
   /** The file or the step the comment is about. */
   place: string;
   /** The model's clock when the input opened: Enter is ignored for `COMMENT_GUARD_MS` after it. */
@@ -368,6 +367,7 @@ export type Effect =
       ref: DecisionRef;
       decision: "approve" | "reject" | "resume";
       reason?: string;
+      comments?: "carry" | "drop";
     }
   | {
       type: "decide";
@@ -376,6 +376,7 @@ export type Effect =
       ref: DecisionRef;
       decision: "approve" | "reject" | "resume";
       reason?: string;
+      comments?: "carry" | "drop";
     }
   | { type: "load_task"; key: string }
   | { type: "add_task_comment"; key: string; text: string }
@@ -420,6 +421,7 @@ function keysOf(m: Model, s: Session | undefined): { a?: string; r?: string } {
   if (m.source !== "project" || s.decisions === undefined) return NEED_KEYS[s.need];
   const d = pickedDecision(m, s);
   if (!d) return {};
+  if (d.kind === "question") return {};
   return d.kind === "gate" ? { a: "approve", r: "reject" } : { a: "resume" };
 }
 
@@ -1150,12 +1152,7 @@ function newTaskKey(m: Model): Model {
   if (m.source === "demo") return { ...m, notice: "creating a task is not available in --demo" };
   const load = m.tasks.load;
   if (load?.status !== "ready") {
-    const why =
-      load === undefined
-        ? "the tasks are still being read"
-        : load.status === "off"
-          ? "tasks are off (tasks.enabled)"
-          : load.message;
+    const why = load === undefined ? "the tasks are still being read" : load.message;
     return { ...m, notice: `Cannot create a task: ${why}.` };
   }
   const seq = m.formSeq + 1;
@@ -1776,7 +1773,9 @@ function updateKey(input: Model, key: string, size: Size, alone: boolean): Model
     // An answer is for a window that can be seen and has stood still: not on a terminal too small to
     // draw it, and not in the first moment after it changed what it asks (a double tap, a key held down).
     const answers =
-      (key === "y" && m.flow.phase === "confirm") || (key === "enter" && m.flow.phase === "reason");
+      (key === "y" && m.flow.phase === "confirm") ||
+      (key === "enter" && m.flow.phase === "reason") ||
+      ((key === "s" || key === "d") && m.flow.phase === "comments");
     if (answers) {
       if (tooSmall(size)) return m;
       if (m.now - m.flow.shownAt < CLICK_GUARD_MS) return m;
@@ -2369,9 +2368,6 @@ function pipesUpdate(m: Model, key: string, size: Size): Model {
   return next;
 }
 
-/** Where a comment lands in the middle of being typed. */
-const SEVERITIES = ["blocker", "critical", "major", "minor", "info"];
-
 /**
  * A comment is being typed: every key is the comment's, except the few that end it. Enter saves it at once, but,
  * like the one on a task, only as the whole of its chunk and after `COMMENT_GUARD_MS`: Enter that comes with other
@@ -2390,7 +2386,7 @@ function typing(m: Model, key: string, alone: boolean): Model {
       const description = input.text.trim();
       const found = detailOf(m);
       if (description === "" || !found) return { ...m, input: null, notice: "" };
-      const comment = { severity: input.severity, location: input.place, description };
+      const comment = { location: input.place, description };
       const effect: Effect = {
         type: "add_comment",
         runId: found.s.id,
@@ -2399,10 +2395,6 @@ function typing(m: Model, key: string, alone: boolean): Model {
         comment,
       };
       return { ...m, input: null, notice: "", effects: [...m.effects, effect] };
-    }
-    case "tab": {
-      const next = SEVERITIES[(SEVERITIES.indexOf(input.severity) + 1) % SEVERITIES.length];
-      return { ...m, input: { ...input, severity: next ?? "major" } };
     }
     case "backspace":
       return { ...m, input: { ...input, text: [...input.text].slice(0, -1).join("") } };
@@ -2492,7 +2484,7 @@ function cardKey(m: Model, key: string, size: Size): Model | undefined {
     case "c": {
       if (found.d.kind !== "gate") return undefined;
       const place = commentPlace(found.d, tabState(m, found.d));
-      return { ...m, input: { text: "", severity: "major", place, openedAt: m.now }, notice: "" };
+      return { ...m, input: { text: "", place, openedAt: m.now }, notice: "" };
     }
     case "d":
       return m.tab === COMMENTS && onList && found.d.comments.length > 0
@@ -2596,7 +2588,7 @@ function readingKey(
       return row
         ? {
             ...m,
-            input: { text: "", severity: "major", place: reading.place(row), openedAt: m.now },
+            input: { text: "", place: reading.place(row), openedAt: m.now },
             notice: "",
           }
         : undefined;
@@ -2758,7 +2750,7 @@ function awaitedKind(m: Model, s: Session): GateDetail["kind"] | undefined {
   if (s.status !== "waiting" || s.need !== "approve") return undefined;
   // A paused step has no card to wait for.
   const picked = s.decisions && s.decisions.length > 0 ? pickedDecision(m, s) : undefined;
-  return picked?.kind === "pause" ? undefined : "gate";
+  return picked?.kind === "pause" || picked?.kind === "question" ? undefined : "gate";
 }
 
 /** The step a run's band names before its card is read: from the decision, the headline or the row. */
@@ -2865,7 +2857,9 @@ function pickerLine(m: Model, s: Session, width: number): string[] {
   if (all.length < 2) return [];
   const picked = pickedDecision(m, s);
   const at = Math.max(0, picked ? all.indexOf(picked) : 0);
-  const what = picked ? `${picked.kind === "gate" ? "gate" : "paused"} «${picked.node}»` : "";
+  const what = picked
+    ? `${picked.kind === "gate" ? "gate" : picked.kind === "question" ? "question" : "paused"} «${picked.node}»`
+    : "";
   return [fit(dim(`decision ${at + 1} of ${all.length} · ${what} · g/G pick`), width)];
 }
 
@@ -3075,7 +3069,9 @@ function decisionBox(m: Model, s: Session, width: number): string[] {
   const headline = other
     ? picked.kind === "pause"
       ? `Paused at «${picked.node}»`
-      : `Step «${picked.node}» waits for your decision`
+      : picked.kind === "question"
+        ? `Step «${picked.node}» asks you a question`
+        : `Step «${picked.node}» waits for your decision`
     : (s.headline ?? "");
   const prompt = other ? picked.prompt : (s.prompt ?? "");
   const command = other ? picked.command : s.command;
@@ -3392,8 +3388,8 @@ function runHints(m: Model, current: Session | undefined): string {
 /** The line at the bottom while a comment is being typed. */
 function inputLine(input: Input, notice = ""): string {
   const place = input.place.length > 28 ? `…${input.place.slice(-27)}` : input.place;
-  const hint = notice === "" ? dim("Enter save · Tab severity · Esc cancel") : yellow(notice);
-  return `${bold("Comment")} on ${cyan(place)} [${yellow(input.severity)}]: ${input.text}${inverse(" ")}   ${hint}`;
+  const hint = notice === "" ? dim("Enter save · Esc cancel") : yellow(notice);
+  return `${bold("Comment")} on ${cyan(place)}: ${input.text}${inverse(" ")}   ${hint}`;
 }
 
 /** The end of a text that does not fit `room` columns, with a mark where the head was cut: what was typed last is what shows. */

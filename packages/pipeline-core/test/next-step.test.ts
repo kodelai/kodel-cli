@@ -1,6 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { decide, type Effect, nextStep, parsePipeline, type RunEvent, type RunState } from "../src";
+import {
+  decide,
+  decidedInWindow,
+  type Effect,
+  nextStep,
+  parsePipeline,
+  type RunEvent,
+  type RunState,
+} from "../src";
 
 const feature = parsePipeline(
   readFileSync(new URL("../../../examples/pipelines/feature.yaml", import.meta.url), "utf8"),
@@ -179,6 +187,31 @@ describe("next_step shapes", () => {
     }
     expect(text).toContain("do not run that command");
     expect(text).toContain("end your turn");
+  });
+
+  test("gate_in_window_the_agent_points_at_the_buttons_and_the_command_stays_for_a_terminal", () => {
+    const step = nextStep(feature, drive(auto).state, 5_000);
+    if (!("waiting" in step)) throw new Error("expected waiting");
+    const shown = decidedInWindow(step);
+    if (!("waiting" in shown)) throw new Error("expected waiting");
+    const text = shown.waiting.tell_the_person;
+    expect(text).toContain("Send back or Approve on the gate in the window");
+    expect(text).toContain("the comments recorded at the gate as its reason");
+    expect(text).not.toContain("the command in `how_to_decide`");
+    expect(text).toContain("end your turn");
+    // The rest of the answer is as it was: the command stays for a person at a terminal.
+    expect(shown.waiting.how_to_decide).toEqual(step.waiting.how_to_decide);
+    expect({ ...shown.waiting, tell_the_person: "" }).toEqual({
+      ...step.waiting,
+      tell_the_person: "",
+    });
+  });
+
+  test("gate_comments_the_agent_records_answers_by_the_questions_number", () => {
+    const step = nextStep(feature, drive(auto).state, 5_000);
+    if (!("waiting" in step)) throw new Error("expected waiting");
+    expect(step.waiting.tell_the_person).toContain("answer an open question");
+    expect(step.waiting.tell_the_person).toContain("such as Q-1, so a later answer replaces it");
   });
 
   test("tNN_a_gate_and_a_pause_offer_kodel_wait_with_the_run_id_and_forbid_polling", () => {

@@ -73,6 +73,8 @@ interface Opts {
   agent?: CliEnv["agent"];
   /** Every question a command asked, in order. */
   asked?: string[];
+  /** Whether the output is a terminal (stdin may be piped). */
+  outIsTerminal?: boolean;
 }
 
 async function cli(opts: Opts, ...args: string[]) {
@@ -98,6 +100,7 @@ async function cli(opts: Opts, ...args: string[]) {
     ...(opts.platform ? { platform: opts.platform } : {}),
     ...(opts.size ? { terminalSize: opts.size } : {}),
     ...(opts.agent ? { agent: opts.agent } : {}),
+    ...(opts.outIsTerminal ? { outIsTerminal: true } : {}),
   });
   return { code, out, err };
 }
@@ -107,6 +110,36 @@ describe("kodel agent", () => {
     const empty = await cli({ interactive: false, engine: true, platform: "linux" }, "agent", "ls");
     expect(empty).toMatchObject({ code: 0, out: "no agents\n" });
     expect(AGENT_READ_COMMANDS).toContain("agent ls");
+  });
+
+  test("m4ca_agent_login_token_stdin_takes_a_pipe_but_never_from_an_agent", async () => {
+    // A token piped in, at a person's terminal: the guard lets it through (the token itself is refused here).
+    const piped = await cli(
+      { interactive: false, outIsTerminal: true, platform: "linux" },
+      "agent",
+      "login",
+      "nope",
+      "--token-stdin",
+    );
+    expect(piped.err).toContain("knows no sign-in");
+    // From a script with no terminal at all, or under an engine, it refuses as every person's command does.
+    const script = await cli(
+      { interactive: false, platform: "linux" },
+      "agent",
+      "login",
+      "claude",
+      "--token-stdin",
+    );
+    expect(script.err).toContain("for a person at a terminal");
+    const engine = await cli(
+      { interactive: false, outIsTerminal: true, engine: true, platform: "linux" },
+      "agent",
+      "login",
+      "claude",
+      "--token-stdin",
+    );
+    expect(engine.err).toContain("for a person");
+    expect(engine.code).not.toBe(0);
   });
 
   test("tA_every_human_command_refuses_in_session", async () => {
@@ -120,6 +153,7 @@ describe("kodel agent", () => {
       "agent exec --pty": ["agent", "exec", "--pty", "--", "true"],
       "agent start": ["agent", "start", "hello"],
       "agent prune": ["agent", "prune"],
+      "agent login": ["agent", "login", "codex"],
       // forms of the commands above, each refused like its plain one
       "agent exec --pty --attach": ["agent", "exec", "--pty", "--attach", "--", "true"],
       "agent exec --pty -a": ["agent", "exec", "--pty", "-a", "--", "true"],
@@ -1132,19 +1166,20 @@ describe("sdk sessions beside older builds (TASK-FHXB)", () => {
     const folder = sessionDirOf(place(), id);
     mkdirSync(folder, { recursive: true, mode: 0o700 });
     const record = {
-      v: 1,
+      v: 2,
       id,
       name: "future",
       mode: "hologram",
       spec: { argv: ["claude"], cwd: dir, name: "future", mode: "hologram", envNames: [] },
       started: Date.now(),
       root: dir,
+      epoch: 1,
     };
     writeFileSync(join(folder, "session.json"), JSON.stringify(record));
     replaceRecord(
       join(folder, "status.json"),
       encodeRecord("status", {
-        v: 1,
+        v: 2,
         state: "running",
         by: "holder",
         holder: { pid: holderPid },
@@ -1154,7 +1189,7 @@ describe("sdk sessions beside older builds (TASK-FHXB)", () => {
     );
     mkdirSync(place().namesDir, { recursive: true, mode: 0o700 });
     const marker = join(place().namesDir, "future.json");
-    writeFileSync(marker, JSON.stringify({ v: 1, name: "future", id, started: record.started }));
+    writeFileSync(marker, JSON.stringify({ v: 2, name: "future", id, started: record.started }));
     return { folder, marker };
   };
 
@@ -1234,16 +1269,17 @@ describe("sdk sessions beside older builds (TASK-FHXB)", () => {
         publishSession(
           folder,
           {
-            v: 1,
+            v: 2,
             id,
             name,
             mode: "sdk",
             spec: { argv: ["claude"], cwd: dir, name, mode: "sdk", envNames: [] },
             started: Date.now() - 60_000,
             root: dir,
+            epoch: 1,
           },
           {
-            v: 1,
+            v: 2,
             engine: "claude",
             session: "00000000-0000-4000-8000-000000000000",
             source: "chosen",
@@ -1252,7 +1288,7 @@ describe("sdk sessions beside older builds (TASK-FHXB)", () => {
         replaceRecord(
           join(folder, "status.json"),
           encodeRecord("status", {
-            v: 1,
+            v: 2,
             state: "exited",
             by: "holder",
             holder: { pid: 2 ** 22 + 99 },
@@ -1263,7 +1299,7 @@ describe("sdk sessions beside older builds (TASK-FHXB)", () => {
         );
         writeFileSync(
           join(folder, "events.jsonl"),
-          `${JSON.stringify({ v: 1, seq: 1, ts: 1, type: "session.status", status: "idle" })}\n`,
+          `${JSON.stringify({ v: 2, id: "00000000-0000-7000-8000-000000000000", seq: 1, ts: 1, type: "session.status", status: "idle" })}\n`,
         );
         writeFileSync(join(folder, "tail.txt"), "idle\n");
         return folder;
@@ -1295,20 +1331,21 @@ describe("sdk sessions beside older builds (TASK-FHXB)", () => {
       publishSession(
         folder,
         {
-          v: 1,
+          v: 2,
           id,
           name,
           mode: "sdk",
           spec: { argv: ["claude"], cwd: dir, name, mode: "sdk", envNames: [] },
           started: Date.now() - 60_000,
           root: dir,
+          epoch: 1,
         },
-        { v: 1, engine: "claude", session: conversation, source: "chosen" },
+        { v: 2, engine: "claude", session: conversation, source: "chosen" },
       );
       replaceRecord(
         join(folder, "status.json"),
         encodeRecord("status", {
-          v: 1,
+          v: 2,
           state: "exited",
           by: "holder",
           holder: { pid: 2 ** 22 + 97 },

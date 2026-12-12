@@ -32,6 +32,7 @@ import {
   type EngineReady,
   type EngineSession,
   type EngineStart,
+  MCP_TOKEN_ENV,
   type PermissionRequest,
   spawnEngine,
   WORKER_ENGINES,
@@ -65,6 +66,8 @@ export const OPENCODE_ENGINE = "opencode";
 export const OPENCODE_CAPABILITIES: SdkCapabilities = sdkCapabilities({
   interrupt: true,
   steer: true,
+  // `POST /api/session/{id}/model`: the model of the next turns (`provider/model`)
+  setModel: true,
   nativeAttach: "live",
 });
 
@@ -96,7 +99,7 @@ export const OPENCODE_KNOWN_EVENTS: ReadonlySet<string> = new Set(
     "session.tool.input.delta,session.tool.input.ended,session.tool.called,session.tool.progress," +
     "session.tool.success,session.tool.failed,session.usage.updated,session.permissions,session.retry.scheduled," +
     "session.error,permission.asked,permission.replied,mcp.status.changed,mcp.resources.changed," +
-    "mcp.tools.changed,shell.created,shell.exited"
+    "mcp.tools.changed,shell.created,shell.exited,models-dev.refreshed"
   ).split(","),
 );
 
@@ -270,6 +273,33 @@ export function opencodeConfig(mcpConfig: string): Json {
     },
     snapshots: false,
     share: "disabled",
+  };
+}
+
+/**
+ * kodel's server as the HTTP endpoint the holder serves (TASK-M4CA): a remote server in place of the local one, the
+ * token read from the environment by opencode's own `{env:…}`; no OAuth, no Code Mode, the same time limits.
+ */
+export function opencodeOverHttp(config: Json, url: string): Json {
+  const root = isObject(config) ? config : {};
+  const mcp = isObject(root.mcp) ? root.mcp : {};
+  const servers = isObject(mcp.servers) ? mcp.servers : {};
+  const local = isObject(servers[KODEL_SERVER]) ? servers[KODEL_SERVER] : {};
+  return {
+    ...root,
+    mcp: {
+      ...mcp,
+      servers: {
+        [KODEL_SERVER]: {
+          type: "remote",
+          url,
+          headers: { Authorization: `Bearer {env:${MCP_TOKEN_ENV}}` },
+          oauth: false,
+          codemode: false,
+          ...(isObject(local) && local.timeout !== undefined ? { timeout: local.timeout } : {}),
+        },
+      },
+    },
   };
 }
 
@@ -489,6 +519,8 @@ export const opencodeProfile: AgentProfile = {
   signIn: OPENCODE_SIGN_IN,
   gaps: OPENCODE_GAPS,
   wait: "background",
+  // a manager's closure (`manager-opencode.ts`) and a real run of its scenario are recorded (docs/engines.md)
+  managerReady: true,
   workerArgv: opencodeWorkerArgv,
   sessionArgv: () => {
     throw new Error(
@@ -1161,7 +1193,9 @@ export class OpencodeSdkAdapter implements EngineAdapter {
     mkdirSync(configDir, { recursive: true, mode: 0o700 });
     const agents = resolve(request.cwd, "AGENTS.md");
     const config = {
-      ...launch.config,
+      ...(request.mcp === undefined
+        ? launch.config
+        : opencodeOverHttp(launch.config, request.mcp.url)),
       ...(existsSync(agents) ? { instructions: [agents] } : {}),
     };
     const isolation = {
@@ -1175,12 +1209,17 @@ export class OpencodeSdkAdapter implements EngineAdapter {
       ...isolation,
       OPENCODE_CONFIG_CONTENT: JSON.stringify(config),
       OPENCODE_SERVER_PASSWORD: password,
+      ...(request.mcp === undefined ? {} : { [MCP_TOKEN_ENV]: request.mcp.token }),
     };
-    const child = await spawnEngine({ argv: launch.serve, cwd: request.cwd, env }, [
-      "pipe",
-      "pipe",
-      "pipe",
-    ]);
+    const child = await spawnEngine(
+      {
+        argv: launch.serve,
+        cwd: request.cwd,
+        env,
+        ...(request.wrap === undefined ? {} : { wrap: request.wrap }),
+      },
+      ["pipe", "pipe", "pipe"],
+    );
     const { stdin, stdout, stderr } = child;
     let said = "";
     stderr?.setEncoding("utf8");
@@ -1270,7 +1309,11 @@ export class OpencodeSdkAdapter implements EngineAdapter {
         if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(url)) {
           throw new Error("opencode listens somewhere other than a port of 127.0.0.1");
         }
-        const client = new OpencodeHttp(url, password, this.options.requestMs);
+        // Inside a container its port is the container's: the sandbox gives the host's port that leads there.
+        const inside = Number(url.slice(url.lastIndexOf(":") + 1));
+        const reached =
+          request.reach === undefined ? url : `http://127.0.0.1:${await request.reach(inside)}`;
+        const client = new OpencodeHttp(reached, password, this.options.requestMs);
         http = client;
         // The stream first: every event of the session from its first one on. A stream the server ends while it runs
         // is opened again (a few times in a row at most), and what ended in the gap is asked of the server.
@@ -1422,6 +1465,11 @@ export class OpencodeSdkAdapter implements EngineAdapter {
       interrupt: () => {
         reader.interrupting();
         void http?.call("POST", `/api/session/${id}/interrupt`, {});
+      },
+      setModel: (next) => {
+        const chosen = opencodeModel(next);
+        if (chosen === undefined) return; // not provider/model: nothing to tell it
+        void http?.call("POST", `/api/session/${id}/model`, { model: chosen });
       },
       nativeAttach: () =>
         http === undefined || !readyNow

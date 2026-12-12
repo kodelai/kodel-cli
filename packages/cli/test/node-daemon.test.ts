@@ -7,7 +7,7 @@ import {
   type ServeRecordHandle,
   ServeRecordRefused,
 } from "@kodel-ai/local";
-import type { RegistryEntry } from "@kodel-ai/pipeline-core/node";
+import type { AutostartPause, RegistryEntry } from "@kodel-ai/pipeline-core/node";
 import type { ServeMemory } from "@kodel-ai/pipeline-core/serve";
 import { createNodeDaemon, type NodeDaemonDeps } from "../src/node/daemon";
 
@@ -16,7 +16,14 @@ const EMPTY: ServeMemory = { attempts: {}, mine: [], dead_in_a_row: 0, logged: [
 /** A project as the node sees it: a scripted serve cycle and a config stamp the test changes. */
 function world(entries: RegistryEntry[]) {
   let clock = 1_000;
-  const registry = { entries };
+  const registry: { entries: RegistryEntry[]; autostart: boolean; paused?: AutostartPause } = {
+    entries,
+    autostart: true,
+  };
+  /** The hold each project's last cycle was given. */
+  const holds = new Map<string, string | undefined>();
+  /** What each project's last cycle asks before a start: the hold as it is now. */
+  const asks = new Map<string, () => string | undefined>();
   const stamps = new Map<string, string>();
   const exists = new Set(entries.map((e) => e.path));
   const cycles: string[] = [];
@@ -38,7 +45,11 @@ function world(entries: RegistryEntry[]) {
     platform: "darwin",
     now: () => clock,
     sleep: async () => undefined,
-    readRegistry: async () => registry.entries,
+    readRegistry: async () => ({
+      projects: registry.entries,
+      autostart: registry.autostart,
+      ...(registry.paused === undefined ? {} : { paused: registry.paused }),
+    }),
     exists: async (path) => exists.has(path),
     stamp: async (entry) => stamps.get(entry.id) ?? "a",
     open: async (entry) => {
@@ -48,8 +59,10 @@ function world(entries: RegistryEntry[]) {
           built.push({ id: entry.id, memory });
           const daemon: ServeDaemon = {
             plan: async () => ({ config: "error", reason: "-" }),
-            cycle: async () => {
+            cycle: async (_signal, options) => {
               cycles.push(entry.id);
+              holds.set(entry.id, options?.hold?.());
+              if (options?.hold !== undefined) asks.set(entry.id, options.hold);
               const next = results.get(entry.id);
               const result = next === undefined ? { kind: "active" as const } : await next();
               memories.set(entry.id, {
@@ -92,6 +105,8 @@ function world(entries: RegistryEntry[]) {
   return {
     deps,
     registry,
+    holds,
+    asks,
     stamps,
     exists,
     cycles,
@@ -113,7 +128,15 @@ function world(entries: RegistryEntry[]) {
   };
 }
 
-const entry = (id: string, serve = true): RegistryEntry => ({ id, path: `/code/${id}`, serve });
+const entry = (id: string, paused = false): RegistryEntry => ({
+  id,
+  uuid: `00000000-0000-7000-8000-${id
+    .padStart(12, "0")
+    .slice(-12)
+    .replace(/[^0-9a-f]/g, "a")}`,
+  path: `/code/${id}`,
+  ...(paused ? { paused: { by: "laptop", at: 1 } } : {}),
+});
 
 /** Lets the cycles started by a tick settle. */
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -131,40 +154,89 @@ describe("the node's loop", () => {
     ]);
   });
 
-  test("jegn_node_acts_only_when_both_switches_are_on", async () => {
-    const w = world([entry("off", false), entry("idle"), entry("on")]);
+  test("zdxq_every_project_cycles_and_the_node_holds_its_starts_by_its_setting_and_pauses", async () => {
+    const w = world([entry("paused", true), entry("idle"), entry("on")]);
     w.results.set("idle", async () => ({
       kind: "idle",
-      reason: "serve.enabled is not true in the config",
+      reason: "the config does not load: x",
     }));
     const node = createNodeDaemon(w.deps);
     await node.tick();
     await settle();
-    // Registry off: no cycle and no serve record.
-    expect(w.cycles).not.toContain("off");
-    expect(w.built.map((b) => b.id)).not.toContain("off");
+    // Every project has its cycle: resumes and notes go on under a pause; only new starts stop.
+    expect([...w.cycles].sort()).toEqual(["idle", "on", "paused"]);
+    expect(w.holds.get("paused")).toBe("the project's queue is paused by laptop");
+    expect(w.holds.get("on")).toBeUndefined();
     const states = Object.fromEntries(node.projects().map((p) => [p.id, p]));
-    expect(states.off?.state).toBe("off");
-    expect(states.idle?.state).toBe("idle");
-    expect(states.idle?.reason).toBe("serve.enabled is not true in the config");
-    expect(states.on?.state).toBe("active");
-    // Turned off in the registry on a running node: no further cycle, the record is let go.
-    w.registry.entries = [entry("off", false), entry("idle"), entry("on", false)];
-    const before = w.cycles.filter((c) => c === "on").length;
+    expect(states.paused?.state).toBe("active");
+    expect(states.paused?.autostart).toMatchObject({
+      on: false,
+      setting: true,
+      paused: { by: "laptop", at: 1 },
+      why: "the project's queue is paused by laptop",
+    });
+    expect(states.idle?.autostart).toMatchObject({ on: false, why: "the config does not load: x" });
+    expect(states.on?.autostart).toEqual({ on: true, setting: true });
+    expect(w.audit.some((l) => l.startsWith("paused: the queue is paused by laptop since"))).toBe(
+      true,
+    );
+    // The node's queue, paused by a device: every project is held, and it is said once.
+    w.registry.paused = { by: "phone", at: 2 };
     await node.tick();
     await settle();
-    expect(w.cycles.filter((c) => c === "on").length).toBe(before);
-    expect(w.released).toContain("on");
-    expect(node.projects().find((p) => p.id === "on")?.state).toBe("off");
+    expect(w.holds.get("on")).toBe("the node's queue is paused by phone");
+    expect(node.projects().find((p) => p.id === "on")?.autostart).toMatchObject({
+      on: false,
+      node_paused: { by: "phone", at: 2 },
+    });
+    expect(w.audit.filter((l) => l.startsWith("the node's queue is paused by phone"))).toHaveLength(
+      1,
+    );
+    // The node's setting off holds every project too.
+    delete w.registry.paused;
+    w.registry.autostart = false;
+    await node.tick();
+    await settle();
+    expect(w.holds.get("on")).toBe(
+      "autostart is off in the node's settings (autostart: false in projects.yaml)",
+    );
+    expect(node.projects().find((p) => p.id === "on")?.autostart.setting).toBe(false);
+    // No serve record is let go: the cycles go on.
+    expect(w.released).toEqual([]);
+  });
+
+  test("zdxq_a_pause_from_a_device_holds_the_cycle_already_going", async () => {
+    const w = world([entry("app")]);
+    let finish: () => void = () => undefined;
+    w.results.set(
+      "app",
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve({ kind: "active" });
+        }),
+    );
+    const node = createNodeDaemon(w.deps);
+    await node.tick();
+    await settle();
+    const ask = w.asks.get("app");
+    expect(ask?.()).toBeUndefined();
+    // The device's pause, written to the registry while the cycle runs: held before the next look reads it.
+    node.notePause({ project: "app", paused: { by: "laptop", at: 5 }, at: 5 });
+    expect(ask?.()).toBe("the project's queue is paused by laptop");
+    node.notePause({ paused: { by: "phone", at: 6 }, at: 6 });
+    expect(ask?.()).toBe("the node's queue is paused by phone");
+    node.notePause({ at: 7 });
+    node.notePause({ project: "app", at: 7 });
+    expect(ask?.()).toBeUndefined();
+    finish();
+    await settle();
   });
 
   test("jegn_every_turn_on_is_announced", async () => {
     const w = world([entry("etude")]);
     let enabled = false;
     w.results.set("etude", async () =>
-      enabled
-        ? { kind: "active" }
-        : { kind: "idle", reason: "serve.enabled is not true in the config" },
+      enabled ? { kind: "active" } : { kind: "idle", reason: "the config does not load: x" },
     );
     const node = createNodeDaemon(w.deps);
     await node.tick();
@@ -174,7 +246,7 @@ describe("the node's loop", () => {
     await node.tick();
     await settle();
     expect(w.audit).toEqual([
-      "etude: the node now starts and resumes agents here (registry serve on, serve.enabled true)",
+      "etude: the node now starts tasks here on its own (autostart on, the queue not paused)",
     ]);
     expect(node.projects()[0]?.serving_since).toBeNumber();
     // Staying on says nothing more.
@@ -370,11 +442,8 @@ describe("the node's loop", () => {
     await node.tick();
     await settle();
     expect(w.closed).toEqual(["a", "a"]);
-    // `project serve off`, then `on`: the memory starts empty.
-    w.registry.entries = [entry("a", false), entry("b")];
-    await node.tick();
-    await settle();
-    w.registry.entries = [entry("a"), entry("b")];
+    // A person resumes the queue (`project resume`, Start on the board): the memory starts empty.
+    w.registry.entries = [{ ...entry("a"), resumed_at: 7 }, entry("b")];
     await node.tick();
     await settle();
     expect(w.built.filter((b) => b.id === "a").at(-1)?.memory).toBeUndefined();
@@ -442,16 +511,16 @@ describe("the node's loop", () => {
     ).toBe(1);
   });
 
-  test("jegn_config_change_rebuilds_one_project: serve off and on between two looks lifts the pause", async () => {
-    const w = world([{ ...entry("a"), serve_on_at: 1 }]);
+  test("jegn_config_change_rebuilds_one_project: a pause and a resume between two looks lifts the pause", async () => {
+    const w = world([{ ...entry("a"), resumed_at: 1 }]);
     const node = createNodeDaemon(w.deps);
     await node.tick();
     await settle();
     await node.tick();
     await settle();
     expect(w.built.filter((b) => b.id === "a").length).toBe(1);
-    // `kodel project serve off`, then `on`, both before the next look: only `serve_on_at` changed.
-    w.registry.entries = [{ ...entry("a"), serve_on_at: 2 }];
+    // `kodel project pause`, then `resume`, both before the next look: only `resumed_at` changed.
+    w.registry.entries = [{ ...entry("a"), resumed_at: 2 }];
     await node.tick();
     await settle();
     const builds = w.built.filter((b) => b.id === "a");
@@ -553,5 +622,275 @@ describe("the node's loop", () => {
       expect(w.closed).toEqual(["etude"]);
       expect(w.released).toEqual(["etude"]);
     }
+  });
+});
+
+/** The node's own sleep: a timer, cut short by the signal. */
+const timerSleep = (ms: number, signal: AbortSignal) =>
+  new Promise<void>((resolve) => {
+    if (signal.aborted) return resolve();
+    const timer = setTimeout(done, ms);
+    function done() {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", done);
+      resolve();
+    }
+    signal.addEventListener("abort", done, { once: true });
+  });
+
+/** The loop as `kodel daemon run` runs it, with a look a minute apart: only `settle` makes it look sooner. */
+async function looping(w: ReturnType<typeof world>) {
+  w.deps.sleep = timerSleep;
+  w.deps.cycleMs = 60_000;
+  let ready!: () => void;
+  const first = new Promise<void>((resolve) => {
+    ready = resolve;
+  });
+  w.deps.ready = () => ready();
+  const node = createNodeDaemon(w.deps);
+  const controller = new AbortController();
+  const ran = node.run(controller.signal);
+  await first;
+  return {
+    node,
+    stop: async () => {
+      controller.abort();
+      await ran;
+    },
+  };
+}
+
+describe("an add and a remove wait for the node", () => {
+  test("settle_add_answers_once_the_project_is_served", async () => {
+    const w = world([entry("etude")]);
+    const { node, stop } = await looping(w);
+    // The project opens slowly: the answer waits for it, not for the next look a minute away.
+    let open!: () => void;
+    const slow = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    const opener = w.deps.open;
+    w.deps.open = async (e) => {
+      if (e.id === "app") await slow;
+      return opener(e);
+    };
+    w.exists.add("/code/app");
+    w.registry.entries = [entry("etude"), entry("app")];
+    let answered: string | undefined;
+    const settled = node.settle("app", "open", 30_000).then((status) => {
+      answered = status;
+      return status;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(answered).toBeUndefined();
+    expect(node.runtime("app")).toBeUndefined();
+    open();
+    expect(await settled).toBe("served");
+    expect(node.runtime("app")).toBeDefined();
+    expect(node.projects().map((p) => p.id)).toEqual(["etude", "app"]);
+    await stop();
+  });
+
+  test("settle_add_says_opening_when_the_wait_runs_out", async () => {
+    const w = world([]);
+    const { node, stop } = await looping(w);
+    let open!: () => void;
+    const never = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    const opener = w.deps.open;
+    w.deps.open = async (e) => {
+      await never;
+      return opener(e);
+    };
+    w.exists.add("/code/app");
+    w.registry.entries = [entry("app")];
+    const started = Date.now();
+    expect(await node.settle("app", "open", 50)).toBe("opening");
+    // Bounded: it did not hang on the open in hand.
+    expect(Date.now() - started).toBeLessThan(5_000);
+    expect(node.runtime("app")).toBeUndefined();
+    open();
+    await stop();
+  });
+
+  test("settle_add_says_error_when_the_project_cannot_be_opened", async () => {
+    const w = world([]);
+    const { node, stop } = await looping(w);
+    w.unreadable.add("app");
+    w.exists.add("/code/app");
+    w.registry.entries = [entry("app")];
+    expect(await node.settle("app", "open", 30_000)).toBe("error");
+    expect(node.projects()[0]).toMatchObject({
+      id: "app",
+      state: "error",
+      reason: "the project cannot be opened; see kodel daemon status",
+    });
+    await stop();
+  });
+
+  test("settle_remove_answers_once_the_project_is_gone", async () => {
+    const w = world([entry("etude"), entry("app")]);
+    const { node, stop } = await looping(w);
+    expect(node.runtime("app")).toBeDefined();
+    w.registry.entries = [entry("etude")];
+    // Before the look the node still has it: the answer comes after one.
+    expect(await node.settle("app", "gone", 30_000)).toBe("gone");
+    expect(node.projects().map((p) => p.id)).toEqual(["etude"]);
+    expect(node.runtime("app")).toBeUndefined();
+    await stop();
+  });
+
+  test("settle_remove_says_removing_when_the_wait_runs_out", async () => {
+    // A node that never looks again (its look hangs on the registry): the remove still answers.
+    const w = world([entry("app")]);
+    const { node, stop } = await looping(w);
+    let read!: () => void;
+    const stuck = new Promise<void>((resolve) => {
+      read = resolve;
+    });
+    const reader = w.deps.readRegistry;
+    w.deps.readRegistry = async () => {
+      await stuck;
+      return reader();
+    };
+    w.registry.entries = [];
+    expect(await node.settle("app", "gone", 50)).toBe("removing");
+    read();
+    await stop();
+  });
+});
+
+describe("TASK-WS the node sweeps idle workspaces", () => {
+  test("tws_node_sweeps_each_projects_workspaces_every_ten_minutes", async () => {
+    const w = world([entry("etude")]);
+    let calls = 0;
+    const open = w.deps.open;
+    w.deps.open = async (e) => ({
+      ...(await open(e)),
+      sweepWorkspaces: async () => {
+        calls++;
+        return calls === 1 ? ["00000000-0000-4000-8000-000000000001"] : [];
+      },
+    });
+    const node = createNodeDaemon(w.deps);
+    await node.tick();
+    await settle();
+    expect(calls).toBe(1);
+    expect(w.log.join("\n")).toContain(
+      "etude: 1 idle workspace(s) removed, their branches kept: 00000000-0000-4000-8000-000000000001",
+    );
+    w.advance(5 * 60_000);
+    await node.tick();
+    await settle();
+    expect(calls).toBe(1);
+    w.advance(6 * 60_000);
+    await node.tick();
+    await settle();
+    expect(calls).toBe(2);
+    expect(w.log.filter((l) => l.includes("idle workspace")).length).toBe(1);
+  });
+});
+
+describe("the node keeps checkouts up to date", () => {
+  test("sync_node_asks_each_project_at_every_look", async () => {
+    const w = world([entry("etude")]);
+    let calls = 0;
+    const open = w.deps.open;
+    w.deps.open = async (e) => ({
+      ...(await open(e)),
+      syncCheckout: async () => {
+        calls++;
+      },
+    });
+    const node = createNodeDaemon(w.deps);
+    await node.tick();
+    await settle();
+    await node.tick();
+    await settle();
+    // The project's runtime decides by its settings whether the interval is up; the node only asks.
+    expect(calls).toBe(2);
+  });
+
+  test("review_a_slow_sync_holds_up_no_look_and_is_not_started_twice", async () => {
+    const w = world([entry("etude"), entry("other")]);
+    let syncs = 0;
+    let drives = 0;
+    let release: () => void = () => undefined;
+    const fetching = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const open = w.deps.open;
+    w.deps.open = async (e) => ({
+      ...(await open(e)),
+      drive: async () => {
+        drives++;
+      },
+      syncCheckout: async () => {
+        syncs++;
+        await fetching;
+      },
+    });
+    const node = createNodeDaemon(w.deps);
+    await node.tick();
+    await settle();
+    await node.tick();
+    await settle();
+    // Both looks ended while the fetches still run; each project fetches once at a time.
+    expect(drives).toBe(4);
+    expect(syncs).toBe(2);
+    release();
+    await settle();
+    await node.tick();
+    await settle();
+    expect(syncs).toBe(4);
+  });
+});
+
+describe("TASK-M4CA the node sweeps the sandbox's leftovers", () => {
+  test("m4ca_node_sweeps_at_most_every_ten_minutes_and_says_what_it_removed", async () => {
+    const w = world([entry("etude")]);
+    let calls = 0;
+    const node = createNodeDaemon({
+      ...w.deps,
+      sweepSandbox: () => {
+        calls++;
+        return calls === 1
+          ? { homes: 2, containers: 1, envFiles: 0 }
+          : { homes: 0, containers: 0, envFiles: 0 };
+      },
+    });
+    await node.tick();
+    await settle();
+    expect(calls).toBe(1);
+    expect(w.log.join("\n")).toContain(
+      "the sandbox's leftovers removed: 2 private home(s), 1 container(s), 0 env file(s)",
+    );
+    w.advance(5 * 60_000);
+    await node.tick();
+    await settle();
+    expect(calls).toBe(1);
+    w.advance(6 * 60_000);
+    await node.tick();
+    await settle();
+    expect(calls).toBe(2);
+    // A sweep that removed nothing says nothing.
+    expect(w.log.filter((l) => l.includes("leftovers")).length).toBe(1);
+  });
+
+  test("m4ca_node_goes_on_when_the_sweep_fails", async () => {
+    const w = world([entry("etude")]);
+    const node = createNodeDaemon({
+      ...w.deps,
+      sweepSandbox: () => {
+        throw new Error("docker hangs");
+      },
+    });
+    await node.tick();
+    await settle();
+    expect(w.log.join("\n")).toContain(
+      "the sandbox's leftovers could not be removed (docker hangs)",
+    );
+    expect(w.cycles).toEqual(["etude"]);
   });
 });

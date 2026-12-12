@@ -10,9 +10,11 @@
  * all) in that cycle.
  */
 import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { readdir, readFile } from "node:fs/promises";
+import { join, relative, resolve, sep } from "node:path";
+import type { SlotGrant, SlotReport } from "@kodel-ai/pipeline-core";
 import {
+  autostartAdmits,
   type Caller,
   ChoiceNeeded,
   type JournalRecord,
@@ -23,6 +25,7 @@ import {
   readinessWords,
   redactText,
   SessionError,
+  type SourceAutostart,
   type Started,
   type Task,
   type TaskProblem,
@@ -32,8 +35,11 @@ import {
   type ToolFailure,
   type WorkerGoneReason,
 } from "@kodel-ai/pipeline-core";
+import { emptyRegistry, maxAgentsOf, type ProjectAgentLimits } from "@kodel-ai/pipeline-core/node";
 import {
+  type AdmissionPoint,
   admitStart,
+  autostartOf,
   DEAD_IN_A_ROW,
   decisionOf,
   giveUpComment,
@@ -42,6 +48,7 @@ import {
   resumeVerdict,
   ruleFor,
   type ServeAction,
+  type ServeConfig,
   type ServeInput,
   type ServeMemory,
   type ServePlan,
@@ -53,12 +60,19 @@ import {
   type ServeWorkerView,
   START_ATTEMPTS,
   servePlaces,
+  type WorkSource,
+  withDefaultRules,
 } from "@kodel-ai/pipeline-core/serve";
 import { parse } from "yaml";
-import { CONFIG_FILE, loadConfig, type ProjectConfig } from "../config";
+import { CONFIG_FILE, loadConfig, movedWords, type ProjectConfig } from "../config";
 import { DEFAULT_WORKER_ENGINE } from "../engines";
+import { readRegistry } from "../node/registry-file";
+import { nodeProjectOf } from "../node-roots";
 import type { RunSummary } from "../pipeline-host";
+import { projectHome, readAgentLimits, settingsStamp } from "../project-settings";
+import { resolveBase } from "../storage-paths";
 import type { RunMeta } from "../store";
+import { worktreesDirOf } from "../worktree-dir";
 import { type ServeRecordHandle, ServeRecordRefused } from "./files";
 import { createRunGatherer, ENDED } from "./gather";
 
@@ -102,7 +116,10 @@ export interface ServeHostPort {
   open(runId: string): Promise<ServeRunPort | undefined>;
   /** Every run; a run `skip` names comes back `skipped`, its state not read. */
   runSummaries(options?: { skip?: (runId: string) => boolean }): Promise<RunSummary[]>;
-  list(): Promise<{ pipelines: { name: string }[] }>;
+  list(): Promise<{
+    pipelines: { name: string }[];
+    problems?: { file: string; message: string }[];
+  }>;
   taskLink(): Promise<unknown>;
   start(input: {
     pipeline: string;
@@ -110,6 +127,7 @@ export interface ServeHostPort {
     restart: boolean;
     task_key: string;
     caller: Caller;
+    driver_engine?: string;
   }): Promise<{
     status: "started" | "reused" | "terminal";
     run: { runId: string };
@@ -172,8 +190,14 @@ export interface ServeTasksPort {
     provenance?: boolean;
     links?: boolean;
   };
+  /**
+   * What one source can do, by its name; absent (or `undefined`) where the port has one source: `capabilities` is
+   * then that source's.
+   */
+  capabilitiesOf?(source: string): ServeTasksPort["capabilities"] | undefined;
   /** One page; throws when the tracker fails. */
   list(filter: {
+    source?: string;
     state: TaskState[];
     status?: string;
     priority?: string;
@@ -186,6 +210,8 @@ export interface ServeTasksPort {
   comment(key: string, text: string): Promise<void>;
   /** The tracker's priorities, most urgent first. */
   priorities(): Promise<string[]>;
+  /** The `autostart` of each source by its name, as the node keeps it; every task of every source when absent. */
+  autostart?(): Record<string, SourceAutostart>;
 }
 
 const failed = (answer: ToolFailure): KodelError => new KodelError(answer.code, answer.message);
@@ -195,6 +221,12 @@ export function serveTasksOf(service: TaskService): ServeTasksPort {
   return {
     get capabilities() {
       return service.capabilities;
+    },
+    capabilitiesOf(source) {
+      return service.capabilitiesOf(source);
+    },
+    autostart() {
+      return Object.fromEntries(service.sourceInfo().map((s) => [s.name, s.autostart]));
     },
     async list(filter) {
       const answer = await service.list(filter);
@@ -224,12 +256,64 @@ export function serveTasksOf(service: TaskService): ServeTasksPort {
       const answer = await service.update({ key, comment: text });
       if (!answer.ok) throw failed(answer);
     },
+    // Each source's priorities, most urgent first, the sources in the order of the settings.
     async priorities() {
-      if (!service.capabilities.priority) return [];
-      const answer = await service.schema({});
-      if (!answer.ok) throw failed(answer);
-      const list = (answer as { priorities?: { name: string }[] }).priorities ?? [];
-      return list.map((p) => p.name);
+      const out: string[] = [];
+      for (const source of service.sources) {
+        if (!source.adapter.capabilities.priority) continue;
+        const answer = await service.schema(
+          service.sources.length > 1 ? { source: source.name } : {},
+        );
+        if (!answer.ok) throw failed(answer);
+        const list = (answer as { priorities?: { name: string }[] }).priorities ?? [];
+        for (const p of list) if (!out.includes(p.name)) out.push(p.name);
+      }
+      return out;
+    },
+  };
+}
+
+/**
+ * The host's side of a project's cycle (`docs/serve.md`, "The limits"): the project's limits at the host and its
+ * share of the executor's places. The node gives one over its queue; without one (a status, a test) the project's
+ * settings and the executor's `max_agents` hold for this project alone.
+ */
+export interface ServeSlotsPort {
+  /** The project's limits (`agents` of its settings at the host); throws when they cannot be read. */
+  limits(): Promise<ProjectAgentLimits>;
+  /** The project's agents at work that are not a run's: the sessions a person started by hand that live. */
+  sessions?(): Promise<number>;
+  /** The host's answer to this cycle's report: how many more agents the project may start or resume now. */
+  grant(report: SlotReport): SlotGrant;
+}
+
+/** The places of one project when no host shares them out: its cap and the executor's `max_agents`, nothing else. */
+export function soloSlots(input: {
+  root: string;
+  env?: Record<string, string | undefined>;
+  maxAgents: () => Promise<number> | number;
+  sessions?: () => Promise<number>;
+}): ServeSlotsPort {
+  let maxAgents = 0;
+  return {
+    ...(input.sessions === undefined ? {} : { sessions: input.sessions }),
+    async limits() {
+      maxAgents = await input.maxAgents();
+      const read = await readAgentLimits(input.root, input.env ?? process.env);
+      if (read.problem !== undefined) throw new Error(read.problem);
+      return read.limits;
+    },
+    grant(report) {
+      const max = Math.min(report.cap ?? Number.POSITIVE_INFINITY, maxAgents);
+      const granted = Math.max(0, Math.min(report.wanted, max - report.working));
+      return {
+        granted,
+        max: report.working + granted,
+        ...(granted >= report.wanted
+          ? {}
+          : { short: report.cap !== undefined && report.cap <= maxAgents ? "cap" : "max_agents" }),
+        max_agents: maxAgents,
+      };
     },
   };
 }
@@ -243,6 +327,12 @@ export interface ServeDaemonDeps {
   launcher: ServeLauncherPort;
   /** The tracker; absent when tasks are off (then nothing is started). */
   tasks?: ServeTasksPort;
+  /** The host's limits and places; the project's settings and the executor's default `max_agents` when absent. */
+  slots?: ServeSlotsPort;
+  /** The admission point of the queue; the person's approval when absent. */
+  admission?: AdmissionPoint;
+  /** Where the candidates come from; the tracker (`tasks`) when absent. */
+  source?: WorkSource;
   /** The record to write after each cycle; `--status` has none. */
   record?: ServeRecordHandle;
   /** One plain line per event; already redacted. */
@@ -271,9 +361,22 @@ export interface ServeDaemonDeps {
   memory?: ServeMemory;
 }
 
+/**
+ * The queue of a project as its last cycle saw it, for the board: the tasks the node would start in their order,
+ * and why none of them starts now, when none does.
+ */
+export interface ServeQueueView {
+  /** Keys of the tasks the rules take and their links let go, in the order they start. */
+  tasks: string[];
+  /** Why the node starts nothing now (a pause, the setting, the environment, no rule, the limits); absent when it would. */
+  why?: string;
+  /** The tasks that wait for a place: the limits of the project or of the executor are reached. */
+  full?: { workers: number; max_workers: number; runs: number; max_runs: number };
+}
+
 export type ServeCycleResult =
   /** `blocked`: why no start can be made in this environment (the last preflight), when one cannot. */
-  | { kind: "active"; blocked?: string }
+  | { kind: "active"; blocked?: string; queue?: ServeQueueView }
   | { kind: "idle"; reason: string }
   | { kind: "restart"; reason: string }
   /** The record is no longer this daemon's: it stops, and a restart does not fix that. */
@@ -282,14 +385,32 @@ export type ServeCycleResult =
   | { kind: "stopped"; reason: string };
 
 export type ServeStatusPlan =
-  | { config: "ok"; rules: ServeRules; plan: ServePlan }
+  | {
+      config: "ok";
+      rules: ServeRules;
+      plan: ServePlan;
+      /** The project's limits at the host, and the host's answer for this cycle. */
+      limits: ProjectAgentLimits;
+      grant: SlotGrant;
+      /** The project's sessions started by hand that live: they hold places of the executor and of the cap. */
+      sessions: number;
+      /** Keys of the config that moved to the host and are not read. */
+      moved?: string[];
+    }
   | { config: "error"; reason: string };
 
 export interface ServeDaemon {
   /** Reads and plans; acts on nothing and writes nothing (`kodel serve --status`). */
   plan(): Promise<ServeStatusPlan>;
-  /** One cycle; between actions it stops when `signal` is aborted. */
-  cycle(signal?: AbortSignal): Promise<ServeCycleResult>;
+  /**
+   * One cycle; between actions it stops when `signal` is aborted. `hold`: why the node starts nothing in the project
+   * now (its autostart setting, a pause of the queue); resumes, notes and finishes go on. It is asked again before
+   * each start, so a pause made while the cycle runs stops the starts it has not made yet.
+   */
+  cycle(
+    signal?: AbortSignal,
+    options?: { hold?: () => string | undefined },
+  ): Promise<ServeCycleResult>;
   /** Cycles until `signal` is aborted (exit 0), the config or the build changed (75) or the record was taken over (78). */
   run(signal: AbortSignal): Promise<{ exit: 0 | 75 | 78; reason?: string }>;
   /** What the daemon keeps in memory; for tests. */
@@ -349,15 +470,26 @@ function linksOf(
 const hasLinks = (task: ServeTaskView): boolean =>
   task.depends_on !== undefined || task.conflicts_with !== undefined || task.blocks !== undefined;
 
+/** Whether the daemon may start a task of this source: it can attach the run and keep the mark of an agent's task. */
+function startable(tasks: ServeTasksPort, source: string | undefined): boolean {
+  const caps =
+    source === undefined || tasks.capabilitiesOf === undefined
+      ? tasks.capabilities
+      : (tasks.capabilitiesOf(source) ?? tasks.capabilities);
+  return caps.runs !== "none" && caps.provenance === true;
+}
+
 function taskViewOf(task: TaskSummary): ServeTaskView {
   const runs = task.run_count ?? 0;
   return {
     key: task.key,
+    ...(task.source === undefined ? {} : { source: task.source }),
     title: task.title,
     status: task.status,
     state: task.state,
     ...(task.priority === undefined ? {} : { priority: task.priority }),
     ...(task.parent === undefined ? {} : { parent: task.parent }),
+    ...(task.labels?.length ? { labels: task.labels } : {}),
     ...(task.comment === undefined ? {} : { comment: task.comment }),
     ...(task.needs_approval === true ? { needs_approval: true } : {}),
     started_runs: Math.max(0, runs - (task.created_in_run === undefined ? 0 : 1)),
@@ -370,11 +502,13 @@ function fullTaskViewOf(task: Task): ServeTaskView {
   const last = task.comments?.[task.comments.length - 1]?.text ?? task.comment;
   return {
     key: task.key,
+    ...(task.source === undefined ? {} : { source: task.source }),
     title: task.title,
     status: task.status,
     state: task.state,
     ...(task.priority === undefined ? {} : { priority: task.priority }),
     ...(task.parent === undefined ? {} : { parent: task.parent }),
+    ...(task.labels?.length ? { labels: task.labels } : {}),
     ...(last === undefined ? {} : { comment: last }),
     ...(needsApproval(task) ? { needs_approval: true } : {}),
     started_runs: task.runs.filter((r) => r !== task.created_in_run).length,
@@ -409,6 +543,49 @@ export async function configStamp(storeRoot: string): Promise<string | undefined
   return createHash("sha256").update(JSON.stringify(rest)).digest("hex");
 }
 
+/**
+ * What the node compares to see that a project must be opened again: its config without `serve`, and the person's
+ * settings of it under the state base `base` (TASK-SCVH). `undefined` when the config does not parse.
+ */
+export async function projectStamp(root: string, base: string): Promise<string | undefined> {
+  const node = await nodeProjectOf(base, root);
+  const config = await configStamp(node?.folder ?? join(root, ".kodel"));
+  if (config === undefined) return undefined;
+  const env = { ...process.env, KODEL_STATE_DIR: base };
+  return `${config}:${await settingsStamp(root, env)}:${await trustStamp(root, base, env)}`;
+}
+
+/**
+ * The person's trust records of the project's plugins (`trust/<project folder>/` under the base): trusting or
+ * untrusting a plugin changes which task sources the project has, so it opens the project again.
+ */
+async function trustStamp(
+  root: string,
+  base: string,
+  env: Record<string, string | undefined>,
+): Promise<string> {
+  let dir: string;
+  try {
+    const home = await projectHome(root, env);
+    dir = join(base, "trust", ...relative(base, home.folder).split(sep));
+  } catch {
+    return "unplaced";
+  }
+  let names: string[];
+  try {
+    names = (await readdir(dir)).filter((n) => n.endsWith(".json")).sort();
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? "none" : "unreadable";
+  }
+  const hash = createHash("sha256");
+  for (const name of names) {
+    hash.update(`${name}\0`);
+    hash.update(await readFile(join(dir, name)).catch(() => ""));
+    hash.update("\0");
+  }
+  return hash.digest("hex").slice(0, 16);
+}
+
 export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
   const now = deps.now ?? Date.now;
   const load = deps.loadConfig ?? loadConfig;
@@ -416,6 +593,14 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
   const say = (line: string) => deps.log(redactText(line, rules));
   const caller: Caller = { name: CALLER, version: deps.version };
   const started = now();
+  const slots =
+    deps.slots ??
+    soloSlots({
+      root: deps.root,
+      maxAgents: async () => maxAgentsOf(await readRegistry(resolveBase()).catch(emptyRegistry)),
+    });
+  /** The most agents of runs this project may have at work now, as the last plan was given it; resumes check it. */
+  let runPlaces = 0;
 
   let memory: ServeMemory =
     deps.memory === undefined
@@ -454,11 +639,22 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
   const loadRules = async (): Promise<
     { ok: true; config: ProjectConfig } | { ok: false; reason: string }
   > => {
+    let config: ProjectConfig;
     try {
-      return { ok: true, config: await load(deps.storeRoot) };
+      config = await load(deps.storeRoot);
     } catch (error) {
       return { ok: false, reason: `the config does not load: ${messageOf(error)}` };
     }
+    if (config.serve.no_rule === undefined) return { ok: true, config };
+    // No rule written: the pipelines decide (one pipeline starts its ready tasks); one listing a cycle at most.
+    const listed = await deps.host.list().catch(() => undefined);
+    const names = listed?.pipelines.map((p) => p.name) ?? [];
+    const serve = withDefaultRules(config.serve, names);
+    const problem = listed?.problems?.[0];
+    if (names.length === 0 && problem !== undefined) {
+      serve.no_rule = `no pipeline loads: ${problem.file}: ${problem.message}`;
+    }
+    return { ok: true, config: { ...config, serve } };
   };
 
   /** The runs as the plan sees them; throws, naming what, when the runs or the worker records cannot be read. */
@@ -517,7 +713,7 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
           dialog: config.decisions.dialog,
           taskLink: true,
           pipelines: listed.pipelines.length,
-          worktreesDir: resolve(deps.root, config.worktree.dir),
+          worktreesDir: await worktreesDirOf({ root: deps.root, config: config.worktree }),
           unattended: true,
           ...(engine === DEFAULT_WORKER_ENGINE ? {} : { engine }),
           rules,
@@ -558,6 +754,9 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
     const filter = {
       state: ["todo"] as TaskState[],
       limit: SERVE_TASK_PAGE,
+      ...(match?.source?.length === 1 && match.source[0] !== undefined
+        ? { source: match.source[0] }
+        : {}),
       ...(match?.status?.length === 1 && match.status[0] !== undefined
         ? { status: match.status[0] }
         : {}),
@@ -578,7 +777,8 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
           };
         }
         const answer = await tasks.list(cursor === undefined ? filter : { ...filter, cursor });
-        list.push(...answer.tasks.map(taskViewOf));
+        // A task of a source that cannot attach a run or keep the mark of an agent's task is never started.
+        list.push(...answer.tasks.filter((task) => startable(tasks, task.source)).map(taskViewOf));
         if (answer.problems.length > 0) complete = false;
         if (answer.next === undefined) {
           if (answer.truncated) complete = false;
@@ -617,27 +817,31 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
     }
   };
 
-  /** Everything a plan needs; `forStatus` lists the tasks even when the daemon would not start. */
+  /** The work-source point: today the tracker, read by the rules. */
+  const source: WorkSource | undefined =
+    deps.source ??
+    (deps.tasks === undefined ? undefined : { kind: "tasks", read: (start) => listTasks(start) });
+
+  /** Everything a plan needs but the host's limits; `forStatus` lists the tasks even when the daemon would not start. */
   const gather = async (
     config: ProjectConfig,
     at: number,
     forStatus: boolean,
-  ): Promise<ServeInput> => {
+  ): Promise<Omit<ServeInput, "rules"> & { rules: ServeConfig }> => {
     const serve = config.serve;
     const { runs, unreadable, unreadableOpen } = await gatherRuns();
     let env: ServeInput["environment"] = { ok: true };
     let tasks: ServeInput["tasks"];
-    const wanted =
-      serve.start.length > 0 &&
-      (forStatus || (serve.enabled && memory.dead_in_a_row < DEAD_IN_A_ROW));
+    // Read under a hold too: the board shows what would start.
+    const wanted = serve.start.length > 0 && (forStatus || memory.dead_in_a_row < DEAD_IN_A_ROW);
     if (wanted) {
       try {
         env = await environment(config, serve.start);
       } catch (error) {
         env = { ok: false, reason: `the start conditions cannot be read: ${messageOf(error)}` };
       }
-      if (env.ok) {
-        const listed = await listTasks(serve.start);
+      if (env.ok && source !== undefined) {
+        const listed = await source.read(serve.start);
         if (listed.ok) {
           tasks = {
             list: listed.list,
@@ -660,6 +864,54 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
       quietFrom,
       ...(tasks === undefined ? {} : { tasks }),
       environment: env,
+      ...(deps.admission === undefined ? {} : { admission: deps.admission }),
+      ...(deps.tasks?.autostart === undefined ? {} : { autostart: deps.tasks.autostart() }),
+    };
+  };
+
+  /**
+   * The plan under the host's limits. A first plan with only the project's own caps says how many agents the
+   * project wants; the host answers with its share of the executor's places, and the plan is made again within it.
+   */
+  const placedPlan = async (
+    input: Awaited<ReturnType<typeof gather>>,
+  ): Promise<{
+    plan: ServePlan;
+    rules: ServeRules;
+    limits: ProjectAgentLimits;
+    grant: SlotGrant;
+    sessions: number;
+  }> => {
+    const limits = await slots.limits();
+    const sessions = Math.max(0, (await slots.sessions?.()) ?? 0);
+    const cap = limits.max;
+    const open = planServe({
+      ...input,
+      rules: {
+        ...input.rules,
+        max_runs: limits.max_runs,
+        max_workers: cap === undefined ? Number.MAX_SAFE_INTEGER : cap - sessions,
+      },
+    });
+    const wanted = open.actions.filter((a) => a.kind === "resume" || a.kind === "start").length;
+    const grant = slots.grant({
+      working: open.counts.workers + sessions,
+      wanted,
+      ...(cap === undefined ? {} : { cap }),
+    });
+    // Over the project's cap (a person's start, a lowered cap): the plan says so, as for any limit it is over.
+    const most = Math.min(grant.max, cap ?? Number.POSITIVE_INFINITY);
+    const rulesNow: ServeRules = {
+      ...input.rules,
+      max_runs: limits.max_runs,
+      max_workers: most - sessions,
+    };
+    return {
+      plan: planServe({ ...input, rules: rulesNow }),
+      rules: rulesNow,
+      limits,
+      grant,
+      sessions,
     };
   };
 
@@ -736,13 +988,10 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
 
   // Under the start lock, as the TUI's resume is: one of the two resumes a decision, and a worker
   // that went on by itself meanwhile is found by the reads inside.
-  const resume = (action: Extract<ServeAction, { kind: "resume" }>, config: ProjectConfig) =>
-    deps.host.withWorkerStartLock(() => resumeLocked(action, config));
+  const resume = (action: Extract<ServeAction, { kind: "resume" }>) =>
+    deps.host.withWorkerStartLock(() => resumeLocked(action));
 
-  const resumeLocked = async (
-    action: Extract<ServeAction, { kind: "resume" }>,
-    config: ProjectConfig,
-  ) => {
+  const resumeLocked = async (action: Extract<ServeAction, { kind: "resume" }>) => {
     const run = await deps.host.open(action.runId);
     if (run === undefined) return;
     // Read again right before: the plan may be a few seconds old.
@@ -770,8 +1019,10 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
       );
       return;
     }
-    if (servePlaces(fresh.runs, fresh.unreadable).workers >= config.serve.max_workers) {
-      say(`not resumed: run ${action.runId}: max_workers is full; tried again in the next cycle`);
+    if (servePlaces(fresh.runs, fresh.unreadable).workers >= runPlaces) {
+      say(
+        `not resumed: run ${action.runId}: no place is free for an agent (the executor's max_agents or the project's agents.max); tried again in the next cycle`,
+      );
       return;
     }
     const located = await run.location();
@@ -833,7 +1084,11 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
     say(`gave up: ${action.taskKey}: not started after 3 attempts: ${action.reason}`);
   };
 
-  const start = async (action: Extract<ServeAction, { kind: "start" }>, config: ProjectConfig) => {
+  const start = async (
+    action: Extract<ServeAction, { kind: "start" }>,
+    config: ProjectConfig,
+    limits: { max_workers: number; max_runs: number },
+  ) => {
     const tasks = deps.tasks;
     if (tasks === undefined) return;
     const key = action.taskKey;
@@ -879,9 +1134,18 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
           return;
         }
         const view = fullTaskViewOf(task);
+        // Its labels or status may have changed since the plan: its source's autostart is asked again.
+        if (!autostartAdmits(autostartOf(tasks.autostart?.(), view), view)) {
+          takeBack();
+          sayOnChange(
+            `start:${key}`,
+            `not started: ${key}: the autostart of its task source does not take it now`,
+          );
+          return;
+        }
         // The task may have changed since the plan: the rule that matches it now decides, and only for the
         // pipeline the plan chose.
-        const rule = ruleFor(view, config.serve.start);
+        const rule = ruleFor(view, config.serve.start, deps.admission);
         if (rule === undefined || rule.pipeline !== action.pipeline) {
           takeBack();
           sayOnChange(
@@ -903,8 +1167,9 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
           task: view,
           runs,
           unreadable,
-          limits: { max_workers: config.serve.max_workers, max_runs: config.serve.max_runs },
+          limits,
           approval: rule.match.approval,
+          ...(deps.admission === undefined ? {} : { admission: deps.admission }),
           unreadable_open: unreadableOpen,
         });
         if (!admitted.ok) {
@@ -923,6 +1188,7 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
             restart: true,
             task_key: key,
             caller,
+            driver_engine: engine,
           });
         } catch (error) {
           const problem = environmentError(error);
@@ -1036,7 +1302,10 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
   const refusedBy = (reason: string | undefined): ServeCycleResult | undefined =>
     reason === undefined ? undefined : { kind: "refused", reason };
 
-  const cycle = async (signal?: AbortSignal): Promise<ServeCycleResult> => {
+  const cycle = async (
+    signal?: AbortSignal,
+    options: { hold?: () => string | undefined } = {},
+  ): Promise<ServeCycleResult> => {
     const at = now();
     if (lastCycleAt !== undefined && at - lastCycleAt > GAP_MS) quietFrom = at;
     lastCycleAt = at;
@@ -1046,8 +1315,8 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
       return { kind: "restart", reason: changed };
     }
     const loaded = await loadRules();
-    if (!loaded.ok || !loaded.config.serve.enabled) {
-      const reason = loaded.ok ? "serve.enabled is not true in the config" : loaded.reason;
+    if (!loaded.ok) {
+      const reason = loaded.reason;
       sayOnChange("idle", `idle: ${reason}`);
       return (
         refusedBy(await writeRecord({ state: "idle", reason, cycle_at: now() })) ?? {
@@ -1058,12 +1327,21 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
     }
     if (said.has("idle")) {
       said.delete("idle");
-      say("active: the serve block is on");
+      say("active: the config loads again");
     }
     const config = loaded.config;
-    let input: ServeInput;
+    const hold = options.hold?.();
+    sayOnChange("hold", hold === undefined ? undefined : `no task is started: ${hold}`);
+    sayOnChange("no_rule", config.serve.no_rule);
+    sayOnChange("moved", config.moved === undefined ? undefined : movedWords(config.moved));
+    let input: Awaited<ReturnType<typeof gather>>;
+    let placed: Awaited<ReturnType<typeof placedPlan>>;
     try {
-      input = await gather(config, at, false);
+      input = {
+        ...(await gather(config, at, false)),
+        ...(hold === undefined ? {} : { hold }),
+      };
+      placed = await placedPlan(input);
     } catch (error) {
       const reason = `${messageOf(error)}; nothing is done in this cycle`;
       sayOnChange("records", reason);
@@ -1076,8 +1354,19 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
       );
     }
     sayOnChange("records", undefined);
-    const plan = planServe(input);
+    const { plan, rules: placedRules, grant } = placed;
     memory = plan.memory;
+    runPlaces = placedRules.max_workers;
+    const waiting = plan.waiting.resumes.length + plan.waiting.starts.length;
+    sayOnChange(
+      "slots",
+      grant.short === "max_agents" && waiting > 0
+        ? "the executor is full (max_agents over every project): what waits here starts when an agent there reaches a wait or ends"
+        : grant.short === "turn" && waiting > 0
+          ? "another project's turn: the executor's free places go to the projects by turns"
+          : undefined,
+    );
+    const limitsNow = { max_workers: placedRules.max_workers, max_runs: placedRules.max_runs };
     for (const action of plan.actions) {
       if (signal?.aborted === true) break;
       try {
@@ -1089,14 +1378,20 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
             await finish(action);
             break;
           case "resume":
-            await resume(action, config);
+            await resume(action);
             break;
           case "give_up":
             await giveUp(action);
             break;
-          case "start":
-            await start(action, config);
+          case "start": {
+            const held = options.hold?.();
+            if (held !== undefined) {
+              sayOnChange("hold", `no task is started: ${held}`);
+              break;
+            }
+            await start(action, config, limitsNow);
             break;
+          }
           case "log":
             logLine(action);
             break;
@@ -1124,7 +1419,39 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
     });
     const blocked =
       preflight !== undefined && !preflight.result.ok ? preflight.result.reason : undefined;
-    return refusedBy(refused) ?? { kind: "active", ...(blocked === undefined ? {} : { blocked }) };
+    return (
+      refusedBy(refused) ?? {
+        kind: "active",
+        ...(blocked === undefined ? {} : { blocked }),
+        queue: queueView(plan, config.serve),
+      }
+    );
+  };
+
+  /** The queue as the board reads it: what would start, and why nothing does now. */
+  const queueView = (plan: ServePlan, serve: ServeConfig): ServeQueueView => {
+    const tasks = plan.queues.starts.map((s) => s.key);
+    const waiting = plan.waiting.starts.length > 0;
+    const full =
+      plan.blocked === undefined && waiting
+        ? {
+            workers: plan.counts.workers,
+            max_workers: plan.counts.max_workers,
+            runs: plan.counts.runs.length,
+            max_runs: plan.counts.max_runs,
+          }
+        : undefined;
+    const why =
+      plan.blocked ??
+      serve.no_rule ??
+      (serve.start.length === 0
+        ? "serve.start is [] in .kodel/config.yaml: tasks are started by hand"
+        : undefined);
+    return {
+      tasks,
+      ...(why === undefined ? {} : { why }),
+      ...(full === undefined ? {} : { full }),
+    };
   };
 
   return {
@@ -1133,7 +1460,16 @@ export function createServeDaemon(deps: ServeDaemonDeps): ServeDaemon {
       if (!loaded.ok) return { config: "error", reason: loaded.reason };
       const input = await gather(loaded.config, now(), true);
       // `memory` is a copy in the plan; nothing of it is kept.
-      return { config: "ok", rules: loaded.config.serve, plan: planServe(input) };
+      const placed = await placedPlan(input);
+      return {
+        config: "ok",
+        rules: placed.rules,
+        plan: placed.plan,
+        limits: placed.limits,
+        grant: placed.grant,
+        sessions: placed.sessions,
+        ...(loaded.config.moved === undefined ? {} : { moved: loaded.config.moved }),
+      };
     },
     cycle,
     async run(signal) {

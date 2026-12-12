@@ -3,19 +3,32 @@
  * file `events.jsonl` (completed events only, one JSON per line) and the `EVENT` frames of the holder's socket.
  * Like the session records this is machine-local state: `decode` is tolerant (an unknown key is dropped, an
  * unknown `type` or a line that does not fit is skipped), `encode` is an allow-list, and a line of a newer `v`
- * stops the reading ("written by a newer kodel, upgrade kodel"). Pure: no file is read or written here.
+ * stops the reading ("written by a newer kodel, upgrade kodel"). Version 2 gave every event a globally unique
+ * `id`; a line of version 1 is skipped. No event may carry a credential (`secret-fields.ts`). Pure: no file is read
+ * or written here.
  */
 import { z } from "zod";
+import {
+  CARD_TOOLS,
+  CARD_URI_LIST,
+  CARD_URIS,
+  cardInputSchema,
+  cardSnapshotSchema,
+  checkCardShow,
+} from "../cards";
+import { UUID_PATTERN } from "../project";
 // The pattern itself, not `session.ts`: the frames of the socket import this module, and `session.ts` imports them.
 import { ENGINE_PROFILE_NAME as AGENT_ENGINE_PATTERN } from "../registry";
+import { assertNoSecrets } from "../secret-fields";
 
-export const SESSION_EVENT_VERSION = 1;
+export const SESSION_EVENT_VERSION = 2;
 
-/** The ten keys every `session.started` carries (D-12), in this order. */
+/** The eleven keys every `session.started` carries (D-12), in this order. */
 export const SDK_CAPABILITY_KEYS = [
   "interrupt",
   "steer",
   "setModel",
+  "setEffort",
   "rewind",
   "fork",
   "compact",
@@ -29,6 +42,7 @@ const capabilitiesShape = {
   interrupt: z.boolean(),
   steer: z.boolean(),
   setModel: z.boolean(),
+  setEffort: z.boolean(),
   rewind: z.boolean(),
   fork: z.boolean(),
   compact: z.boolean(),
@@ -40,13 +54,14 @@ const capabilitiesShape = {
 const capabilitiesSchema = z.object(capabilitiesShape).strict();
 /**
  * On read a key that is missing or has a value this build does not know is "not there" (fail closed: nothing is
- * offered that was not declared), so the model always has all ten.
+ * offered that was not declared), so the model always has all eleven.
  */
 const capabilitiesRead = z
   .object({
     interrupt: z.boolean().catch(false),
     steer: z.boolean().catch(false),
     setModel: z.boolean().catch(false),
+    setEffort: z.boolean().catch(false),
     rewind: z.boolean().catch(false),
     fork: z.boolean().catch(false),
     compact: z.boolean().catch(false),
@@ -59,12 +74,13 @@ const capabilitiesRead = z
 
 export type SdkCapabilities = z.infer<typeof capabilitiesSchema>;
 
-/** All ten keys: what an engine does not declare is off, and its native TUI attaches only between turns. */
+/** All eleven keys: what an engine does not declare is off, and its native TUI attaches only between turns. */
 export const sdkCapabilities = (declared: Partial<SdkCapabilities> = {}): SdkCapabilities => {
   const all: SdkCapabilities = {
     interrupt: false,
     steer: false,
     setModel: false,
+    setEffort: false,
     rewind: false,
     fork: false,
     compact: false,
@@ -87,6 +103,8 @@ const label = z.string().max(512);
 
 const base = {
   v: z.literal(SESSION_EVENT_VERSION),
+  /** Globally unique (a uuid), so a copy of the feed elsewhere can be added to by id. */
+  id: z.string().regex(UUID_PATTERN),
   seq: z.number().int().positive(),
   ts: z.number().int().nonnegative(),
 };
@@ -99,6 +117,28 @@ const tokens = z
     cache_write: z.number().nonnegative().optional(),
   })
   .strict();
+
+/** How hard a model reasons, as the engines name the levels (claude: `low`…`max`; codex: `minimal`…`xhigh`). */
+export const EFFORTS = ["minimal", "low", "medium", "high", "xhigh", "max"] as const;
+export type Effort = (typeof EFFORTS)[number];
+export const effortSchema = z.enum(EFFORTS);
+
+/**
+ * A model the engine offers: its id, how it is shown, a line about it, the efforts it takes (none: it takes no effort)
+ * the one it reasons with when it is given none (when the engine says it) and whether it is the model the engine starts
+ * with when it is given none.
+ */
+const modelChoice = z
+  .object({
+    id: label,
+    label: label,
+    description: text.optional(),
+    efforts: z.array(effortSchema).max(EFFORTS.length).optional(),
+    default_effort: effortSchema.optional(),
+    default: z.literal(true).optional(),
+  })
+  .strict();
+export type ModelChoice = z.infer<typeof modelChoice>;
 
 const usageWindow = z
   .object({
@@ -115,14 +155,28 @@ const shapes = {
     nativeId: label,
     permissions: z.enum(["dontAsk", "auto"]),
     model: label.optional(),
+    /** How hard it reasons, as the person chose; none: the engine's own default. */
+    effort: effortSchema.optional(),
     /** Only for showing: no decision is made from it (D-8). */
     engineVersion: label.optional(),
     capabilities: capabilitiesSchema,
+    /** The models a person may switch to (an engine that declares `setModel` and names them). */
+    models: z.array(modelChoice).max(64).optional(),
   },
+  /** The model of the next turns changed: a person chose it (`setModel`). */
+  "session.model": { model: label },
+  /** The effort of the next turns changed: a person chose it (`setEffort`). */
+  "session.effort": { effort: effortSchema },
   "session.status": { status: z.enum(["working", "idle", "error"]) },
-  "turn.started": { turn, origin: z.enum(["start", "person", "wake"]) },
+  /** `engine`: the engine began a turn by itself (claude, when background work it started ends). */
+  "turn.started": { turn, origin: z.enum(["start", "person", "wake", "engine"]) },
   /** What a person sent, as the engine was given it (redacted and cut like every completed text); a steer has no turn of its own. */
   "message.person": { turn, text, truncated: z.literal(true).optional() },
+  /**
+   * A message of kodel's to the agent, shown as kodel's and never as the person's: what the person did through a card
+   * the agent showed (`docs/plans/agent_cards.md`). Built by kodel from the node's records.
+   */
+  "message.kodel": { turn, text, truncated: z.literal(true).optional() },
   "message.delta": { turn, text },
   "message.completed": { turn, text, truncated: z.literal(true).optional() },
   "tool.started": { turn, tool: label, name: label, summary: text.optional() },
@@ -139,10 +193,39 @@ const shapes = {
     status: z.enum(["ok", "error", "interrupted"]),
     cost: z.object({ usd: z.number().nonnegative() }).strict().optional(),
     tokens: tokens.optional(),
+    /**
+     * How full the conversation's context is after the turn: what its last call to the model held, and the model's
+     * window when the engine says it.
+     */
+    context: z
+      .object({
+        used: z.number().int().nonnegative(),
+        window: z.number().int().positive().optional(),
+      })
+      .strict()
+      .optional(),
   },
   "usage.limits": { windows: z.array(usageWindow) },
+  /**
+   * Work the agent left running in the background (a subagent, a command): the session is not idle while one goes,
+   * even with no turn running. `kind` is the engine's word (`local_agent`, `local_bash`, ...).
+   */
+  "task.started": { task: label, kind: label, description: text.optional() },
+  "task.completed": { task: label, status: z.enum(["completed", "failed", "stopped"]) },
   error: { message: text },
   "log.truncated": { dropped: z.number().int().nonnegative() },
+  /**
+   * A card shown to the person (`docs/plans/agent_cards.md`): what a manager's `show_*` tool asked for and the
+   * snapshot its server took from the node. The holder writes it; the window reads only this, never the tool's input.
+   */
+  "ui.show": {
+    turn,
+    tool: z.enum(CARD_TOOLS),
+    uri: z.enum(CARD_URI_LIST),
+    args: z.record(z.unknown()),
+    snapshot: z.record(z.unknown()),
+    at: z.number().int().nonnegative(),
+  },
   /** A raw event of the engine, redacted (`redactNativeEvent`); only to live readers that asked for it. */
   native: {
     engine: z.string().regex(AGENT_ENGINE_PATTERN),
@@ -228,6 +311,9 @@ export function decodeEvent(raw: unknown): DecodeEventResult {
   if (v > SESSION_EVENT_VERSION) {
     return { ok: false, code: "NEWER_FORMAT", why: `${NEWER_EVENTS_TEXT} (v ${v})` };
   }
+  if (v < SESSION_EVENT_VERSION) {
+    return { ok: false, code: "SKIP", why: `v ${v} is a format this kodel does not read` };
+  }
   if (!isType(type)) return { ok: false, code: "SKIP", why: `unknown type ${String(type)}` };
   const parsed = readSchemas[type].safeParse(raw);
   if (!parsed.success) {
@@ -238,8 +324,36 @@ export function decodeEvent(raw: unknown): DecodeEventResult {
       why: `${type}: ${first?.path.join(".") ?? "?"}: ${first?.message ?? "invalid"}`,
     };
   }
+  if (type === "ui.show") return readCard(parsed.data as SessionEventOf<"ui.show">);
   return { ok: true, event: parsed.data as SessionEvent };
 }
+
+/**
+ * The card of a `ui.show` line, read as tolerantly as the rest of the line (unknown keys are dropped): its arguments
+ * and its snapshot must still hold to the schemas of its tool, and its resource must be that tool's.
+ */
+const readCard = (event: SessionEventOf<"ui.show">): DecodeEventResult => {
+  if (event.uri !== CARD_URIS[event.tool]) {
+    return { ok: false, code: "SKIP", why: `ui.show: ${event.tool} does not show ${event.uri}` };
+  }
+  const args = loosen(cardInputSchema(event.tool)).safeParse(event.args);
+  const snapshot = loosen(cardSnapshotSchema(event.tool)).safeParse(event.snapshot);
+  if (!args.success || !snapshot.success) {
+    return {
+      ok: false,
+      code: "SKIP",
+      why: `ui.show: the ${args.success ? "snapshot" : "args"} of ${event.tool} do not fit`,
+    };
+  }
+  return {
+    ok: true,
+    event: {
+      ...event,
+      args: args.data as Record<string, unknown>,
+      snapshot: snapshot.data as Record<string, unknown>,
+    },
+  };
+};
 
 export type DecodeEventsResult =
   | {
@@ -281,7 +395,15 @@ export function decodeEvents(text: string): DecodeEventsResult {
 export function encodeEvent(event: SessionEvent): string {
   const type = (event as { type?: unknown }).type;
   if (!isType(type)) throw new Error(`unknown event type ${String(type)}`);
-  return JSON.stringify(writeSchemas[type].parse(event));
+  const parsed = writeSchemas[type].parse(event);
+  if (parsed.type === "ui.show") {
+    const { tool, uri, args, snapshot, at } = parsed;
+    const card = checkCardShow({ tool, uri, args, snapshot, at });
+    if (!card.ok) throw new Error(`the session event ui.show: ${card.message}`);
+  }
+  // The raw event of an engine goes to live readers only, redacted, and is never stored: it is not judged here.
+  if (type !== "native") assertNoSecrets(parsed, `the session event ${type}`);
+  return JSON.stringify(parsed);
 }
 
 /** One line of the feed file. */
@@ -300,7 +422,7 @@ const utf8 = new TextEncoder();
  */
 export function capEventsLog(
   text: string,
-  next: { seq: number; ts: number },
+  next: { id: string; seq: number; ts: number },
   limit: number = EVENTS_LOG_LIMIT,
 ): { text: string; dropped: number } | undefined {
   const bytes = utf8.encode(text);
@@ -326,6 +448,7 @@ export function capEventsLog(
   }
   const marker = eventLine({
     v: SESSION_EVENT_VERSION,
+    id: next.id,
     seq: next.seq,
     ts: next.ts,
     type: "log.truncated",
@@ -352,6 +475,8 @@ export function eventText(event: SessionEvent): string | undefined {
       return `[turn ${event.turn}] started (${event.origin})`;
     case "message.person":
       return `[person] ${event.text}${event.truncated ? "\n[the message was cut]" : ""}`;
+    case "message.kodel":
+      return `[kodel] ${event.text}${event.truncated ? "\n[the message was cut]" : ""}`;
     case "message.completed":
       return `${event.text}${event.truncated ? "\n[the message was cut]" : ""}`;
     case "tool.started":
@@ -364,11 +489,40 @@ export function eventText(event: SessionEvent): string | undefined {
       return `[turn ${event.turn}] ${event.status}${event.cost ? ` ($${event.cost.usd.toFixed(2)})` : ""}`;
     case "usage.limits":
       return `[limits] ${event.windows.map((w) => `${w.name} ${Math.round(w.used * 100)}%`).join(", ")}`;
+    case "task.started":
+      return `[background] ${event.kind} started${event.description ? `: ${oneLine(event.description)}` : ""}`;
+    case "task.completed":
+      return `[background] ${event.status}`;
     case "error":
       return `[error] ${oneLine(event.message, 1000)}`;
     case "log.truncated":
       return `[${event.dropped} earlier events were dropped]`;
+    case "ui.show":
+      return `[card] ${event.uri}`;
     default:
       return undefined;
   }
+}
+
+/** The effort a session's feed says it ran with last: the latest `session.effort`, else that of `session.started`. */
+export function effortOfFeed(events: readonly SessionEvent[]): Effort | undefined {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const event = events[i] as SessionEvent;
+    if (event.type === "session.effort") return event.effort;
+    if (event.type === "session.started") return event.effort;
+  }
+  return undefined;
+}
+
+/**
+ * The model a session's feed says it ran with last: the latest `session.model` (a person's choice), else the model
+ * of its `session.started`. Nothing when neither names one (the engine's default).
+ */
+export function modelOfFeed(events: readonly SessionEvent[]): string | undefined {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const event = events[i] as SessionEvent;
+    if (event.type === "session.model") return event.model;
+    if (event.type === "session.started") return event.model;
+  }
+  return undefined;
 }

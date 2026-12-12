@@ -61,7 +61,15 @@ function usageOf(patch: Partial<UsageState> = {}): UsageState {
 const stateOf = (usage: UsageState | undefined, v = 2) => ({ v, usage }) as unknown as RunState;
 
 const rec = (event: string, fields: Record<string, unknown> = {}): JournalRecord =>
-  ({ v: 2, seq: 1, ts: 1, event, ...fields }) as JournalRecord;
+  ({
+    v: 3,
+    id: "00000000-0000-7000-8000-000000000000",
+    epoch: 1,
+    seq: 1,
+    ts: 1,
+    event,
+    ...fields,
+  }) as JournalRecord;
 
 const entered = (node = "a", attempt = 1) => rec("node_entered", { node, attempt });
 const completed = (node = "a", attempt = 1, model?: string) =>
@@ -133,7 +141,6 @@ describe("t43 the mark of an attempt", () => {
       [entered()],
       "unknown_id",
     ],
-    ["a run of format 1", stateOf(usageOf(), 1), [entered()], "unsupported"],
     [
       "a client that is not Claude Code",
       stateOf(usageOf({ failed: ["agent_unsupported"] })),

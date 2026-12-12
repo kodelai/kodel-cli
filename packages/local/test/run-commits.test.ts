@@ -485,7 +485,15 @@ describe("the events carry the fields", () => {
     );
     if (!done.ok) throw new Error("completion failed");
     const finished = done.journal.find((r) => r.event === "run_finished") ?? {};
-    expect(Object.keys(finished).sort()).toEqual(["event", "seq", "status", "ts", "v"]);
+    expect(Object.keys(finished).sort()).toEqual([
+      "epoch",
+      "event",
+      "id",
+      "seq",
+      "status",
+      "ts",
+      "v",
+    ]);
     expect("head" in (done.journal.find((r) => r.event === "agent_completed") ?? {})).toBe(false);
   });
 });
@@ -567,34 +575,4 @@ describe("the start and the end of a run cannot make a repository run something"
   });
 });
 
-describe("runs written before these fields", () => {
-  test("t4r84_the_golden_runs_have_none_of_the_fields_and_still_open", async () => {
-    const formats = resolve(
-      fileURLToPath(import.meta.url),
-      "..",
-      "..",
-      "..",
-      "..",
-      "fixtures",
-      "formats",
-      "v1",
-    );
-    const ids = (await readdir(formats, { withFileTypes: true }))
-      .filter((e) => e.isDirectory() && e.name.startsWith("r_"))
-      .map((e) => e.name);
-    expect(ids.length).toBeGreaterThan(0);
-    for (const id of ids) {
-      const text = await readFile(join(formats, id, "journal.jsonl"), "utf8");
-      const records = text
-        .split("\n")
-        .filter(Boolean)
-        .map((l) => JSON.parse(l) as Record<string, unknown>);
-      for (const r of records) {
-        for (const key of ["base_commit", "head", "commits", "commits_truncated"]) {
-          expect(key in r).toBe(false);
-        }
-      }
-    }
-    // opening them with `status` and `report` is formats.test.ts's job, and it runs on these same files
-  });
-});
+describe("runs written before these fields", () => {});

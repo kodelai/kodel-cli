@@ -1,0 +1,18 @@
+## task feed: the step's card
+step work#1 running
+  meta: Waiting for you · the agent stopped (hh:mm)
+  response: Hello.
+## task feed: outside the step
+  pipeline_step: work
+turns: completed
+## session chat
+  turn: Started
+  message: Hello.
+  turn: Turn ok · $n
+working: false
+## manager
+  turn: turn 1 started (start)
+  agent: Hello.
+  turn_end: turn 1 ok
+turn state: idle (turn 1)
+idle since: event 3

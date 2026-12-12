@@ -37,6 +37,7 @@ import {
   CURRENT_RECORD_VERSION,
   capabilitiesOf,
   decodeJournalRecord,
+  followMoves,
   isAttachmentRef,
   isChangesRef,
   isRunId,
@@ -53,6 +54,7 @@ import {
   readRunState,
   redactDeep,
   redactText,
+  type TaskMoveStore,
 } from "@kodel-ai/pipeline-core";
 import { sha256 } from "./integrity";
 import { MAX_PATCH_KB, preparePatch } from "./patch-text";
@@ -119,6 +121,11 @@ export interface StoreOptions {
   identity?: () => ProcessIdentity | undefined;
   /** How long a start waits for `worker-start.lock`; 15 s by default. */
   workerStartWaitMs?: number;
+  /**
+   * Where the tasks published to another source are noted (`kodel task publish`): a run's task key is read through
+   * them, so the history, the reports and the manager name the task where it lives now.
+   */
+  taskMoves?: Pick<TaskMoveStore, "read">;
 }
 
 /** How long a start waits for another start to let `worker-start.lock` go. */
@@ -939,7 +946,20 @@ export class FileStore {
     // written by its own codec; one this kodel cannot read says so, and is never called "modified".
     const state = readRunState(text, runId);
     if (state.v < CURRENT_RECORD_VERSION) await this.assertJournalAgrees(runId, state);
-    return { state, hash: sha256(text) };
+    return { state: await this.movedTask(state), hash: sha256(text) };
+  }
+
+  /**
+   * The state with its task key where the task lives now, when the task was published to another source. A record
+   * that cannot be read leaves the key as the run has it: the history is never lost to a move.
+   */
+  private async movedTask(state: RunState): Promise<RunState> {
+    const moves = this.options.taskMoves;
+    if (moves === undefined || state.taskKey === undefined) return state;
+    const now = await followMoves(state.taskKey, (key) =>
+      moves.read(key).catch(() => undefined),
+    ).catch(() => state.taskKey as string);
+    return now === state.taskKey ? state : { ...state, taskKey: now };
   }
 
   /**
@@ -1213,6 +1233,27 @@ export class FileStore {
   }
 
   /**
+   * What a command printed, as `writeArtifact` kept it (already redacted), by the `ref` its journal record names.
+   * A ref of another shape, a link, a folder or a file over `maxBytes` is not read: the folder is the run's, but the
+   * journal's ref is only trusted as far as its shape.
+   */
+  async readArtifact(
+    runId: string,
+    ref: string,
+    maxBytes = 1024 * 1024,
+  ): Promise<string | undefined> {
+    if (!/^artifacts\/[A-Za-z0-9._-]+\.txt$/.test(ref) || ref.includes("..")) return undefined;
+    try {
+      const file = join(this.runDir(runId), ref);
+      const info = await lstat(file);
+      if (!info.isFile() || info.size > maxBytes) return undefined;
+      return await readFile(file, "utf8");
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
    * Keep the patch of a handed-in attempt or of the whole run in `changes/`. The text is already
    * made fit (`preparePatch`). A node's patch never replaces a file: if the name is taken (a node
    * removed and added again starts at attempt 1, two sessions hand in the same step) the next free
@@ -1272,6 +1313,33 @@ export class FileStore {
     }
     await mkdir(join(this.runDir(runId), "served"), { recursive: true, ...this.folderMode() });
     await this.writeAtomic(join(this.runDir(runId), ref), `${JSON.stringify(content, null, 2)}\n`);
+  }
+
+  /**
+   * The count of the agent's reruns of the failed checks of each head commit of the run (`ci-reruns.json`), under a
+   * lock of its own: `fn` reads and changes it, and what it leaves is written when it returns (not when it throws).
+   */
+  async withCiReruns<T>(
+    runId: string,
+    fn: (counts: Record<string, number>) => Promise<T>,
+  ): Promise<T> {
+    const dir = this.runDir(runId);
+    return this.queued(
+      `ci-reruns:${runId}`,
+      join(dir, "ci-reruns.lock"),
+      async () => {
+        const path = join(dir, "ci-reruns.json");
+        const read = await this.readJson<Record<string, unknown>>(path).catch(() => undefined);
+        const counts: Record<string, number> = {};
+        for (const [sha, n] of Object.entries(read ?? {})) {
+          if (/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(sha) && typeof n === "number") counts[sha] = n;
+        }
+        const answer = await fn(counts);
+        await this.writeAtomic(path, `${JSON.stringify(counts)}\n`);
+        return answer;
+      },
+      false,
+    );
   }
 
   async readServed(runId: string, ref: string): Promise<unknown> {

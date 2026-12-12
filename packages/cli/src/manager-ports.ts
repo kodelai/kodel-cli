@@ -8,6 +8,8 @@ import { readServeStatus, resolveBase, servePlace } from "@kodel-ai/local";
 import type {
   Caller,
   ManagerHost,
+  SessionActData,
+  SessionStartData,
   StartTaskData,
   StopAgentData,
   TaskService,
@@ -22,6 +24,7 @@ import {
 import { type ManualStopHost, stopRunAgent } from "./manual-stop";
 import { type CardSlot, loadTask } from "./tui/tasks-load";
 import { manualTaskOf } from "./tui/worker-start";
+import type { WorkerAct, WorkerSessions } from "./web/workers";
 import { type WorkerLauncher, workerRunOf } from "./worker-launcher";
 
 export interface ManagerPortsInput {
@@ -40,7 +43,9 @@ export interface ActingPorts {
   /** `LocalPipelineHost` fits both. */
   host: ManualStartHost & ManualStopHost;
   /** Opened at the first call: a manager that never acts opens nothing. */
-  launcher(): Promise<Pick<WorkerLauncher, "preflight" | "start" | "statuses" | "stop">>;
+  launcher(): Promise<
+    Pick<WorkerLauncher, "preflight" | "start" | "statuses" | "stop" | "restart">
+  >;
   /** The tracker; absent when tasks are off. */
   tasks?: TaskService;
   /** The `serve` block as it is now. */
@@ -223,6 +228,145 @@ export function managerPorts(
         lines: all.slice(-lines),
         ...(tail.complete && all.length <= lines ? {} : { truncated: true }),
       };
+    },
+  };
+}
+
+export interface SessionPortsInput {
+  platform: string;
+  /** The sessions started by hand in this project (`web/workers.ts`); opened at the first call. Absent: none here. */
+  workers?: () => Promise<WorkerSessions>;
+  /** The tracker; absent when tasks are off. */
+  tasks?: TaskService;
+}
+
+/** The first message of a session opened on a task, as the window writes it (`sessionText` of the page). */
+export function taskSessionText(key: string, task: { text: string }): string {
+  return `Work on task ${key}: ${task.text}`;
+}
+
+/**
+ * The manager's tools of the sessions started by hand (the Worker mode): through the same functions as the page's
+ * routes, so a session a manager opens is one like any other. Who started it is the path's (an agent, through the
+ * manager), never an argument; and nothing here confirms engine settings that differ from the commit.
+ */
+export function managerSessionPorts(
+  input: SessionPortsInput,
+): Pick<ManagerHost, "sessions" | "sessionFeed" | "sessionStart" | "sessionSend" | "sessionStop"> {
+  const off =
+    input.platform === "win32"
+      ? WINDOWS
+      : input.workers === undefined
+        ? "this server cannot reach the sessions of this project"
+        : undefined;
+  const open = async (): Promise<WorkerSessions | string> => {
+    if (off !== undefined || input.workers === undefined) return off ?? "no sessions here";
+    try {
+      return await input.workers();
+    } catch (error) {
+      return error instanceof Error ? error.message : String(error);
+    }
+  };
+  const notReady = (wid: string, reason: string): SessionActData => ({
+    status: "refused",
+    why: "not_ready",
+    reason,
+    wid,
+  });
+  const actOf = (wid: string, done: WorkerAct): SessionActData =>
+    done.ok
+      ? { status: "done", wid }
+      : { status: "refused", why: done.code, reason: done.reason, wid };
+  return {
+    async sessions(request) {
+      const workers = await open();
+      if (typeof workers === "string") return { sessions: [], reason: workers };
+      return {
+        sessions: (await workers.records()).map(({ view, parent }) => ({
+          wid: view.wid,
+          name: view.name,
+          ...(view.task === undefined ? {} : { task: view.task }),
+          ...(view.engine === undefined ? {} : { engine: view.engine }),
+          state: view.state,
+          title: view.title,
+          branch: view.branch,
+          ...(view.shared ? { shared: true } : {}),
+          started_at: new Date(view.started_at).toISOString(),
+          last_at: new Date(view.last_at).toISOString(),
+          ...(request.parent !== undefined && parent === request.parent ? { yours: true } : {}),
+        })),
+      };
+    },
+
+    async sessionFeed(wid) {
+      const workers = await open();
+      if (typeof workers === "string") return undefined;
+      const found = await workers.feed(wid);
+      if (found === undefined) return undefined;
+      return { wid, name: found.view.name, state: found.view.state, events: found.events };
+    },
+
+    async sessionStart(request): Promise<SessionStartData> {
+      const refused = (why: string, reason: string): SessionStartData => ({
+        status: "refused",
+        why,
+        reason,
+      });
+      const workers = await open();
+      if (typeof workers === "string") return refused("not_ready", workers);
+      let text = request.text;
+      if (text === undefined) {
+        const key = request.task;
+        if (key === undefined) return refused("bad_request", "give a task or a text");
+        if (input.tasks === undefined) return refused("refused", "this project keeps no tasks");
+        const task = await readManualTask(input.tasks, key);
+        if (task.status === "missing") return refused("not_found", `there is no task ${key}`);
+        if (task.status === "failed") return refused("not_ready", task.message);
+        text = taskSessionText(key, task);
+      }
+      const asked = {
+        text,
+        ...(request.task === undefined ? {} : { task: request.task }),
+        ...(request.engine === undefined ? {} : { engine: request.engine }),
+        branch: request.branch,
+        ...(request.parent === undefined ? {} : { parent: request.parent }),
+        startedBy: { by: "agent" as const, via: "manager" as const },
+      };
+      const checked = await workers.check(asked);
+      if (!checked.ok) return refused(checked.code, checked.message);
+      // What the page asks a person to confirm is never confirmed by an agent: the start is refused instead.
+      if (checked.diffs.length > 0) {
+        return {
+          status: "refused",
+          why: "confirm",
+          reason: `the settings of ${checked.engine} in the engines block of the working copy are not the committed ones; a person confirms them by opening the session from the window, or commits them. An agent never confirms them, and never edits the config to get past this`,
+          diffs: checked.diffs.map((diff) => ({ ...diff })),
+        };
+      }
+      const result = await workers.start(asked, checked);
+      if (!result.ok) return refused(result.code, result.message);
+      const { worker } = result;
+      return {
+        status: "started",
+        wid: worker.wid,
+        name: worker.name,
+        ...(worker.engine === undefined ? {} : { engine: worker.engine }),
+        branch: worker.branch,
+        ...(worker.task === undefined ? {} : { task: worker.task }),
+        title: worker.title,
+      };
+    },
+
+    async sessionSend(request) {
+      const workers = await open();
+      if (typeof workers === "string") return notReady(request.wid, workers);
+      return actOf(request.wid, await workers.send(request.wid, request.text));
+    },
+
+    async sessionStop(request) {
+      const workers = await open();
+      if (typeof workers === "string") return notReady(request.wid, workers);
+      return actOf(request.wid, await workers.stop(request.wid, "manager"));
     },
   };
 }

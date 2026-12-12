@@ -75,6 +75,8 @@ export function nodeStart(): Promise<NodeStarted> {
 export type HeaderPair = [string, string];
 
 export interface NodeFetchRequest {
+  /** The node: `local` (or absent) for this machine's, else the id of a remote node (`nodesList`). */
+  node?: string;
   method: string;
   /** The path with its query; only the node's paths for a device are sent (`src-tauri/src/node/routes.rs`). */
   path: string;
@@ -90,9 +92,10 @@ export interface NodeFetchAnswer {
 }
 
 /**
- * One call to the node over its unix socket (`src-tauri/src/commands/node_fetch.rs`). The node's own refusals (401,
- * 404) are answers; the command rejects with `NODE_UNREACHABLE`, `NODE_TIMEOUT`, `NODE_BAD_ANSWER`,
- * `NODE_PATH_REFUSED`, `NODE_REQUEST_INVALID` or `BAD_NODE_SOCKET`.
+ * One call to a node: this machine's over its unix socket, a remote one over HTTPS with the app's credential there,
+ * which Rust adds (`src-tauri/src/commands/node_fetch.rs`). The node's own refusals (401, 404) are answers; the
+ * command rejects with `NODE_UNREACHABLE`, `NODE_TIMEOUT`, `NODE_BAD_ANSWER`, `NODE_PATH_REFUSED`,
+ * `NODE_REQUEST_INVALID`, `BAD_NODE_SOCKET`, `NODE_UNKNOWN`, `NODE_NOT_PAIRED` or a `SECRET_*` code of the keychain.
  */
 export function nodeFetch(request: NodeFetchRequest): Promise<NodeFetchAnswer> {
   return call<NodeFetchAnswer>("node_fetch", { request });
@@ -118,13 +121,94 @@ export function nodeStreamOpen(
   path: string,
   headers: HeaderPair[],
   channel: Channel<NodeStreamMessage>,
+  node?: string,
 ): Promise<NodeStreamAnswer> {
-  return call<NodeStreamAnswer>("node_stream_open", { path, headers, channel });
+  return call<NodeStreamAnswer>("node_stream_open", {
+    path,
+    headers,
+    channel,
+    ...(node === undefined ? {} : { node }),
+  });
 }
 
 /** Stops a stream; closing one that is not open is no error. */
 export function nodeStreamClose(id: number): Promise<void> {
   return call<void>("node_stream_close", { id });
+}
+
+/** What the node's voice sends on its channel (`src-tauri/src/node/voice.rs`): text as it is, speech as base64. */
+export type VoiceMessage =
+  | { kind: "text"; text: string }
+  | { kind: "audio"; data: string }
+  | { kind: "closed"; code: number };
+
+/** Opens the voice of a manager conversation on the node the window shows; resolves with its id once it is open. */
+export function voiceOpen(path: string, channel: Channel<VoiceMessage>): Promise<number> {
+  return call<number>("voice_open", { path, channel });
+}
+
+/** Sends text or base64 audio on an open voice. */
+export function voiceSend(
+  id: number,
+  message: { text: string } | { audio: string },
+): Promise<void> {
+  return call<void>("voice_send", { id, ...message });
+}
+
+/** Ends a voice; ending one that is not open is no error. */
+export function voiceClose(id: number): Promise<void> {
+  return call<void>("voice_close", { id });
+}
+
+/** The id of this machine's node. */
+export const LOCAL_NODE = "local";
+
+/** A node the window can open (`src-tauri/src/commands/nodes_list.rs`). */
+export interface NodeEntry {
+  id: string;
+  /** `local`: this machine's, over its socket; `remote`: a node on another machine the app paired with. */
+  kind: "local" | "remote";
+  name: string;
+  /** The socket of this machine's node, or the address of a remote one. */
+  address: string;
+  /** On a remote node, the id of the app's device there: `kodel web revoke <device>` unpairs it. */
+  device?: string;
+}
+
+export interface NodesAnswer {
+  /** The id of the open node. */
+  current: string;
+  /** This machine's node first. */
+  nodes: NodeEntry[];
+}
+
+/** The nodes the window can open, and the open one. */
+export function nodesList(): Promise<NodesAnswer> {
+  return call<NodesAnswer>("nodes_list");
+}
+
+/** Opens another node, kept for the next start of the app. Rejects with `NODE_UNKNOWN`. */
+export function nodeSelect(id: string): Promise<NodesAnswer> {
+  return call<NodesAnswer>("node_select", { id });
+}
+
+/**
+ * Pairs a remote node with a code of `kodel web pair` there and opens it. Rust redeems the code and keeps the
+ * device's credential in the keychain; the window never gets it. Rejects with `BAD_NODE_ADDRESS` (only https, or
+ * http on a local network), `NODE_PAIR_REFUSED` (a wrong, used or old code), `NODE_UNREACHABLE`, `NODE_TIMEOUT`,
+ * `NODE_BAD_ANSWER` (not a Kodel node) or a `SECRET_*` code of the keychain.
+ */
+export function nodePair(address: string, code: string, name?: string): Promise<NodesAnswer> {
+  return call<NodesAnswer>("node_pair", {
+    address,
+    code,
+    ...(name === undefined || name.trim() === "" ? {} : { name }),
+  });
+}
+
+/** Forgets a remote node and its credential; its device stays paired there until `kodel web revoke`. */
+export function nodeForget(id: string): Promise<NodesAnswer> {
+  return call<NodesAnswer>("node_forget", { id });
 }
 
 /** The `kodel` command in the PATH, as `src-tauri/src/cli_link.rs` sees it. */
@@ -158,16 +242,105 @@ export function installCliCommand(replace = false): Promise<CliCommandStatus> {
 export const NOTIFY_TITLE_MAX = 120;
 export const NOTIFY_BODY_MAX = 1000;
 
+/** What a notification is about: a run of a node (`LOCAL_NODE`, or the id of a remote node of `nodesList`). */
+export interface NoteTarget {
+  node: string;
+  run: string;
+}
+
 /**
- * A system notification. Rejects with `NOTIFY_INVALID` for an empty or too long title, a too long body, or a
- * control character (a line break is allowed in the body). Resolves once the system was handed it: whether it is
- * shown is the system's (a person may have turned notifications off).
+ * A system notification. Rejects with `NOTIFY_INVALID` for an empty or too long title, a too long body, a control
+ * character (a line break is allowed in the body), or a target whose node or run is empty, longer than 256
+ * characters or has a control character. Resolves once the system was handed it: whether it is shown is the
+ * system's (a person may have turned notifications off). A click on it brings the window back and, with a
+ * `target`, hands that to the channel of `notifyListen`.
  */
-export function notify(title: string, body: string): Promise<void> {
-  return call<void>("notify", { title, body });
+export function notify(title: string, body: string, target?: NoteTarget): Promise<void> {
+  return call<void>("notify", { title, body, ...(target === undefined ? {} : { target }) });
+}
+
+/**
+ * The channel the runs of clicked notifications come on (`src-tauri/src/commands/notify.rs`); the page that called
+ * it last is told. A run clicked while no page listened (one that was loading) comes as soon as one does.
+ */
+export function notifyListen(channel: Channel<NoteTarget>): Promise<void> {
+  return call<void>("notify_listen", { channel });
+}
+
+/**
+ * The system's folder chooser (`src-tauri/src/commands/pick_folder.rs`): the folder, or `null` when the person
+ * cancelled. Rejects with `PICK_INVALID` for an empty, too long or multi-line title, `PICK_FAILED` otherwise.
+ */
+export function pickFolder(title: string): Promise<{ path: string | null }> {
+  return call<{ path: string | null }>("pick_folder", { title });
+}
+
+/**
+ * Opens a web address in the person's default browser (`src-tauri/src/commands/open_external.rs`). Rejects with
+ * `OPEN_INVALID` for anything but an `https:` or `http:` address with a host, `OPEN_FAILED` when the system could
+ * not open it.
+ */
+export function openExternal(url: string): Promise<void> {
+  return call<void>("open_external", { url });
+}
+
+/**
+ * The port of this machine's loopback that leads to a forwarded port of a workspace on the remote node `id`
+ * (`src-tauri/src/commands/forward_tunnel.rs`): `ws-<forward>.localhost:<port>` reaches it.
+ */
+export function forwardTunnel(
+  id: string,
+  project: string,
+  forward: string,
+): Promise<{ port: number }> {
+  return call<{ port: number }>("forward_tunnel", { id, project, forward });
 }
 
 /** How many things wait for the person, shown by the tray icon. `count` is a whole number from 0. */
 export function traySetWaiting(count: number): Promise<void> {
   return call<void>("tray_set_waiting", { count });
+}
+
+/** How the app takes an update: it replaces itself (`.app`, AppImage), the person downloads it (deb), or none. */
+export type UpdateInstall = "replace" | "download" | "none";
+
+/** Which local node an install restarts: the one the app started, one the person runs, or none. */
+export type UpdateNode = "app" | "theirs" | "none";
+
+export interface UpdateCheck {
+  install: UpdateInstall;
+  /** The app's own version. */
+  current: string;
+  available: {
+    version: string;
+    notes: string | null;
+    date: string | null;
+    /** The release's page (where a deb is downloaded). */
+    page: string | null;
+  } | null;
+  node: UpdateNode;
+}
+
+/** What an install says while it works (`src-tauri/src/commands/update.rs`). */
+export type UpdateProgress =
+  | { step: "downloading"; done: number; total: number | null }
+  | { step: "installing" }
+  | { step: "stopping_node"; pid: number }
+  | { step: "node_left"; pid: number }
+  | { step: "restarting" };
+
+/**
+ * Whether a newer release of the app is out (`src-tauri/src/commands/update.rs`). A build with no updater answers
+ * `install: "none"`; a failed check rejects with `UPDATE_FAILED`.
+ */
+export function updateCheck(): Promise<UpdateCheck> {
+  return call<UpdateCheck>("update_check");
+}
+
+/**
+ * Installs the update the last check found, stops the node the app started and restarts the app: on success it never
+ * resolves. Rejects with `UPDATE_UNAVAILABLE` (a deb, or no updater), `UPDATE_NONE`, `UPDATE_BUSY` or `UPDATE_FAILED`.
+ */
+export function updateInstall(onProgress: Channel<UpdateProgress>): Promise<void> {
+  return call<void>("update_install", { onProgress });
 }

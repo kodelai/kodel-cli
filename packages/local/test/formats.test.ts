@@ -6,7 +6,6 @@ import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parsePipeline, RECORD_VERSION } from "@kodel-ai/pipeline-core";
-import { listOpenRuns } from "../../../scripts/list-v1-runs.mjs";
 import { FileStore, LocalHost, LocalPipelineHost, META_VERSION, readStoredAgentLog } from "../src";
 
 /** A host of one pipeline over the store, as the MCP server would build it for a run. */
@@ -27,21 +26,6 @@ const FORMATS = resolve(
   "fixtures",
   "formats",
 );
-
-/**
- * The two finished runs of an early build of format 1 (`fixtures/formats/v1/`). Format 1 is read and
- * written by its own codec: they open like any run.
- */
-const V1_RUNS = ["r_0mviewgvl_i1ig", "r_0mvimyn54_tc9o"];
-/**
- * The three open runs of format 1 made by the real engine at 12f8578 (`fixtures/formats/v1-open/`):
- * `gate` waits at a human gate, `paused-change` is paused after an accepted change of its pipeline,
- * `dup-edge` is past a failed check and a pipeline with two edges for one label.
- */
-const V1_OPEN_GATE = "r_0mvxulus6_0m28";
-const V1_OPEN_PAUSED = "r_0mvxulvel_5xgk";
-const V1_OPEN_DUP_EDGE = "r_0mvxulxyp_gmed";
-const V1_OPEN_RUNS = [V1_OPEN_GATE, V1_OPEN_PAUSED, V1_OPEN_DUP_EDGE];
 
 /**
  * The two format-2 runs of the `dev` pipeline, written by this engine through the real local host
@@ -67,7 +51,7 @@ const V2_ENGINE_OPEN = "r_0mw18z17b_0uiy";
 const V2_ENGINE_UNKNOWN = "r_0mw18z1td_qe4s";
 const V2_ENGINE_RUNS = [V2_ENGINE_FINISHED, V2_ENGINE_OPEN, V2_ENGINE_UNKNOWN];
 /**
- * The format-2 runs with a `worker_note` (T-44, `fixtures/formats/v2-worker/`), started by a real
+ * The format-2 runs with a `worker_note` (T-44, `fixtures/formats/v3-worker/`), started by a real
  * `kodel serve` daemon with a scripted launcher: one whose worker's holder was lost (another agent then
  * finished it), one left open after a launch that threw before it made a record (`not_started`).
  */
@@ -99,7 +83,7 @@ const V2_MANAGER_OWN = "r_0mwtbx9p5_lbl7";
 const V2_MANAGER_RUNS = [V2_MANAGER_GATE, V2_MANAGER_CHANGE, V2_MANAGER_OWN];
 
 /**
- * The format-2 runs with `run_started.origin` and the event `agent_stopped` (`fixtures/formats/v2-origin/`,
+ * The format-2 runs with `run_started.origin` and the event `agent_stopped` (`fixtures/formats/v3-origin/`,
  * `scripts/take-v2-origin-fixture.mjs`, a real host): one started as an agent through a manager and left open at
  * its first step, one started by a person at the TUI and finished.
  */
@@ -107,7 +91,7 @@ const V2_ORIGIN_OPEN = "r_0mwx8a4t9_l1xz";
 const V2_ORIGIN_DONE = "r_0mwx8a4z5_uhx1";
 const V2_ORIGIN_RUNS = [V2_ORIGIN_OPEN, V2_ORIGIN_DONE];
 /**
- * The format-2 runs a person decided over the node's local socket (`fixtures/formats/v2-local/`,
+ * The format-2 runs a person decided over the node's local socket (`fixtures/formats/v3-local/`,
  * `scripts/take-v2-local-fixture.mjs`, a real host): one started over it (`origin.via: local`) with its gate
  * approved over it (`decided_via: local`) and left open at its last step, one canceled over it.
  */
@@ -124,7 +108,6 @@ const V2_ATTACHMENT_RUN = "r_0mwrset3s_actm";
  * `v1-open`) and one of format 2 canceled through a real manager's server, and one of format 2 canceled by the
  * person.
  */
-const V1_CANCEL_AGENT = "r_0mvxulvel_5xgk";
 const V2_CANCEL_AGENT = "r_0mx08u614_ol5w";
 const V2_CANCEL_PERSON = "r_0mx08u6cx_t0j2";
 const V2_CANCEL_RUNS = [V2_CANCEL_AGENT, V2_CANCEL_PERSON];
@@ -164,7 +147,7 @@ async function expectFixturesUntouched(formatDir: string): Promise<void> {
   const changed = await changedFixtureFiles(formatDir);
   if (changed.length > 0) {
     throw new Error(
-      `fixture changed: add v2 instead of editing v1 (${changed.join(", ")}); see fixtures/formats/README.md`,
+      `fixture changed: add a new format instead of editing one (${changed.join(", ")}); see fixtures/formats/README.md`,
     );
   }
 }
@@ -223,33 +206,27 @@ const refusal = (promise: Promise<unknown>) =>
 describe("the golden runs of the stored formats", () => {
   test("formats_fixtures_have_a_known_set_of_formats_and_runs", async () => {
     expect(await formatDirs()).toEqual([
-      "v1",
-      "v1-cancel",
-      "v1-open",
-      "v2",
-      "v2-attachment",
-      "v2-cancel",
-      "v2-engine",
-      "v2-local",
-      "v2-manager",
-      "v2-model",
-      "v2-origin",
-      "v2-roles",
-      "v2-worker",
+      "v3",
+      "v3-attachment",
+      "v3-cancel",
+      "v3-engine",
+      "v3-local",
+      "v3-manager",
+      "v3-model",
+      "v3-origin",
+      "v3-roles",
+      "v3-worker",
     ]);
-    expect(await runIds("v2-attachment")).toEqual([V2_ATTACHMENT_RUN]);
-    expect(await runIds("v1")).toEqual([...V1_RUNS].sort());
-    expect(await runIds("v1-open")).toEqual([...V1_OPEN_RUNS].sort());
-    expect(await runIds("v2")).toEqual([...V2_RUNS].sort());
-    expect(await runIds("v2-engine")).toEqual([...V2_ENGINE_RUNS].sort());
-    expect(await runIds("v2-worker")).toEqual([...V2_WORKER_RUNS].sort());
-    expect(await runIds("v2-model")).toEqual([V2_MODEL_RUN]);
-    expect(await runIds("v2-roles")).toEqual([...V2_ROLES_RUNS].sort());
-    expect(await runIds("v2-manager")).toEqual([...V2_MANAGER_RUNS].sort());
-    expect(await runIds("v1-cancel")).toEqual([V1_CANCEL_AGENT]);
-    expect(await runIds("v2-cancel")).toEqual([...V2_CANCEL_RUNS].sort());
-    expect(await runIds("v2-origin")).toEqual([...V2_ORIGIN_RUNS].sort());
-    expect(await runIds("v2-local")).toEqual([...V2_LOCAL_RUNS].sort());
+    expect(await runIds("v3-attachment")).toEqual([V2_ATTACHMENT_RUN]);
+    expect(await runIds("v3")).toEqual([...V2_RUNS].sort());
+    expect(await runIds("v3-engine")).toEqual([...V2_ENGINE_RUNS].sort());
+    expect(await runIds("v3-worker")).toEqual([...V2_WORKER_RUNS].sort());
+    expect(await runIds("v3-model")).toEqual([V2_MODEL_RUN]);
+    expect(await runIds("v3-roles")).toEqual([...V2_ROLES_RUNS].sort());
+    expect(await runIds("v3-manager")).toEqual([...V2_MANAGER_RUNS].sort());
+    expect(await runIds("v3-cancel")).toEqual([...V2_CANCEL_RUNS].sort());
+    expect(await runIds("v3-origin")).toEqual([...V2_ORIGIN_RUNS].sort());
+    expect(await runIds("v3-local")).toEqual([...V2_LOCAL_RUNS].sort());
   });
 
   test("formats_a_fixture_file_that_was_edited_fails_the_hash_list", async () => {
@@ -258,13 +235,13 @@ describe("the golden runs of the stored formats", () => {
     }
     // The check itself: a copy with one file edited, one removed and one added is reported.
     const copy = join(tmp, "copy");
-    await cp(join(FORMATS, "v1"), copy, { recursive: true });
-    const id = V1_RUNS[0] as string;
+    await cp(join(FORMATS, "v3"), copy, { recursive: true });
+    const id = V2_RUN;
     await writeFile(join(copy, id, "state.json"), "{}");
     await rm(join(copy, id, "snapshots.json"));
     await writeFile(join(copy, id, "extra.txt"), "x");
     await expect(expectFixturesUntouched(copy)).rejects.toThrow(
-      "fixture changed: add v2 instead of editing v1",
+      "fixture changed: add a new format instead of editing one",
     );
     expect(await changedFixtureFiles(copy)).toEqual([
       `${id}/extra.txt`,
@@ -285,12 +262,6 @@ describe("the golden runs of the stored formats", () => {
         expect(text, name).not.toMatch(/"session"\s*:\s*\{\s*"value"/);
       }
     }
-  });
-
-  test("formats_v1_keeps_every_report_file_of_the_runs", async () => {
-    // 3 and 2: the task text said 4 and 2, but the source run directories hold these.
-    const count = async (id: string) => (await readdir(join(FORMATS, "v1", id, "reports"))).length;
-    expect([await count("r_0mvimyn54_tc9o"), await count("r_0mviewgvl_i1ig")]).toEqual([3, 2]);
   });
 });
 
@@ -314,15 +285,14 @@ async function checkFormats(from: string): Promise<{ opened: number }> {
       expect(run).toBeDefined();
       const status = (await run?.state())?.status;
       expect(
-        format === "v1-open" ||
-          id === V2_ENGINE_OPEN ||
+        id === V2_ENGINE_OPEN ||
           id === V2_WORKER_OPEN ||
           id === V2_ROLES_OPEN ||
           id === V2_ORIGIN_OPEN ||
           id === V2_LOCAL_OPEN ||
           V2_MANAGER_RUNS.includes(id)
           ? ["running", "paused"]
-          : format === "v1-cancel" || format === "v2-cancel" || id === V2_LOCAL_CANCELED
+          : format === "v3-cancel" || id === V2_LOCAL_CANCELED
             ? ["canceled"]
             : ["completed"],
       ).toContain(String(status));
@@ -343,9 +313,7 @@ describe("every stored format against the current engine", () => {
   test("t41_formats_loop_opens_every_run_of_every_format", async () => {
     const { opened } = await checkFormats(FORMATS);
     expect(opened).toBe(
-      V1_RUNS.length +
-        V1_OPEN_RUNS.length +
-        V2_RUNS.length +
+      V2_RUNS.length +
         V2_ENGINE_RUNS.length +
         V2_WORKER_RUNS.length +
         V2_ROLES_RUNS.length +
@@ -354,7 +322,7 @@ describe("every stored format against the current engine", () => {
         V2_CANCEL_RUNS.length +
         V2_ORIGIN_RUNS.length +
         V2_LOCAL_RUNS.length +
-        2,
+        1,
     );
   });
 
@@ -363,12 +331,10 @@ describe("every stored format against the current engine", () => {
     // run of a new format is kept there)
     const copy = join(tmp, "formats");
     await cp(FORMATS, copy, { recursive: true });
-    await rm(join(copy, "v2"), { recursive: true, force: true });
-    await mkdir(join(copy, "v2"), { recursive: true });
+    await rm(join(copy, "v3"), { recursive: true, force: true });
+    await mkdir(join(copy, "v3"), { recursive: true });
     expect(await checkFormats(copy)).toEqual({
       opened:
-        V1_RUNS.length +
-        V1_OPEN_RUNS.length +
         V2_ENGINE_RUNS.length +
         V2_WORKER_RUNS.length +
         V2_ROLES_RUNS.length +
@@ -377,12 +343,12 @@ describe("every stored format against the current engine", () => {
         V2_CANCEL_RUNS.length +
         V2_ORIGIN_RUNS.length +
         V2_LOCAL_RUNS.length +
-        2,
+        1,
     });
   });
 
   test("5m9d_role_fixture_opens_and_its_open_run_goes_on", async () => {
-    await copyRuns("v2-roles");
+    await copyRuns("v3-roles");
     const before = await hashTree(runsDir());
     const reader = hostFor();
     const finished = await reader.open(V2_ROLES_FINISHED);
@@ -421,7 +387,7 @@ describe("every stored format against the current engine", () => {
     });
     expect(done.ok).toBe(true);
     const state = await readState(V2_ROLES_OPEN);
-    expect(state.v).toBe(2);
+    expect(state.v).toBe(3);
     expect((state.active as { node: string }[]).map((v) => v.node)).toEqual(["ship"]);
     const journal = (await readFile(join(runsDir(), V2_ROLES_OPEN, "journal.jsonl"), "utf8"))
       .split("\n")
@@ -429,12 +395,12 @@ describe("every stored format against the current engine", () => {
       .map(
         (line) => JSON.parse(line) as { event: string; v: number; executor?: { role?: string } },
       );
-    expect(journal.every((record) => record.v === 2)).toBe(true);
+    expect(journal.every((record) => record.v === 3)).toBe(true);
     expect(journal.findLast((r) => r.event === "agent_completed")?.executor?.role).toBe("manager");
   });
 
   test("5m9d_manager_decision_fixture_opens_and_its_open_run_goes_on", async () => {
-    await copyRuns("v2-manager");
+    await copyRuns("v3-manager");
     const before = await hashTree(runsDir());
     const reader = hostFor();
     const journalOf = async (id: string) =>
@@ -497,12 +463,12 @@ describe("every stored format against the current engine", () => {
     });
     expect(done.ok).toBe(true);
     const state = await readState(V2_MANAGER_GATE);
-    expect(state.v).toBe(2);
+    expect(state.v).toBe(3);
     expect(state.status).toBe("completed");
     const journalAfter = await readFile(join(runsDir(), V2_MANAGER_GATE, "journal.jsonl"), "utf8");
     expect(journalAfter.startsWith(journalBefore)).toBe(true);
     const journal = await journalOf(V2_MANAGER_GATE);
-    expect(journal.every((record) => record.v === 2)).toBe(true);
+    expect(journal.every((record) => record.v === 3)).toBe(true);
     expect(journal.find((r) => r.event === "gate_decided")).toMatchObject({
       decided_by: "agent",
       decided_via: "manager",
@@ -510,7 +476,7 @@ describe("every stored format against the current engine", () => {
   });
 
   test("lsok_format_fixture_round_trip", async () => {
-    await copyRuns("v2-local");
+    await copyRuns("v3-local");
     const before = await hashTree(runsDir());
     const reader = hostFor();
     const journalOf = async (id: string) =>
@@ -556,7 +522,7 @@ describe("every stored format against the current engine", () => {
     });
     expect(done.ok).toBe(true);
     const state = await readState(V2_LOCAL_OPEN);
-    expect(state.v).toBe(2);
+    expect(state.v).toBe(3);
     expect(state.status).toBe("completed");
     const journalAfter = await readFile(join(runsDir(), V2_LOCAL_OPEN, "journal.jsonl"), "utf8");
     expect(journalAfter.startsWith(journalBefore)).toBe(true);
@@ -569,9 +535,8 @@ describe("every stored format against the current engine", () => {
         .filter((line) => line.trim())
         .map((line) => JSON.parse(line) as Record<string, unknown>);
     for (const [format, id, v, byAgent] of [
-      ["v1-cancel", V1_CANCEL_AGENT, 1, true],
-      ["v2-cancel", V2_CANCEL_AGENT, 2, true],
-      ["v2-cancel", V2_CANCEL_PERSON, 2, false],
+      ["v3-cancel", V2_CANCEL_AGENT, 3, true],
+      ["v3-cancel", V2_CANCEL_PERSON, 3, false],
     ] as const) {
       await rm(join(root, ".kodel"), { recursive: true, force: true });
       await copyRuns(format, id);
@@ -592,7 +557,7 @@ describe("every stored format against the current engine", () => {
       expect(finished?.status).toBe("canceled");
       expect(typeof finished?.reason).toBe("string");
       expect(finished?.decided_by).toBe(byAgent ? "agent" : undefined);
-      expect(finished?.decided_via).toBe(byAgent && v === 2 ? "manager" : undefined);
+      expect(finished?.decided_via).toBe(byAgent && v === 3 ? "manager" : undefined);
       // reading changed nothing on disk
       expect(await hashTree(runsDir())).toEqual(before);
 
@@ -617,7 +582,7 @@ describe("every stored format against the current engine", () => {
   });
 
   test("mstart_origin_fixture_opens_and_its_open_run_goes_on", async () => {
-    await copyRuns("v2-origin");
+    await copyRuns("v3-origin");
     const before = await hashTree(runsDir());
     const reader = hostFor();
     const journalOf = async (id: string) =>
@@ -663,17 +628,17 @@ describe("every stored format against the current engine", () => {
     // a second stop of the agent is journaled too, and the run's own format is kept
     expect((await run.noteAgentStopped({ instruction: "stop again" })).written).toBe(true);
     const state = await readState(V2_ORIGIN_OPEN);
-    expect(state.v).toBe(2);
+    expect(state.v).toBe(3);
     const journalAfter = await readFile(join(runsDir(), V2_ORIGIN_OPEN, "journal.jsonl"), "utf8");
     expect(journalAfter.startsWith(journalBefore)).toBe(true);
     const journal = await journalOf(V2_ORIGIN_OPEN);
-    expect(journal.every((record) => record.v === 2)).toBe(true);
+    expect(journal.every((record) => record.v === 3)).toBe(true);
     expect(journal.filter((r) => r.event === "agent_stopped")).toHaveLength(2);
     expect(journal[0]?.origin).toMatchObject({ by: "agent", via: "manager" });
   });
 
   test("t45_v2_attachment_fixture_opens_and_its_attachments_read", async () => {
-    await copyRuns("v2-attachment");
+    await copyRuns("v3-attachment");
     const before = await hashTree(runsDir());
     const run = await hostFor().open(V2_ATTACHMENT_RUN);
     if (!run) throw new Error("the fixture does not open");
@@ -712,7 +677,7 @@ describe("every stored format against the current engine", () => {
   });
 
   test("t44_v2_worker_fixtures_open_and_report_the_gone_worker", async () => {
-    await copyRuns("v2-worker");
+    await copyRuns("v3-worker");
     const before = await hashTree(runsDir());
     const host = hostFor();
     const lost = await host.open(V2_WORKER_LOST);
@@ -743,7 +708,7 @@ describe("every stored format against the current engine", () => {
     git("config", "user.email", "t@example.com");
     git("config", "user.name", "T");
     git("commit", "-q", "--allow-empty", "-m", "initial");
-    await copyRuns("v2-worker", V2_WORKER_OPEN);
+    await copyRuns("v3-worker", V2_WORKER_OPEN);
     await writeState(V2_WORKER_OPEN, { ...(await readState(V2_WORKER_OPEN)), workdir: root });
     const metaPath = join(runsDir(), V2_WORKER_OPEN, "meta.json");
     const meta = JSON.parse(await readFile(metaPath, "utf8")) as Record<string, unknown>;
@@ -773,7 +738,7 @@ describe("every stored format against the current engine", () => {
   });
 
   test("t40_v2_fixtures_open", async () => {
-    await copyRuns("v2");
+    await copyRuns("v3");
     const before = await hashTree(runsDir());
     const host = hostFor();
     const store = storeFor();
@@ -830,7 +795,7 @@ describe("every stored format against the current engine", () => {
     // had been handed out (a `step_served` record and a served file each), the engine stamped its
     // version, the commands wrote their output, and the agent's commits in the worktree made the
     // hand-ins' `head` and `tree` move and the run's `commits` non-empty
-    await copyRuns("v2");
+    await copyRuns("v3");
     const store = storeFor();
     for (const id of V2_RUNS) {
       const state = await (await hostFor().open(id))?.state();
@@ -895,7 +860,7 @@ describe("every stored format against the current engine", () => {
     // a real fork run of this engine: the state carries the fork instance, every branch visit was
     // attributed to its branch, the journal shows the overlap and the join entered after a failure,
     // and the run (no pause left, none ever taken) reads with `status`, `report` and the fork summary
-    await copyRuns("v2", FORK_RUN);
+    await copyRuns("v3", FORK_RUN);
     const before = await hashTree(runsDir());
     const host = hostFor();
     const run = await host.open(FORK_RUN);
@@ -973,7 +938,7 @@ describe("every stored format against the current engine", () => {
     // and `test` passed. `end()` clears `pauses` on the final state, so what the fixture pins is the
     // journal's `run_paused` (with `fork` and `branch`) and `run_resumed` (with the node), the
     // report's count of pauses, and the `forks` of the state; the run opens with `status` and `report`
-    await copyRuns("v2", PAUSED_FORK_RUN);
+    await copyRuns("v3", PAUSED_FORK_RUN);
     const before = await hashTree(runsDir());
     const host = hostFor();
     const run = await host.open(PAUSED_FORK_RUN);
@@ -1054,132 +1019,17 @@ describe("every stored format against the current engine", () => {
     expect(await hashTree(runsDir())).toEqual(before);
   });
 
-  test("t41_v1_history_fixtures_are_not_runs", async () => {
-    expect(await readdir(join(FORMATS, "v1"))).toContain("history");
-    expect(await runIds("v1")).not.toContain("history");
-  });
-
-  test("t41_v1_run_opens_where_it_was_refused", async () => {
-    await copyRuns("v1");
-    for (const id of V1_RUNS) {
-      const run = plainHost(root, tmp).open(id);
-      const state = await run.state();
-      // the model keeps the format the run lives in
-      expect(state.v).toBe(1);
-      expect(state.status).toBe("completed");
-      expect(state.pauses).toEqual([]);
-      expect((await run.report()).runId).toBe(id);
-      expect(await run.nextStep()).toBeDefined();
-      expect(await storeFor().readState(id)).toBeDefined();
-    }
-  });
-
-  test("t41_v1_note_names_the_config_keys_the_older_kodel_refuses", async () => {
-    // an older kodel refuses a project config with an `agents:` block (forks): the note says so when
-    // the config has one, and only then
-    const store = storeFor();
-    await writeFile(join(root, ".kodel", "config.yaml"), "worktree:\n  mode: off\n").catch(
-      async () => {
-        await mkdir(join(root, ".kodel"), { recursive: true });
-        await writeFile(join(root, ".kodel", "config.yaml"), "worktree:\n  mode: off\n");
-      },
-    );
-    expect(await store.olderKodelNote()).toBe("");
-    await writeFile(
-      join(root, ".kodel", "config.yaml"),
-      "worktree:\n  mode: off\nagents:\n  max_parallel: 2\n",
-    );
-    const note = await store.olderKodelNote();
-    expect(note).toContain("`agents:` block");
-    expect(note).toContain("config.yaml");
-  });
-
-  test("t41_v1_clean_run_is_never_modified", async () => {
-    await copyRuns("v1");
-    const id = V1_RUNS[0] as string;
-    const run = plainHost(root, tmp).open(id);
-    // the format is read by its codec and the hash is only what it is: unknown on this machine
-    expect(await run.integrityStatus()).toBe("unknown");
-    expect(await storeFor().checkSeal(id)).toBe("unsealed");
-  });
-
-  test("t41_v1_run_accepts_ack_seal_wait_changes", async () => {
-    await copyRuns("v1");
-    const host = hostFor();
-    const id = V1_RUNS[1] as string;
-    // each one succeeds as it does for a run of the current format; none throws
-    expect(await host.seal(id)).toBeUndefined();
-    const run = await host.open(id);
-    if (!run) throw new Error("the fixture does not open");
-    await expect(run.acknowledge()).resolves.toBeDefined();
-    expect(await run.pendingChange()).toBeUndefined();
-    expect(await run.history()).toBeDefined();
-  });
-
-  test("t41_cancel_of_a_finished_v1_run_says_it_is_over", async () => {
-    // `run.cancel()` of the host API on a finished run of format 1 answers as for a finished run of
-    // format 2: it is over; it is not "format 1", and nothing on disk changes. Since NE3N the answer
-    // names it (`RUN_FINISHED`) instead of a silent ok; what T-41 holds here is unchanged.
-    await copyRuns("v1");
-    const id = V1_RUNS[0] as string;
-    const before = await hashTree(runsDir());
-    const decision = await plainHost(root, tmp).open(id).cancel();
-    expect(decision.ok).toBe(false);
-    if (!decision.ok) {
-      expect(decision.error.code).toBe("RUN_FINISHED");
-      expect(decision.error.message).not.toContain("format");
-    }
-    expect(await hashTree(runsDir())).toEqual(before);
-  });
-
-  test("t41_find_active_and_latest_follow_v2_for_v1_runs", async () => {
-    await copyRuns("v1");
-    const store = storeFor();
-    const meta = await store.readMeta(V1_RUNS[0] as string);
-    const { pipeline, task } = meta as { pipeline: string; task: string };
-    // a finished run of format 1 is found like a finished run of format 2: it is the latest, it is not active
-    expect((await store.findLatest(pipeline, task))?.state.v).toBe(1);
-    expect(await store.findActive(pipeline, task)).toBeUndefined();
-  });
-
-  test("t41_d3_start_finds_an_open_v1_run_as_it_finds_an_open_v2_run", async () => {
-    await copyRuns("v1-open", V1_OPEN_GATE);
-    await copyRuns("v2", V2_RUN);
-    const store = storeFor();
-    const v1 = (await store.readMeta(V1_OPEN_GATE)) as { pipeline: string; task: string };
-    const v2 = (await store.readMeta(V2_RUN)) as { pipeline: string; task: string };
-    // the baseline: an open run of format 2 for its pipeline and task is the active one
-    await writeState(V2_RUN, { ...(await readState(V2_RUN)), status: "running" });
-    expect((await store.findActive(v2.pipeline, v2.task))?.meta.runId).toBe(V2_RUN);
-    // and so is an open run of format 1: it is neither skipped nor refused
-    const found = await store.findActive(v1.pipeline, v1.task);
-    expect(found?.meta.runId).toBe(V1_OPEN_GATE);
-    expect(found?.state.v).toBe(1);
-  });
-
-  test("t41_status_lists_v1_runs_like_others", async () => {
-    await copyRuns("v1");
-    await copyRuns("v1-open");
-    const summaries = await hostFor().runSummaries();
-    expect(summaries.map((r) => r.meta.runId).sort()).toEqual([...V1_RUNS, ...V1_OPEN_RUNS].sort());
-    for (const summary of summaries) {
-      expect(summary.state?.v).toBe(1);
-      expect(summary.unreadable).toBeUndefined();
-    }
-  });
-
   test("t41_report_without_run_picks_latest_readable", async () => {
-    await copyRuns("v1");
-    await copyRuns("v2", V2_RUN);
+    await copyRuns("v3");
     const summaries = await hostFor().runSummaries();
     expect(summaries.every((r) => r.state !== undefined)).toBe(true);
-    expect(summaries.map((r) => r.meta.runId).sort()).toEqual([...V1_RUNS, V2_RUN].sort());
+    expect(summaries.map((r) => r.meta.runId).sort()).toEqual([...V2_RUNS].sort());
   });
 
   test("t41_meta_version_unchanged_and_messages_distinct", async () => {
     expect(META_VERSION).toBe(2);
-    expect(RECORD_VERSION).toBe(2);
-    await copyRuns("v2", V2_RUN);
+    expect(RECORD_VERSION).toBe(3);
+    await copyRuns("v3", V2_RUN);
     const id = V2_RUN;
     // a state of the current format with a meta of an old one: the message names the meta format
     const metaPath = join(runsDir(), id, "meta.json");
@@ -1193,63 +1043,14 @@ describe("every stored format against the current engine", () => {
     expect(error?.message ?? "").not.toContain("remove");
   });
 
-  test("t41_v1_agent_log_fixture_opens_and_its_streams_read", async () => {
-    // a real run of this engine with the agent's log kept, taken once before forks; it lives outside
-    // the hashed formats directory (the format of `agent_log/` is frozen with the others at the
-    // first release). Its state is of format 1: the run opens, and the stored streams read.
-    const fixtures = resolve(FORMATS, "..", "agent-log");
-    const [id] = (await readdir(fixtures)).filter((name) => name.startsWith("r_"));
-    expect(id).toBeDefined();
-    await cp(join(fixtures, id as string), join(runsDir(), id as string), { recursive: true });
-    expect(await refusal(hostFor().open(id as string))).toBeUndefined();
-    const raw = JSON.parse(await readFile(statePath(id as string), "utf8")) as {
-      v: number;
-      agentLog?: { sessions: Record<string, { length: number; entries: number }> };
-    };
-    expect(raw.v).toBe(1);
-    const store = storeFor();
-    const streams = Object.entries(raw.agentLog?.sessions ?? {});
-    expect(streams).toHaveLength(2);
-    for (const [session, kept] of streams) {
-      const read = await readStoredAgentLog(store, id as string, session, kept.length);
-      expect(read.ok).toBe(true);
-      expect(read.events.length).toBe(kept.entries);
-    }
-    // no path of the machine that took it
-    for (const file of await readdir(join(fixtures, id as string), { recursive: true })) {
-      const path = join(fixtures, id as string, file);
-      if (!/\.(json|jsonl|yaml)$/.test(path)) continue;
-      expect(await readFile(path, "utf8")).not.toMatch(
-        /\/Users\/|\/home\/|\/var\/folders|[A-Za-z]:\\{1,2}Users/,
-      );
-    }
-  });
-
-  test("hp9r_v1_journals_have_no_check_id_and_params_hash", async () => {
-    // the journal of a format-1 run is read as records (the store refuses only the state); the
-    // fields that came later are absent, not made up
-    await copyRuns("v1");
-    const store = storeFor();
-    let seen = 0;
-    for (const id of V1_RUNS) {
-      const finished = (await store.readJournal(id)).filter((r) => r.event === "check_finished");
-      for (const record of finished) {
-        expect(record.check_id).toBeUndefined();
-        expect(record.params_hash).toBeUndefined();
-      }
-      seen += finished.length;
-    }
-    expect(seen).toBeGreaterThan(0);
-  });
-
   test("formats_a_fixture_reads_as_unsealed_never_as_modified", async () => {
-    await copyRuns("v1");
+    await copyRuns("v3");
     const store = storeFor();
-    for (const id of V1_RUNS) expect(await store.checkSeal(id)).toBe("unsealed");
+    for (const id of V2_RUNS) expect(await store.checkSeal(id)).toBe("unsealed");
   });
 
   test("formats_a_finished_run_opens_with_no_git_repository_and_no_workdir", async () => {
-    await copyRuns("v2", V2_RUN);
+    await copyRuns("v3", V2_RUN);
     const id = V2_RUN;
     // The root is not a repository, the snapshots name git objects that exist nowhere, and the
     // workdir in the state is a placeholder path that does not exist.
@@ -1263,7 +1064,7 @@ describe("every stored format against the current engine", () => {
   });
 
   test("formats_a_field_the_engine_does_not_know_is_kept_not_an_error", async () => {
-    await copyRuns("v2", V2_RUN);
+    await copyRuns("v3", V2_RUN);
     const id = V2_RUN;
     const journalPath = join(runsDir(), id, "journal.jsonl");
     await writeState(id, { ...(await readState(id)), from_the_future: { n: 1 } });
@@ -1279,8 +1080,8 @@ describe("every stored format against the current engine", () => {
   });
 
   test("formats_a_run_in_a_format_the_engine_does_not_know_is_unsupported_not_modified", async () => {
-    await copyRuns("v1");
-    const id = V1_RUNS[0] as string;
+    await copyRuns("v3", V2_RUN);
+    const id = V2_RUN;
     await writeState(id, { ...(await readState(id)), v: 99 });
     const error = await refusal(hostFor().open(id));
     expect(error?.code).toBe("UNSUPPORTED_FORMAT");
@@ -1290,60 +1091,20 @@ describe("every stored format against the current engine", () => {
   });
 
   test("formats_a_state_that_is_not_json_is_modified_not_unsupported", async () => {
-    await copyRuns("v1");
-    const id = V1_RUNS[0] as string;
+    await copyRuns("v3", V2_RUN);
+    const id = V2_RUN;
     await writeFile(statePath(id), "{ not json");
     const error = await refusal(hostFor().open(id));
     expect(error?.code).toBe("STATE_MODIFIED_EXTERNALLY");
   });
 
   test("formats_a_state_without_a_format_version_is_modified_not_unsupported", async () => {
-    await copyRuns("v1");
-    const id = V1_RUNS[0] as string;
+    await copyRuns("v3", V2_RUN);
+    const id = V2_RUN;
     const { v: _v, ...rest } = await readState(id);
     await writeState(id, rest);
     const error = await refusal(hostFor().open(id));
     expect(error?.code).toBe("STATE_MODIFIED_EXTERNALLY");
     expect(error?.message ?? "").toContain("no run-state format version");
-  });
-
-  test("t40_scripts_list_v1_runs_finds_them", async () => {
-    await copyRuns("v1");
-    // both finished: nothing to list
-    expect(await listOpenRuns(root)).toEqual([]);
-    // one running and one paused in format 1, one running in the current format
-    const [running, paused] = V1_RUNS as [string, string];
-    await writeState(running, { ...(await readState(running)), status: "running" });
-    await writeState(paused, { ...(await readState(paused)), status: "paused" });
-    const current = V2_RUN;
-    await copyRuns("v2", current);
-    await writeState(current, { ...(await readState(current)), status: "running" });
-    const found = await listOpenRuns(root);
-    expect(found.map((r) => [r.runId, r.status, r.pipeline])).toEqual([
-      [running, "running", "dev"],
-      [paused, "paused", "dev"],
-    ]);
-    expect(found[0]?.task).toContain("pipeline_docs");
-    expect(await listOpenRuns(root, RECORD_VERSION)).toMatchObject([
-      { runId: current, status: "running" },
-    ]);
-    // a project without runs
-    expect(await listOpenRuns(tmp)).toEqual([]);
-    // and the command itself, on this store
-    const { execFileSync } = await import("node:child_process");
-    const script = resolve(FORMATS, "..", "..", "scripts", "list-v1-runs.mjs");
-    let out = "";
-    let code = 0;
-    try {
-      out = execFileSync("node", [script, root], { encoding: "utf8" });
-    } catch (error) {
-      const failed = error as { status: number; stdout: string };
-      code = failed.status;
-      out = failed.stdout;
-    }
-    expect(code).toBe(1);
-    expect(out).toContain(`${running}  running  dev`);
-    expect(out).toContain(`${paused}  paused  dev`);
-    expect(out).not.toContain(current);
   });
 });

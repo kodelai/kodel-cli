@@ -27,7 +27,13 @@ import type {
 } from "./session";
 import type { StatsData } from "./stats-load";
 import { diffKey } from "./tabs";
-import { type CardSlot, messageOf, type NewTaskInput, type TasksLoad } from "./tasks-load";
+import {
+  type CardSlot,
+  messageOf,
+  type NewTaskInput,
+  type PublishedTask,
+  type TasksLoad,
+} from "./tasks-load";
 import { createRefresh, createTasksRefresh } from "./tasks-refresh";
 import {
   cleanComment,
@@ -167,6 +173,10 @@ export interface TuiOptions {
   addTaskComment?: (key: string, text: string) => Promise<void>;
   /** Creates a task from the form opened with `n`. A person's act, never an agent's: the other write of the task screens. */
   createTask?: (input: NewTaskInput) => Promise<{ key: string }>;
+  /** Publishes a task to another task source (`kodel task publish`); the page's "Publish to", a person's act. */
+  publishTask?: (key: string, to: string) => Promise<PublishedTask>;
+  /** A person's approval of a task (`kodel task approve`), from the window only. */
+  approveTask?: (key: string, seen: string) => Promise<void>;
   /** `s` on a task: the preflight and the pipelines that load; nothing is made. */
   prepareStart?: (key: string) => Promise<StartCheck>;
   /** The person confirmed a start: a run for the task, then a background agent for the run. A person's act, never an agent's. */

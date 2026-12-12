@@ -98,10 +98,10 @@ describe("fhxb a codex sdk session in a real holder", () => {
       const read = () =>
         JSON.parse(readFileSync(join(dir, "agent.json"), "utf8")) as Record<string, unknown>;
       await eventually(() => (read().session !== undefined ? true : undefined));
-      expect(read()).toEqual({ v: 1, engine: "codex", session: THREAD, source: "observed" });
+      expect(read()).toEqual({ v: 2, engine: "codex", session: THREAD, source: "observed" });
       const golden = JSON.parse(
         readFileSync(
-          join(import.meta.dir, "../../../fixtures/session-formats/v1/agent-observed.json"),
+          join(import.meta.dir, "../../../fixtures/session-formats/v2/agent-observed.json"),
           "utf8",
         ),
       ) as Record<string, unknown>;

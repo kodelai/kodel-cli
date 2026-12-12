@@ -195,7 +195,7 @@ const start = (
   };
   world.done = runHolder({
     input: {
-      v: 1,
+      v: 2,
       dir,
       argv: ["sh", "-c", "exit 0"],
       cwd: dir,
@@ -223,7 +223,7 @@ const start = (
 
 const status = () => readStatus(dir) as Exclude<ReturnType<typeof readStatus>, string>;
 /** The record `kodel agent stop` leaves before it signals anything. */
-const STOP_RECORD = JSON.stringify({ v: 1, by: "stop", at: 1 });
+const STOP_RECORD = JSON.stringify({ v: 2, by: "stop", at: 1, epoch: 1 });
 
 /**
  * Opens files until one of them gets the number `wanted`: a new file takes the lowest free number, which is the one
@@ -712,7 +712,7 @@ describe("pty holder, fake terminal", () => {
     writeFileSync(
       join(dir, "status.json"),
       encodeRecord("status", {
-        v: 1,
+        v: 2,
         state: "lost",
         by: "reader",
         reason: "no_status",
@@ -1451,7 +1451,7 @@ describe("pty holder, the socket is gone on every way out", () => {
           writeFileSync(
             join(dir, "status.json"),
             encodeRecord("status", {
-              v: 1,
+              v: 2,
               state: "lost",
               by: "reader",
               reason: "no_status",

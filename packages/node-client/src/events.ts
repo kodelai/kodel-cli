@@ -2,7 +2,8 @@
  * Server-sent events read over `fetch`, for a client that has to send a header the browser's `EventSource`
  * cannot (a device token). It keeps to what an `EventSource` does where the screens rely on it: named events and
  * unnamed ones (`message`), `open` and `error`, a reconnect after the stream ends with the last event id, and no
- * reconnect after an answer that is not a stream (a revoked token is not asked again and again).
+ * reconnect after an answer that is not a stream (a revoked token is not asked again and again), save a proxy's
+ * 502-504 while the node restarts.
  */
 
 export interface EventHandlers {
@@ -21,6 +22,8 @@ export interface EventStream {
 export const DEFAULT_RETRY_MS = 3_000;
 /** The shortest wait before a reconnect, whatever `retry:` says: a stream that ends at once is not asked again in a loop. */
 export const MIN_RETRY_MS = 500;
+/** The longest wait before a stream is asked again after the node's proxy said it is not there. */
+export const MAX_RETRY_MS = 30_000;
 
 export interface ParsedEvent {
   event: string;
@@ -105,6 +108,8 @@ export function fetchEvents(
   let abort: AbortController | undefined;
   let lastId: string | undefined;
   let retry = DEFAULT_RETRY_MS;
+  /** The wait after a proxy's 502-504, doubled each time, until a stream opens again. */
+  let backoff: number | undefined;
 
   // A listener's fault is the listener's: as with an `EventSource`, it does not end the stream. Only a name the
   // caller gave is looked up, never one of the object's inherited members.
@@ -132,8 +137,14 @@ export function fetchEvents(
     const type = res.headers.get("content-type") ?? "";
     if (!res.ok || !type.startsWith("text/event-stream") || res.body === null) {
       await res.body?.cancel().catch(() => undefined);
+      // A proxy in front of the node answers 502-504 while the node restarts: that is asked again, slower each time.
+      if (res.status >= 502 && res.status <= 504) {
+        backoff = Math.min((backoff ?? retry) * 2, MAX_RETRY_MS);
+        return "again";
+      }
       return "stop";
     }
+    backoff = undefined;
     handlers.open?.();
     const parser = new EventParser();
     const decoder = new TextDecoder();
@@ -162,7 +173,7 @@ export function fetchEvents(
       if (closed) return;
       handlers.error?.();
       if (next === "stop") return;
-      await wait(retry);
+      await wait(backoff ?? retry);
     }
   })();
 

@@ -235,12 +235,15 @@ describe("fhxb the launcher starts an sdk worker", () => {
       mcpServers: { kodel: { command: string; args: string[]; env?: Record<string, string> } };
     };
     const server = config.mcpServers.kodel;
-    expect(server.args.slice(-5)).toEqual([
+    expect(server.args.slice(-8)).toEqual([
       "mcp",
       "--role",
       "worker",
       "--no-decisions",
       "--no-wait-hint",
+      "--decide-in-window",
+      "--run",
+      RUN,
     ]);
     // The worker may not run `kodel wait` itself: its holder watches the run for it.
     const denied = argv[argv.indexOf("--disallowedTools") + 1] ?? "";
@@ -285,6 +288,11 @@ describe("fhxb the launcher starts an sdk worker", () => {
       expect(waiting).toContain('"waiting"');
       expect(waiting).not.toContain("kodel wait");
       expect(waiting).not.toContain(" wait ");
+      // Its person decides in the window: the agent points at the gate's buttons, never at the command.
+      const said = (JSON.parse(waiting) as { waiting: { tell_the_person: string } }).waiting
+        .tell_the_person;
+      expect(said).toContain("Send back or Approve on the gate in the window");
+      expect(said).not.toContain("the command in `how_to_decide`");
     } finally {
       await client.close();
     }
@@ -402,6 +410,116 @@ describe("fhxb which mode a resume takes", () => {
   });
 });
 
+/** The scripted adapter with a send that an idle session takes and a busy one refuses (the host's turn). */
+class TurnAdapter extends NamedAdapter {
+  readonly sent: { id: string; text: string; host?: boolean }[] = [];
+  busy = false;
+  async send(id: string, text: string, opts: { host?: boolean } = {}) {
+    if (opts.host === true && this.busy) return { bytes: 0 };
+    this.sent.push({ id, text, ...(opts.host === true ? { host: true } : {}) });
+    return { bytes: text.length };
+  }
+}
+
+describe("v13 the launcher starts an agent the host drives one step at a time", () => {
+  test("v13_an_agent_the_host_drives_has_no_watcher_and_says_so_in_its_record", async () => {
+    const adapter = new TurnAdapter();
+    const launcher = createSessionWorkerLauncher(deps(adapter));
+    await launcher.start({ runId: RUN, workdir: WORKTREE, title: "Add a flag", driver: "host" });
+    const spec = adapter.specs[0] as SessionSpec;
+    expect(validateSpec(spec)).toBeUndefined();
+    expect(spec.sdk?.wake).toBeUndefined();
+    expect(spec.agent).toEqual({ engine: "claude", session: UUID, driver: "host" });
+    expect(spec.sdk?.prompt).toContain("Kodel drives this run one step at a time");
+    // Its server ends a turn at each completion.
+    const argv = spec.argv ?? [];
+    const config = argv[argv.indexOf("--mcp-config") + 1] ?? "";
+    expect(config).toContain("--host-drives");
+    const status = (await launcher.statuses([RUN])).get(RUN);
+    expect(status?.hostDriven).toBe(true);
+  });
+
+  test("v13_the_host_gives_its_agent_a_turn_only_when_it_is_idle", async () => {
+    const adapter = new TurnAdapter();
+    const launcher = createSessionWorkerLauncher(deps(adapter));
+    await launcher.start({ runId: RUN, workdir: WORKTREE, title: "t", driver: "host" });
+    const id = adapter.only().id;
+    adapter.busy = true;
+    expect(await launcher.turn?.(RUN, "step b")).toBe(false);
+    adapter.busy = false;
+    expect(await launcher.turn?.(RUN, "step b")).toBe(true);
+    expect(adapter.sent).toEqual([{ id, text: "step b", host: true }]);
+  });
+
+  test("v13_an_agent_that_drives_its_run_itself_is_never_given_a_turn", async () => {
+    const adapter = new TurnAdapter();
+    const launcher = createSessionWorkerLauncher(deps(adapter));
+    await launcher.start({ runId: RUN, workdir: WORKTREE, title: "t" });
+    expect(adapter.specs[0]?.sdk?.wake).toBeDefined();
+    await expect(launcher.turn?.(RUN, "step b") ?? Promise.resolve()).rejects.toThrow(
+      "drives its run itself",
+    );
+    expect(adapter.sent).toEqual([]);
+  });
+
+  test("v13_a_terminal_agent_drives_its_run_itself_whatever_the_host_asks", async () => {
+    const adapter = new TurnAdapter();
+    const launcher = createSessionWorkerLauncher(deps(adapter, { worker: "terminal" }));
+    await launcher.start({ runId: RUN, workdir: WORKTREE, title: "t", driver: "host" });
+    expect(adapter.specs[0]?.agent?.driver).toBeUndefined();
+  });
+
+  test("v13_a_resume_of_an_agent_the_host_drove_stays_the_hosts_to_drive", async () => {
+    const adapter = new TurnAdapter();
+    const launcher = createSessionWorkerLauncher(deps(adapter));
+    await launcher.start({ runId: RUN, workdir: WORKTREE, title: "t", driver: "host" });
+    const first = adapter.only();
+    await launcher.stop(RUN);
+    expect(first.status.state).toBe("killed");
+    await launcher.resume(input);
+    const resumed = adapter.specs[1];
+    expect(resumed?.agent).toEqual({
+      engine: "claude",
+      session: UUID,
+      resumes: first.id,
+      driver: "host",
+    });
+    expect(resumed?.sdk?.wake).toBeUndefined();
+  });
+
+  test("t_gate_question_a_session_that_ended_at_a_gate_is_continued_for_the_question", async () => {
+    // The scripted adapter takes a name over as the real one does (`takeName`).
+    const adapter = new ScriptedSessionAdapter();
+    const launcher = createSessionWorkerLauncher(deps(adapter));
+    await launcher.start({ runId: RUN, workdir: WORKTREE, title: "t", driver: "host" });
+    const first = adapter.only();
+    // A live agent is asked in its own session, never continued beside it.
+    await expect(
+      launcher.ask?.({ runId: RUN, workdir: WORKTREE, text: "q", shown: "q", via: "web" }) ??
+        Promise.resolve(),
+    ).rejects.toThrow("is alive");
+    // It ended at the gate (the holder's end, not a person's stop).
+    first.status = { state: "exited", exitCode: 0 };
+    await launcher.ask?.({
+      runId: RUN,
+      workdir: WORKTREE,
+      text: "Kodel run …: the person's question. Why?",
+      shown: "Why?",
+      via: "web",
+    });
+    const asked = adapter.specs[1] as SessionSpec;
+    expect(validateSpec(asked)).toBeUndefined();
+    // The same name, the same conversation, the question as a person's first turn, and still the host's to drive.
+    expect(asked.name).toBe(first.name);
+    expect(asked.sdk?.resume).toBe(UUID);
+    expect(asked.sdk?.person_first).toBe(true);
+    expect(asked.sdk?.personText).toBe("Why?");
+    expect(asked.sdk?.prompt).toContain("the person's question. Why?");
+    expect(asked.agent).toMatchObject({ engine: "claude", resumes: first.id, driver: "host" });
+    expect(asked.startedBy).toEqual({ by: "person", via: "web" });
+  });
+});
+
 /** The records of one sdk worker as the launcher reads them. */
 const sdkEntry = (over: Partial<SessionListEntry["status"]> = {}): SessionListEntry => ({
   id: "a_000000001_fake",
@@ -413,19 +531,50 @@ const sdkEntry = (over: Partial<SessionListEntry["status"]> = {}): SessionListEn
 
 const NOW = 10_000_000;
 const gateWaiting = [
-  { v: 2, seq: 1, ts: 1_000, event: "run_started" },
-  { v: 2, seq: 2, ts: 2_000, event: "node_entered", node: "plan" },
-  { v: 2, seq: 3, ts: 4_000, event: "gate_waiting", node: "g" },
+  {
+    v: 3,
+    id: "00000000-0000-7000-8000-000000000000",
+    epoch: 1,
+    seq: 1,
+    ts: 1_000,
+    event: "run_started",
+  },
+  {
+    v: 3,
+    id: "00000000-0000-7000-8000-000000000000",
+    epoch: 1,
+    seq: 2,
+    ts: 2_000,
+    event: "node_entered",
+    node: "plan",
+  },
+  {
+    v: 3,
+    id: "00000000-0000-7000-8000-000000000000",
+    epoch: 1,
+    seq: 3,
+    ts: 4_000,
+    event: "gate_waiting",
+    node: "g",
+  },
 ] as const;
 const gateDecided = [
   ...gateWaiting,
-  { v: 2, seq: 4, ts: 5_000, event: "gate_decided", node: "g", decision: "approved" },
+  {
+    v: 3,
+    id: "00000000-0000-7000-8000-000000000000",
+    epoch: 1,
+    seq: 4,
+    ts: 5_000,
+    event: "gate_decided",
+    node: "g",
+    decision: "approved",
+  },
 ] as const;
 
 const serveInput = (runs: ServeRunView[]): ServeInput => ({
   now: NOW,
   rules: {
-    enabled: true,
     max_workers: 1,
     max_runs: 2,
     stalled_after_s: 1800,
@@ -547,5 +696,81 @@ describe("fhxb t44 the serve rule and an sdk worker", () => {
     const answers = await Promise.allSettled([tui.resume(resumeInput), daemon.resume(resumeInput)]);
     expect(answers.filter((a) => a.status === "fulfilled")).toHaveLength(1);
     expect(adapter.specs.filter((s) => s.mode === "sdk")).toHaveLength(2);
+  });
+});
+
+describe("TASK-M4CA the launcher and the sandbox", () => {
+  const disk = async () => ({ mode: "disk" as const, read_paths: [], write_paths: [] });
+
+  test("m4ca_launcher_hands_the_holder_the_server_and_the_sandbox", async () => {
+    const base = mkdtempSync(join(tmpdir(), "m4ca-launch-"));
+    mkdirSync(join(base, "engines", "claude"), { recursive: true });
+    writeFileSync(join(base, "engines", "claude", "oauth-token"), "m4ca-token-0123456789\n");
+    const adapter = new ScriptedSessionAdapter();
+    const launcher = createSessionWorkerLauncher(
+      deps(adapter, { worker: "sdk" }, { stateBase: base, sandbox: disk }),
+    );
+    await launcher.start({ runId: RUN, workdir: WORKTREE, title: "Add a flag" });
+    const spec = adapter.specs[0] as SessionSpec;
+    expect(validateSpec(spec)).toBeUndefined();
+    // kodel's server is the holder's to run, never in the engine's argv as a command of its own.
+    expect(spec.sdk?.mcp?.argv.slice(0, 4)).toEqual([
+      "/usr/local/bin/node",
+      "/opt/kodel/dist/kodel.js",
+      "--root",
+      "/proj",
+    ]);
+    expect(spec.sdk?.mcp?.argv).toContain("worker");
+    expect(spec.sandbox).toEqual({
+      settings: { mode: "disk", read_paths: [], write_paths: [] },
+      stateBase: base,
+      area: WORKTREE,
+      homeDir: "/home/u",
+    });
+    // The token of the sandbox's sign-in reaches the engine in its environment, never its argv.
+    expect(spec.env?.CLAUDE_CODE_OAUTH_TOKEN).toBe("m4ca-token-0123456789");
+    expect(JSON.stringify(spec.argv)).not.toContain("m4ca-token");
+    rmSync(base, { recursive: true, force: true });
+  });
+
+  test("m4ca_launcher_refuses_an_engine_not_signed_in_for_the_sandbox", async () => {
+    const base = mkdtempSync(join(tmpdir(), "m4ca-launch-"));
+    const adapter = new ScriptedSessionAdapter();
+    const launcher = createSessionWorkerLauncher(
+      deps(adapter, { worker: "sdk" }, { stateBase: base, sandbox: disk }),
+    );
+    await expect(
+      launcher.start({ runId: RUN, workdir: WORKTREE, title: "Add a flag" }),
+    ).rejects.toThrow(/kodel agent login claude/);
+    expect(adapter.specs).toHaveLength(0);
+    rmSync(base, { recursive: true, force: true });
+  });
+
+  test("m4ca_launcher_refuses_a_print_worker_under_the_sandbox", async () => {
+    const adapter = new ScriptedSessionAdapter();
+    const launcher = createSessionWorkerLauncher(
+      deps(adapter, { worker: "print" }, { sandbox: disk }),
+    );
+    await expect(
+      launcher.start({ runId: RUN, workdir: WORKTREE, title: "Add a flag" }),
+    ).rejects.toThrow(/runs sdk agents only/);
+    expect(adapter.specs).toHaveLength(0);
+  });
+
+  test("m4ca_launcher_with_sandbox_none_still_serves_kodel_from_the_holder", async () => {
+    const adapter = new ScriptedSessionAdapter();
+    const launcher = createSessionWorkerLauncher(
+      deps(
+        adapter,
+        { worker: "sdk" },
+        {
+          sandbox: async () => ({ mode: "none" as const, read_paths: [], write_paths: [] }),
+        },
+      ),
+    );
+    await launcher.start({ runId: RUN, workdir: WORKTREE, title: "Add a flag" });
+    const spec = adapter.specs[0] as SessionSpec;
+    expect(spec.sandbox).toBeUndefined();
+    expect(spec.sdk?.mcp).toBeDefined();
   });
 });

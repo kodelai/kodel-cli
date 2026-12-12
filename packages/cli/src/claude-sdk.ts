@@ -24,10 +24,16 @@ import {
   type EngineReady,
   type EngineSession,
   type EngineStart,
+  MCP_TOKEN_ENV,
   type PermissionRequest,
   spawnEngine,
 } from "@kodel-ai/local";
-import { type SdkCapabilities, sdkCapabilities } from "@kodel-ai/pipeline-core";
+import {
+  type Effort,
+  type ModelChoice,
+  type SdkCapabilities,
+  sdkCapabilities,
+} from "@kodel-ai/pipeline-core";
 import { type ClaudeItem, parseClaudeLine, toolArgument } from "./claude-stream";
 
 export const CLAUDE_ENGINE = "claude";
@@ -39,6 +45,10 @@ export const CLAUDE_ENGINE = "claude";
 export const CLAUDE_CAPABILITIES: SdkCapabilities = sdkCapabilities({
   interrupt: true,
   usageLimits: true,
+  // `set_model`, a control request of the protocol: the model of the turns from the next one on.
+  setModel: true,
+  // `apply_flag_settings` with `effortLevel` (claude 2.1.335 answers it with success): the effort from the next turn.
+  setEffort: true,
   nativeAttach: "sequential",
 });
 
@@ -102,6 +112,26 @@ export const claudeControlRequest = (
   type: "control_request",
   request_id: requestId,
   request: { subtype },
+});
+
+/** The control request that sets the model of the next turns. */
+export const claudeSetModelRequest = (
+  requestId: string,
+  model: string,
+): Record<string, unknown> => ({
+  type: "control_request",
+  request_id: requestId,
+  request: { subtype: "set_model", model },
+});
+
+/** The control request that sets the effort of the next turns, as a flag setting of the session. */
+export const claudeSetEffortRequest = (
+  requestId: string,
+  effort: Effort,
+): Record<string, unknown> => ({
+  type: "control_request",
+  request_id: requestId,
+  request: { subtype: "apply_flag_settings", settings: { effortLevel: effort } },
 });
 
 /** The answer to a question of claude's: a refusal. */
@@ -237,6 +267,7 @@ export class ClaudeStreamReader {
           status,
           ...(cost === undefined ? {} : { cost: { usd: cost } }),
           ...(item.tokens === undefined ? {} : { tokens: item.tokens }),
+          ...(item.context === undefined ? {} : { context: item.context }),
         });
         return;
       }
@@ -278,6 +309,20 @@ export class ClaudeStreamReader {
         sink.unknown(item.why);
         return;
       case "init":
+        // Every turn of claude begins with it; one that begins while kodel gave it nothing is claude's own.
+        sink.event({ type: "turn.begun" });
+        return;
+      case "task":
+        sink.event({
+          type: "task.started",
+          task: item.task,
+          kind: item.taskKind,
+          ...(item.description === undefined ? {} : { description: item.description }),
+        });
+        return;
+      case "task_end":
+        sink.event({ type: "task.completed", task: item.task, status: item.status });
+        return;
       case "quiet":
         return;
     }
@@ -340,7 +385,11 @@ export class ClaudeSdkAdapter implements EngineAdapter {
     if (conversation === undefined) {
       throw new Error("claude is started with the id of its conversation (new or continued)");
     }
-    const child: ChildProcess = await spawnEngine(request, ["pipe", "pipe", "pipe"]);
+    const child: ChildProcess = await spawnEngine(claudeOverHttp(request), [
+      "pipe",
+      "pipe",
+      "pipe",
+    ]);
     const { stdin, stdout, stderr } = child;
     if (stdin === null || stdout === null || stderr === null) {
       child.kill("SIGKILL");
@@ -355,7 +404,7 @@ export class ClaudeSdkAdapter implements EngineAdapter {
     // A pipe that closes under a write is claude going: its exit says so.
     stdin.on("error", () => {});
 
-    let settle: ((version?: string) => void) | undefined;
+    let settle: ((version?: string, models?: ModelChoice[]) => void) | undefined;
     let fail: ((error: Error) => void) | undefined;
     const initializeId = `kodel-${++requests}`;
     const reader = new ClaudeStreamReader(
@@ -368,7 +417,7 @@ export class ClaudeSdkAdapter implements EngineAdapter {
         unknown: (why) => listener.unknown(why),
         respond: write,
         answered: (item) => {
-          if (item.requestId === initializeId) settle?.(item.version);
+          if (item.requestId === initializeId) settle?.(item.version, item.models);
         },
       },
       { resumed: request.resume !== undefined },
@@ -400,13 +449,14 @@ export class ClaudeSdkAdapter implements EngineAdapter {
     // The SDK's first request: claude answers it with its version. One that does not answer is let go.
     const ready = new Promise<EngineReady>((resolve, reject) => {
       const timer = setTimeout(() => settle?.(), this.options.initializeMs ?? CLAUDE_INITIALIZE_MS);
-      settle = (version) => {
+      settle = (version, models) => {
         settle = undefined;
         fail = undefined;
         clearTimeout(timer);
         resolve({
           nativeId: conversation,
           ...(version === undefined ? {} : { engineVersion: version }),
+          ...(models === undefined || models.length === 0 ? {} : { models }),
         });
       };
       fail = (error) => {
@@ -426,6 +476,8 @@ export class ClaudeSdkAdapter implements EngineAdapter {
         reader.interrupting();
         write(claudeControlRequest(`kodel-${++requests}`, "interrupt"));
       },
+      setModel: (model) => write(claudeSetModelRequest(`kodel-${++requests}`, model)),
+      setEffort: (effort) => write(claudeSetEffortRequest(`kodel-${++requests}`, effort)),
       end: () => {
         if (!stdin.destroyed && !stdin.writableEnded) stdin.end();
       },
@@ -457,6 +509,8 @@ export interface StreamReplay {
   steered?: number;
   /** What made the adapter end the session (opencode: its rules or servers changed from outside kodel). */
   failed?: string[];
+  /** The models the engine listed in its answers (claude: to `initialize`), which a change of the model picks from. */
+  models?: number;
 }
 
 /**
@@ -499,6 +553,10 @@ export function replayClaudeStream(
     const sent = sentOf(line);
     if (sent === undefined) {
       reader.line(line);
+      const { item } = parseClaudeLine(line);
+      if (item.kind === "response" && item.models !== undefined) {
+        out.models = (out.models ?? 0) + item.models.length;
+      }
       continue;
     }
     const request = sent.request as { subtype?: unknown } | undefined;
@@ -522,3 +580,27 @@ const sentOf = (line: string): Record<string, unknown> | undefined => {
     return undefined;
   }
 };
+
+/**
+ * The start with kodel's server served by the holder (TASK-M4CA): `--mcp-config` names the HTTP endpoint, and the
+ * token is read from the environment by claude's own expansion, never written into the argv.
+ */
+export function claudeOverHttp(request: EngineStart): EngineStart {
+  if (request.mcp === undefined) return request;
+  const at = request.argv.indexOf("--mcp-config");
+  if (at < 0 || at + 1 >= request.argv.length) {
+    throw new Error("claude's argv has no --mcp-config to point at kodel's server");
+  }
+  const config = JSON.stringify({
+    mcpServers: {
+      kodel: {
+        type: "http",
+        url: request.mcp.url,
+        headers: { Authorization: `Bearer \${${MCP_TOKEN_ENV}}` },
+      },
+    },
+  });
+  const argv = [...request.argv];
+  argv[at + 1] = config;
+  return { ...request, argv, env: { ...request.env, [MCP_TOKEN_ENV]: request.mcp.token } };
+}

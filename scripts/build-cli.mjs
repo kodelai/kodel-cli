@@ -1,6 +1,14 @@
 // Builds the CLI bundles and stamps the commit into them, so a run can say which build served it.
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  cpSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -77,7 +85,11 @@ const web = (() => {
   }
 }
 
-for (const [entry, out, extra] of [["src/hook-bin.ts", "dist/kodel-hook.js", []]]) {
+for (const [entry, out, extra] of [
+  ["src/hook-bin.ts", "dist/kodel-hook.js", []],
+  // The process a plugin runs in: Node only, no Kodel code in it (TASK-PC62).
+  ["src/plugin-host.ts", "dist/kodel-plugin-host.js", []],
+]) {
   const built = spawnSync(
     "bun",
     [
@@ -100,4 +112,31 @@ for (const [entry, out, extra] of [["src/hook-bin.ts", "dist/kodel-hook.js", []]
   );
   if (built.status !== 0) process.exit(built.status ?? 1);
   chmodSync(join(cli, out), 0o755);
+}
+
+// The plugins bundled with kodel (`from: builtin:<name>`) run from beside `kodel.js`, as they are in the repository:
+// a plugin is its folder, and its tree is what the node reads and runs.
+{
+  const from = join(cli, "..", "..", "plugins");
+  const to = join(cli, "dist", "plugins");
+  rmSync(to, { recursive: true, force: true });
+  for (const name of readdirSync(from)) {
+    cpSync(join(from, name), join(to, name), { recursive: true });
+    // Node strips no types under node_modules, where npm puts kodel: an entry in TypeScript would fail to load there,
+    // so the shipped copy runs JavaScript (the plugin is erasable TypeScript with no imports at run time).
+    const manifestFile = join(to, name, "kodel-plugin.json");
+    const manifest = JSON.parse(readFileSync(manifestFile, "utf8"));
+    if (typeof manifest.entry === "string" && manifest.entry.endsWith(".ts")) {
+      const ts = join(to, name, manifest.entry);
+      const js = `${manifest.entry.slice(0, -".ts".length)}.js`;
+      const built = spawnSync(
+        "bun",
+        ["build", ts, "--no-bundle", "--target", "node", "--outfile", join(to, name, js)],
+        { cwd: cli, stdio: "inherit" },
+      );
+      if (built.status !== 0) process.exit(built.status ?? 1);
+      rmSync(ts);
+      writeFileSync(manifestFile, `${JSON.stringify({ ...manifest, entry: js }, null, 2)}\n`);
+    }
+  }
 }

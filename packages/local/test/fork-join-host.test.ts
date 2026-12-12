@@ -17,6 +17,7 @@ import {
   RECORD_VERSION,
   type RunState,
 } from "@kodel-ai/pipeline-core";
+import { DEFAULT_AGENT_LIMITS, defaultProjectSettings } from "@kodel-ai/pipeline-core/node";
 import {
   hashSource,
   LocalHost,
@@ -24,7 +25,18 @@ import {
   type LocalRun,
   loadConfig,
   META_VERSION,
+  projectHome,
+  writeProjectSettings,
 } from "../src";
+
+/** `agents.max_parallel` is the person's setting at the host: the project's settings under the test's state base. */
+async function hostMaxParallel(root: string, max: number): Promise<void> {
+  const defaults = defaultProjectSettings();
+  await writeProjectSettings(await projectHome(root), {
+    ...defaults,
+    agents: { ...defaults.agents, max_parallel: max },
+  });
+}
 
 let dir: string;
 beforeEach(async () => {
@@ -94,12 +106,12 @@ describe("t40 forks on the host", () => {
     expect(state.nodes.merge?.lastFailures?.[0]?.reason).toContain("[REDACTED");
     expect(state.forks?.f1?.arrived.b?.failure?.reason).toContain("[REDACTED");
 
-    // the state and every journal record carry run-state format 2; meta keeps its own version
+    // the state and every journal record carry run-state format 3; meta keeps its own version
     expect(state.v).toBe(RECORD_VERSION);
     expect(journal.every((r) => r.v === RECORD_VERSION)).toBe(true);
     const meta = JSON.parse(await readFile(join(runDir(run.runId), "meta.json"), "utf8"));
     expect(meta.v).toBe(META_VERSION);
-    expect(RECORD_VERSION).toBe(2);
+    expect(RECORD_VERSION).toBe(3);
   });
 
   test("t40_journal_and_state_carry_v2_other_records_keep_theirs", async () => {
@@ -111,7 +123,7 @@ describe("t40 forks on the host", () => {
     await run.waitForRest(10_000);
     expect((await run.state()).status).toBe("completed");
     const state = JSON.parse(await readFile(join(runDir(run.runId), "state.json"), "utf8"));
-    expect(state.v).toBe(2);
+    expect(state.v).toBe(3);
     const journal = (await readFile(join(runDir(run.runId), "journal.jsonl"), "utf8"))
       .trimEnd()
       .split("\n")
@@ -123,7 +135,7 @@ describe("t40 forks on the host", () => {
             engine?: { record_version: number; meta_version: number };
           },
       );
-    expect(journal.every((r) => r.v === 2)).toBe(true);
+    expect(journal.every((r) => r.v === 3)).toBe(true);
     // the seal and the meta file are their own formats, unchanged by the break
     const seal = JSON.parse(await readFile(join(runDir(run.runId), "seal.json"), "utf8"));
     expect(seal.v).toBe(1);
@@ -398,7 +410,7 @@ describe("t40 claims on the host", () => {
     expect(took.step).toMatchObject({ slug: "a", attempt: 1, prompt: "do a" });
     const state = await run.state();
     expect(state.nodes.a?.claim).toMatchObject({
-      token: hashSource(took.claim_token),
+      tokenHash: hashSource(took.claim_token),
       by: `w-${hashSource(took.claim_token).slice(0, 8)}`,
     });
     // the token itself is written nowhere: not in the state, the journal or any other file of the run
@@ -608,6 +620,7 @@ describe("t40 claims on the host", () => {
     let now = 1_000_000;
     const { run } = await openAgents(() => now);
     await config("agents:\n  subagents: yes\n  max_parallel: 1\n  claim_ttl_s: 60\n");
+    await hostMaxParallel(dir, 1);
     const answer = await run.nextStep({ serve: {} });
     if (!("node" in answer)) throw new Error("expected a node");
     expect(answer.node.execution?.mode).toBe("parallel");
@@ -621,6 +634,7 @@ describe("t40 claims on the host", () => {
     const other = await run.takeStep({ node: "a" });
     expect(other.status).toBe("claimed");
     await config("agents:\n  subagents: no\n");
+    await hostMaxParallel(dir, DEFAULT_AGENT_LIMITS.max_parallel);
     const sequential = await run.nextStep({ serve: {}, subagents: { can: true } });
     if (!("node" in sequential)) throw new Error("expected a node");
     expect(sequential.node.execution?.mode).toBe("sequential");
@@ -629,6 +643,7 @@ describe("t40 claims on the host", () => {
   test("t40_take_none_answers_as_to_a_worker", async () => {
     const { h, run } = await openAgents();
     await config("agents:\n  subagents: yes\n  max_parallel: 1\n");
+    await hostMaxParallel(dir, 1);
     const took = await run.takeStep({ node: "a" });
     expect(took.status).toBe("claimed");
     // b is free but the cap is reached: nothing to take, and the answer is a worker's, not the
@@ -645,6 +660,7 @@ describe("t40 claims on the host", () => {
     let now = 1_000_000;
     const { run } = await openAgents(() => now);
     await config("agents:\n  subagents: yes\n  max_parallel: 2\n");
+    await hostMaxParallel(dir, 2);
     expect((await run.takeStep({ node: "a", token: "T" })).status).toBe("claimed");
     expect((await run.takeStep({ node: "b", token: "T" })).status).toBe("claimed");
     now += 1_000;

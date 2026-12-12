@@ -50,8 +50,8 @@ describe("jegn the retired commands", () => {
       });
     }
     expect(found).toEqual([]);
-    // The tools changed only their words: the contract keeps its version.
-    expect(CONTRACT_VERSION).toBe(9);
+    // The tools changed only their words here: the contract keeps its version (10: the session tools).
+    expect(CONTRACT_VERSION).toBe(17);
   });
 });
 

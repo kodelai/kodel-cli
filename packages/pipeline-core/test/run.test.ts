@@ -678,7 +678,7 @@ describe("finishing", () => {
     h.send(approve("plan-approval"));
     h.send(approve("manual-test"));
     expect(h.journal.map((j) => j.seq)).toEqual(h.journal.map((_, i) => i + 1));
-    expect(h.journal.every((j) => j.v === 2)).toBe(true);
+    expect(h.journal.every((j) => j.v === 3)).toBe(true);
   });
 });
 

@@ -4,7 +4,7 @@
  * node's manager server (`kodel mcp --role manager --node --session-required`), and every tool it can call is
  * named in the allow list (`mcp__kodel__<tool>`). The program that runs it is the same `claude` of the worker.
  */
-import { MANAGER_NODE_RULES } from "@kodel-ai/pipeline-core";
+import { type Effort, MANAGER_NODE_RULES } from "@kodel-ai/pipeline-core";
 import type { ProfileWorkerArgv } from "./agent-profiles";
 import { sdkWorkerArgv, WORKER_DENIED, workerArgvProblem } from "./claude-worker";
 
@@ -58,6 +58,7 @@ export interface ManagerArgvInput {
   sessionId?: string;
   resume?: string;
   model?: string;
+  effort?: Effort;
 }
 
 /** The argv of a manager over claude: the sdk worker's argv with no built-in tool at all. */
@@ -71,6 +72,7 @@ export function claudeManagerArgv(input: ManagerArgvInput): string[] {
     ...(input.sessionId === undefined ? {} : { sessionId: input.sessionId }),
     ...(input.resume === undefined ? {} : { resume: input.resume }),
     ...(input.model === undefined ? {} : { model: input.model }),
+    ...(input.effort === undefined ? {} : { effort: input.effort }),
   };
   const argv = sdkWorkerArgv(base);
   // `--tools ""` takes every built-in tool away; the deny list stays as the second layer.

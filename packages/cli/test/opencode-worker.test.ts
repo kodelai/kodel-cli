@@ -170,9 +170,10 @@ describe("fhxb the opencode profile", () => {
         expect(denied).toContainEqual(rule("shell", `${spelling} ${verb}`, "deny"));
       }
     }
-    expect(denied.slice(-3)).toEqual([
+    expect(denied.slice(-4)).toEqual([
       rule("kodel_pipeline_decide_gate", "*", "deny"),
       rule("kodel_pipeline_accept_change", "*", "deny"),
+      rule("kodel_pipeline_answer_question", "*", "deny"),
       rule("kodel_manager_cancel_run", "*", "deny"),
     ]);
     // auto: everything allowed but the same deny list.
@@ -275,10 +276,10 @@ describe("fhxb the opencode profile", () => {
     });
     expect(opencodeModel("gpt-5.4-mini")).toBeUndefined();
 
-    // A profile in the table: offered where the block makes it a worker, never without.
+    // A profile in the table: a worker with no profile (sdk is the default), not where the block says otherwise.
     expect(Object.keys(AGENT_PROFILES)).toContain("opencode");
-    expect(workerEngines({})).toEqual(["claude"]);
-    expect(workerEngines({ opencode: { worker: "sdk" } })).toEqual(["claude", "opencode"]);
+    expect(workerEngines({})).toEqual(["claude", "codex", "opencode"]);
+    expect(workerEngines({ opencode: { worker: "sdk" } })).toEqual(["claude", "codex", "opencode"]);
     expect(profile.attachHint({ name: "kw-r_x", session: "ses_1", workdir: "/w" })).toBe(
       "kw-r_x is driven by kodel over opencode's own protocol (worker: sdk): its own TUI cannot join it now. To take the conversation over: kodel agent stop kw-r_x, then opencode --session ses_1 in /w. kodel agent logs kw-r_x shows what it does",
     );

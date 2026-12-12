@@ -9,6 +9,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
+  AGENT_ACTION_KEYS,
   AGENT_ACTION_TOOLS,
   ATTACHMENT_TOOL_NAMES,
   DECISION_TOOLS,
@@ -78,11 +79,14 @@ const decider: AgentDecider = {
   decideGate: async () => ({ ok: true }),
   acceptChange: async () => ({ ok: true }),
   cancelRun: async () => ({ ok: true }),
+  answerQuestion: async () => ({ ok: true }),
 };
-const BOTH = { gate: true, pipelineChange: true };
+const BOTH = { gate: true, pipelineChange: true, answerQuestion: true };
 /** `manager_cancel_run` (NE3N): a manager's server only, under its key; never one with no role. */
 const CANCEL = "manager_cancel_run";
-const withoutCancel = (names: readonly string[]) => names.filter((n) => n !== CANCEL);
+/** `manager_exec` (TASK-WSPC): a manager's only, under `decisions.agent.exec`, like the cancel. */
+const EXEC = "manager_exec";
+const withoutCancel = (names: readonly string[]) => names.filter((n) => n !== CANCEL && n !== EXEC);
 
 interface Setup {
   role?: ServerRole;
@@ -93,7 +97,10 @@ interface Setup {
   tasks?: TaskAdapterCapabilities;
   taskLink?: "auto" | "ask";
   overrides?: RoleOverrides;
-  /** The host keeps attachments, as the local one does; `false` for a host that keeps none. */
+  /**
+   * The host keeps attachments and reaches a code host, as the local one does; `false` for a host that does
+   * neither.
+   */
   attachments?: boolean;
 }
 
@@ -104,14 +111,18 @@ function surface(setup: Setup) {
   const flags = setup.decisions === true ? { ...BOTH, cancelRun: setup.role === "manager" } : {};
   const taskLink = setup.tasks !== undefined && setup.taskLink !== undefined;
   const attachments = setup.attachments !== false;
-  const keys = setup.keys === true ? { startTask: true, stopAgent: true } : undefined;
+  // As the CLI does: `exec` is on with the others, and only a manager gets its tool.
+  const keys =
+    setup.keys === true
+      ? { startTask: true, stopAgent: true, exec: setup.role === "manager" }
+      : undefined;
   const managerTools = MANAGER_TOOLS.filter((tool) => servedUnderKeys(tool.name, keys));
   const resolved = resolveToolSet({
     ...(setup.role === undefined ? {} : { role: setup.role }),
     ...(setup.overrides === undefined ? {} : { overrides: setup.overrides }),
     readOnly: setup.readOnly === true,
     available: [
-      ...toolsFor({ taskLink, attachments }),
+      ...toolsFor({ taskLink, attachments, code: attachments }),
       ...decisionTools(flags, decider, { lookWith }),
       ...HISTORY_TOOLS,
       ...managerTools,
@@ -126,6 +137,7 @@ function surface(setup: Setup) {
         ...toolsFor({
           taskLink,
           attachments,
+          code: attachments,
           ...(setup.role === undefined ? {} : { role: setup.role }),
           served: only,
         }),
@@ -167,14 +179,23 @@ describe("5m9d the role tables", () => {
         "pipeline_plan",
         "pipeline_docs",
         "pipeline_feedback",
+        "pipeline_ask",
         "pipeline_propose_change",
+        "pipeline_propose_plugin",
         "pipeline_attachment_write",
         "pipeline_attachment_read",
         "pipeline_attachment_list",
+        "pipeline_ci_logs",
+        "pipeline_ci_rerun",
+        "workspace_add_repo",
+        "workspace_open_port",
+        "workspace_list_ports",
+        "workspace_close_port",
         "task_get",
         "task_list",
         "task_schema",
         "task_create",
+        "task_link_run",
       ]),
     );
     expect(sorted(ROLE_TOOLS.manager)).toEqual(
@@ -188,6 +209,7 @@ describe("5m9d the role tables", () => {
         "task_list",
         "task_get",
         "task_update",
+        "task_publish",
         "pipeline_list",
         "pipeline_resolve",
         "pipeline_docs",
@@ -196,6 +218,7 @@ describe("5m9d the role tables", () => {
         "pipeline_attachment_list",
         "pipeline_decide_gate",
         "pipeline_accept_change",
+        "pipeline_answer_question",
         "manager_cancel_run",
         "manager_start_task",
         "manager_stop_agent",
@@ -206,6 +229,20 @@ describe("5m9d the role tables", () => {
         "manager_agents",
         "manager_agent_log",
         "manager_watch",
+        "manager_sessions",
+        "manager_session_log",
+        "manager_session_start",
+        "manager_session_send",
+        "manager_session_stop",
+        "manager_workspaces",
+        "manager_files",
+        "manager_file_read",
+        "manager_file_search",
+        "manager_git_log",
+        "manager_git_diff",
+        "manager_git_show",
+        "manager_run_command",
+        "manager_exec",
       ]),
     );
     const worker = surface({ role: "worker", decisions: true, tasks: FULL, taskLink: "ask" });
@@ -219,27 +256,48 @@ describe("5m9d the role tables", () => {
     expect(manager.served).not.toContain("pipeline_report_result");
   });
 
-  test("wrk_no_mcp_tool_drives_worker_sessions", () => {
-    // A session a person starts by hand from the web page is the person's: no tool starts, stops, writes to or resumes
-    // one. The tools that act on agents are these two, and both work on a run (`manager_stop_agent` stops the agent of
-    // a run by its id); a new one has to be reviewed against the sessions of the web page first.
-    expect([...AGENT_ACTION_TOOLS].sort()).toEqual(["manager_start_task", "manager_stop_agent"]);
+  test("w6wy_session_tools_are_the_managers_under_the_existing_keys", () => {
+    // A session a person starts by hand is driven by a manager only under the keys of the runs' agents: start and send
+    // under `start_task`, stop under `stop_agent`. No new key, and no tool resumes one.
+    expect({ ...AGENT_ACTION_KEYS }).toEqual({
+      manager_start_task: "start_task",
+      manager_stop_agent: "stop_agent",
+      manager_session_start: "start_task",
+      manager_session_send: "start_task",
+      manager_session_stop: "stop_agent",
+      manager_exec: "exec",
+    });
     const named = KNOWN_TOOL_NAMES.filter((name) => /worker|session|kx/i.test(name));
-    expect(named).toEqual([]);
-    // the worker role, which the agent of such a session has, serves nothing that decides or acts for the person
-    for (const tool of [...DECISION_TOOLS, ...AGENT_ACTION_TOOLS]) {
+    expect(sorted(named)).toEqual(
+      sorted([
+        "manager_sessions",
+        "manager_session_log",
+        "manager_session_start",
+        "manager_session_send",
+        "manager_session_stop",
+      ]),
+    );
+    // the worker role, which the agent of such a session has, serves none of them and nothing that decides or acts
+    for (const tool of [...DECISION_TOOLS, ...AGENT_ACTION_TOOLS, ...named]) {
       expect(ROLE_TOOLS.worker).not.toContain(tool);
     }
+    // the acting ones are served only under their key
+    expect(servedUnderKeys("manager_session_start", { stopAgent: true })).toBe(false);
+    expect(servedUnderKeys("manager_session_send", { startTask: true })).toBe(true);
+    expect(servedUnderKeys("manager_session_stop", { startTask: true })).toBe(false);
+    expect(servedUnderKeys("manager_session_stop", { stopAgent: true })).toBe(true);
+    expect(servedUnderKeys("manager_sessions", undefined)).toBe(true);
   });
 
   test("5m9d_no_role_serves_the_union", () => {
-    const all = surface({ decisions: true, keys: true, tasks: FULL });
+    const all = surface({ decisions: true, keys: true, tasks: FULL, taskLink: "auto" });
     // The union of both roles, but for the cancel: a server with no role may work the run itself.
     expect(sorted(all.served)).toEqual(sorted(withoutCancel(KNOWN_TOOL_NAMES)));
     expect(sorted(all.served)).toEqual(
       sorted(withoutCancel([...new Set([...ROLE_TOOLS.worker, ...ROLE_TOOLS.manager])])),
     );
     expect(all.served).not.toContain(CANCEL);
+    expect(all.served).not.toContain(EXEC);
     // Without tasks and without decisions.agent the tools of both are absent, as before.
     const plain = surface({});
     expect(plain.served.filter((n) => n.startsWith("task_"))).toEqual([]);
@@ -314,7 +372,7 @@ describe("5m9d the role tables", () => {
 
 describe("5m9d the marks", () => {
   const everyTool = (): ToolSpec[] => [
-    ...toolsFor({ taskLink: true, attachments: true }),
+    ...toolsFor({ taskLink: true, attachments: true, code: true }),
     ...decisionTools({ ...BOTH, cancelRun: true }, decider, { lookWith: "manager_inbox" }),
     ...HISTORY_TOOLS,
     ...MANAGER_TOOLS,
@@ -341,9 +399,14 @@ describe("5m9d the marks", () => {
     );
     expect(sorted([...PIPELINE_TOOL_NAMES, ...HISTORY_TOOL_NAMES])).toEqual(
       sorted(
-        [...toolsFor({ attachments: true }), ...decisionTools(BOTH, decider), ...HISTORY_TOOLS].map(
-          (t) => t.name,
-        ),
+        [
+          ...toolsFor({ attachments: true, code: true }),
+          ...decisionTools(BOTH, decider),
+          ...HISTORY_TOOLS,
+        ]
+          .map((t) => t.name)
+          // The agent's tools of its workspace (TASK-WS) are work on the task, not the engine's own tools.
+          .filter((name) => !name.startsWith("workspace_")),
       ),
     );
     for (const name of RUN_CORE) expect(ROLE_TOOLS.worker).toContain(name);
@@ -367,15 +430,29 @@ describe("5m9d the marks", () => {
         "pipeline_report_result",
         "pipeline_complete_step",
         "pipeline_feedback",
+        "pipeline_ask",
         "pipeline_propose_change",
+        "pipeline_propose_plugin",
         "pipeline_decide_gate",
         "pipeline_accept_change",
+        "pipeline_answer_question",
         "manager_cancel_run",
         "pipeline_attachment_write",
+        "pipeline_ci_rerun",
+        "workspace_add_repo",
+        "workspace_open_port",
+        "workspace_close_port",
         "manager_start_task",
         "manager_stop_agent",
+        "manager_session_start",
+        "manager_session_send",
+        "manager_session_stop",
+        "manager_run_command",
+        "manager_exec",
         "task_create",
         "task_update",
+        "task_link_run",
+        "task_publish",
       ]),
     );
   });
@@ -401,7 +478,7 @@ describe("5m9d the marks", () => {
   });
 
   test("5m9d_fingerprint_covers_the_role_and_the_final_set", () => {
-    expect(CONTRACT_VERSION).toBe(9);
+    expect(CONTRACT_VERSION).toBe(17);
     const hash = (setup: Setup, header: { role: ServerRole | "all"; readOnly: boolean }) =>
       createHash("sha256")
         .update(toolsFingerprint(surface(setup).tools, header))
@@ -714,15 +791,20 @@ describe("5m9d the texts", () => {
   test("5m9d_no_role_instructions_match_the_golden_text", () => {
     // The golden files were written from `main` before any edit of this change and are never
     // regenerated here. What differs is listed, and each entry is asserted on its own.
-    const REPLACED: { from: string; to: string; tasks?: boolean }[] = [
+    const REPLACED: { from: string; to: string; tasks?: boolean; file?: string }[] = [
       {
         from: "pipeline_next_step only reads; it never takes a step.",
         to: "pipeline_next_step never takes a step.",
       },
       {
+        // pe1: a pipeline may be kept in the node's folder of the project, and accepted in the window.
+        from: "a person accepts it with a command. Never put a file in .kodel/pipelines yourself and never run that command.",
+        to: "a person accepts it with a command, or in the window of the node. Never write a pipeline file yourself (in .kodel/pipelines, or in the project's folder of the node) and never run that command.",
+      },
+      {
         // T-47: the `engines` block is the person's, said after rule 5.
         from: "is pipeline_propose_change, and a person accepts it.",
-        to: "is pipeline_propose_change, and a person accepts it. The `engines` block of the project config (.kodel/config.yaml) is the person's as well: it says which programs kodel starts as agents, so never add to it or change it. So is the registry of `kodel daemon` (projects.yaml in its state base): it says which projects the node serves and where it starts agents on its own, so never write it, and never run `kodel daemon run` or `kodel project add|rm|serve`. The node also listens on a unix socket (`node.sock`, in the `run` folder of its state base) that signs in whoever opens it as the person: never connect to it, never send it a request, and never run a program or a script that does. The calls of the node's API under `/v1` that list its engines, look at a folder, and add, remove or set up a project (its `check`, `serve` and `settings` calls among them) are the person's commands as well: the socket and these calls are not for you, whatever way you could reach them.",
+        to: "is pipeline_propose_change, and a person accepts it. The `engines` block of the project config (.kodel/config.yaml) is the person's as well: it says which programs kodel starts as agents, so never add to it or change it. So is the registry of `kodel daemon` (projects.yaml in its state base): it says which projects the node serves and where it starts agents on its own, so never write it, and never run `kodel daemon run` or `kodel project add|rm|pause|resume`. The node also listens on a unix socket (`node.sock`, in the `run` folder of its state base) that signs in whoever opens it as the person: never connect to it, never send it a request, and never run a program or a script that does. The calls of the node's API under `/v1` that list its engines, look at a folder, and add, remove or set up a project (its `check`, `settings` and `autostart` calls among them) are the person's commands as well: the socket and these calls are not for you, whatever way you could reach them.",
       },
       {
         // TASK-JEGN: kodel daemon starts the tasks; kodel serve is gone.
@@ -740,8 +822,21 @@ describe("5m9d the texts", () => {
         to: "and do not run `kodel daemon run` or `kodel task approve` yourself.",
         tasks: true,
       },
+      {
+        // TASK-F8Y4: decisions.agent.answer_question names its tool where it is on.
+        from: "pipeline_accept_change (accept the change of a run's pipeline that waits). Use one only after they have said, in their own words, to approve, reject or accept;",
+        to: "pipeline_accept_change (accept the change of a run's pipeline that waits); pipeline_answer_question (answer the question a step asks the person, with the options they chose; never `accept` when the engine asks after a check's last round). Use one only after they have said, in their own words, to approve, reject, accept or answer;",
+        file: "instructions-no-role-decisions-dialog.txt",
+      },
     ];
-    const ADDED = [/^9e\. To look after the runs for the person: manager_inbox lists /];
+    const ADDED = [
+      /^9e\. To look after the runs for the person: manager_inbox lists /,
+      // TASK-F8Y4: questions to the person and the rounds of a check of kind agent.
+      /^9f\. When you cannot go on well without the person /,
+      /^9g\. A step that failed a check judged in rounds /,
+    ];
+    // TASK-FGVA: where runs can be tied to tasks, the rule of task_link_run is added after the task rules.
+    const ADDED_WITH_TASKS = [/^9\. A run you work that was started without a task can be tied /];
     const cases: [string, string][] = [
       ["instructions-no-role.txt", surface({}).instructions],
       // A host that keeps no attachments has no rule 9d; the added rule keeps its number.
@@ -763,23 +858,30 @@ describe("5m9d the texts", () => {
     ];
     for (const [file, now] of cases) {
       const lines = now.split("\n");
-      const added = lines.filter((line) => ADDED.some((pattern) => pattern.test(line)));
-      expect(added, file).toHaveLength(ADDED.length);
+      const patterns = file.includes("tasks") ? [...ADDED, ...ADDED_WITH_TASKS] : ADDED;
+      const added = lines.filter((line) => patterns.some((pattern) => pattern.test(line)));
+      expect(added, file).toHaveLength(patterns.length);
       const kept = lines.filter((line) => !added.includes(line));
       const before = golden(file).split("\n");
       expect(kept.length, file).toBe(before.length);
       let replaced = 0;
       before.forEach((line, i) => {
-        const changes = REPLACED.filter((r) => line.includes(r.from));
+        const changes = REPLACED.filter(
+          (r) => (r.file === undefined || r.file === file) && line.includes(r.from),
+        );
         replaced += changes.length;
         expect(kept[i], `${file} line ${i + 1}`).toBe(
           changes.reduce((text, change) => text.replace(change.from, change.to), line),
         );
       });
       // The rule of the task tools is in the instructions only where tasks are on.
-      const taskRules = REPLACED.filter((r) => r.tasks === true).length;
+      // The rule of an agent's decisions only where they are on.
       expect(replaced, file).toBe(
-        file.includes("tasks") ? REPLACED.length : REPLACED.length - taskRules,
+        REPLACED.filter(
+          (r) =>
+            (r.tasks !== true || file.includes("tasks")) &&
+            (r.file === undefined || r.file === file),
+        ).length,
       );
       // The added rule stands after 9c, and after 9d (the attachment tools, T-45) where the host keeps
       // attachments, and before the dialog rule, so the others keep their numbers.
@@ -868,6 +970,7 @@ describe("mstart the manager's acting tools", () => {
     let ran = 0;
     const tool: ManagerToolDescriptor = {
       name: "manager_start_task",
+      right: "start",
       title: "start",
       description: "start",
       shape: {},

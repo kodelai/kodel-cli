@@ -125,7 +125,7 @@ describe("t42 a kept copy written by a newer kodel", () => {
     await mk(join(dir, "runs", runId), { recursive: true });
     await wf(
       join(dir, "runs", runId, "journal.jsonl"),
-      `${JSON.stringify({ v: 2, seq: 1, ts: 1, event: "run_started", spec: "h" })}\n`,
+      `${JSON.stringify({ v: 3, id: "00000000-0000-7000-8000-000000000000", epoch: 1, seq: 1, ts: 1, event: "run_started", spec: "h" })}\n`,
     );
     const text = "name: p\nnodes:\n  - slug: a\n    kind: agent\n    prompt: x\n    engine2: r\n";
     const kept = await store.parseKept(runId, "h", text).catch((e: unknown) => e);

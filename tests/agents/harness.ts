@@ -10,6 +10,7 @@ import {
   accessSync,
   chmodSync,
   constants,
+  copyFileSync,
   cpSync,
   existsSync,
   mkdirSync,
@@ -441,6 +442,15 @@ export function makeCloneSandbox(): Sandbox {
   execFileSync("bun", ["install", "--frozen-lockfile"], { cwd: dir, stdio: "ignore" });
   // A fresh worktree has no node_modules, so the repository's own pipeline runs in the checkout.
   writeFileSync(join(dir, ".kodel", "config.yaml"), "worktree:\n  mode: off\n");
+  // The repository keeps no pipeline (its own is kept on the node): the clone gets the example, committed, so
+  // that a run starts from a committed pipeline.
+  mkdirSync(join(dir, ".kodel", "pipelines"), { recursive: true });
+  copyFileSync(
+    join(dir, "examples", "pipelines", "dev.yaml"),
+    join(dir, ".kodel", "pipelines", "dev.yaml"),
+  );
+  git("add", ".kodel/pipelines/dev.yaml");
+  git("commit", "-q", "-m", "The pipeline of the test");
   return {
     dir,
     stateDir,

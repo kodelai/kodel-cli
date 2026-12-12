@@ -47,6 +47,8 @@ export interface Fake {
   stops: string[];
   /** What the next `engines()` returns, or throws. */
   engines: { found: EnginesAgainstHead | Error };
+  /** The engines found on the machine. */
+  installed: string[];
   /** The open runs of each task. */
   runs: Record<string, { runId: string; workdir?: string }[]>;
   tasks: Set<string> | "off";
@@ -72,6 +74,7 @@ export function fake(over: Partial<WorkerSessionsDeps> = {}): Fake {
     interrupts: [],
     stops: [],
     engines: { found: COMMITTED },
+    installed: ["claude", "codex"],
     runs: {},
     tasks: new Set(["T-1", "T-2"]),
     worktree: { mode: "own" },
@@ -97,11 +100,16 @@ export function fake(over: Partial<WorkerSessionsDeps> = {}): Fake {
       async list(filter) {
         return f.records.filter((r) => filter?.name === undefined || r.name === filter.name);
       },
-      async stop(id) {
+      async stop(id, opts) {
         f.stops.push(id);
         const row = f.records.find((r) => r.id === id);
         if (row === undefined) throw Object.assign(new Error("gone"), { code: "NOT_FOUND" });
-        row.status = { state: "killed", reason: "stopped", stoppedBy: "person", stoppedVia: "web" };
+        row.status = {
+          state: "killed",
+          reason: "stopped",
+          stoppedBy: "person",
+          stoppedVia: opts?.via ?? "web",
+        };
         return row.status;
       },
       async send(id, text) {
@@ -137,6 +145,7 @@ export function fake(over: Partial<WorkerSessionsDeps> = {}): Fake {
         cwd: input.workdir,
         agent: { engine: input.engine },
         worker: input.worker,
+        ...(input.parent === undefined ? {} : { parent: input.parent }),
       });
       if (f.failStart !== undefined) throw f.failStart.error;
       return { id, name: `kx-${input.wid}` };
@@ -167,6 +176,7 @@ export function fake(over: Partial<WorkerSessionsDeps> = {}): Fake {
       if (f.engines.found instanceof Error) throw f.engines.found;
       return f.engines.found;
     },
+    installed: async () => f.installed,
     redact: (text) => text.replace(/sk-[A-Za-z0-9-]{12,}/g, "[REDACTED:api-key]"),
     ...over,
   };
@@ -177,7 +187,8 @@ const CAPABILITIES: SdkCapabilities = sdkCapabilities({ interrupt: true });
 
 export const started = (seq: number): SessionEvent =>
   ({
-    v: 1,
+    v: 2,
+    id: "00000000-0000-7000-8000-000000000000",
     seq,
     ts: 1_795_000_000_000 + seq,
     type: "session.started",

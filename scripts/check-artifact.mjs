@@ -22,7 +22,10 @@ import { checkLocalSignin } from "./check-artifact-local.mjs";
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const artifact = join(root, "packages/cli/dist/kodel.js");
 const pkg = JSON.parse(readFileSync(join(root, "packages/cli/package.json"), "utf8"));
-const BUDGET_BYTES = 5 * 1024 * 1024;
+// Raised from 5 MiB with the working copy of a run (RWSP): its files, terminal and history bring their own UI; and
+// from 6 MiB with the workspaces of the node (TASK-WS: records, templates, their screen), when the bundle had passed it;
+// and from 6.5 MiB when Bun 1.4 (what CI installs) built the same code about 0.5 MiB larger than Bun 1.3.
+const BUDGET_BYTES = 10 * 1024 * 1024;
 
 // Everything the checks run writes its history under this base (`KODEL_STATE_DIR`), never under the
 // real home of whoever runs the script. Children inherit it through the environment.
@@ -128,6 +131,22 @@ for (const inside of [
 // The hook runs on every registered event of an agent, so it is a bundle of its own: small, quiet, always
 // exit 0, and quick to start. Its start is compared with a bare `node -e 0` measured in the same run, so a
 // slow machine does not fail it; what is limited is what the hook adds.
+// The bundled plugins run from beside kodel.js, which npm puts under node_modules, where Node strips no types: an
+// entry in TypeScript would fail to start on every install from npm.
+{
+  const plugins = join(root, "packages/cli/dist/plugins");
+  for (const name of readdirSync(plugins)) {
+    const { entry } = JSON.parse(readFileSync(join(plugins, name, "kodel-plugin.json"), "utf8"));
+    if (
+      typeof entry !== "string" ||
+      !entry.endsWith(".js") ||
+      !existsSync(join(plugins, name, entry))
+    ) {
+      fail(`the bundled plugin ${name} must ship a JavaScript entry, not ${JSON.stringify(entry)}`);
+    }
+  }
+}
+
 const hookArtifact = join(root, "packages/cli/dist/kodel-hook.js");
 const HOOK_BUDGET_BYTES = 100 * 1024;
 const HOOK_BUDGET_OVERHEAD_MS = 35;

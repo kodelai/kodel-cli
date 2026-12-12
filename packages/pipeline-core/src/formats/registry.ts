@@ -7,18 +7,17 @@ import { KodelError } from "../errors";
 import type { JournalRecord, RunState } from "../run";
 import { RECORD_VERSION, type RecordVersion } from "../version";
 import type { FormatCapabilities, FormatCodec } from "./types";
-import { v1Codec } from "./v1";
-import { v2Codec } from "./v2";
+import { v3Codec } from "./v3";
 
 export type { FormatCapabilities, FormatCodec, PipelineFeature } from "./types";
 
-const CODECS: Record<number, FormatCodec> = { 1: v1Codec, 2: v2Codec };
+const CODECS: Record<number, FormatCodec> = { 3: v3Codec };
 
 /** The format a new run starts in. */
 export const CURRENT_RECORD_VERSION: RecordVersion = RECORD_VERSION;
 
 /** Every format this engine knows, oldest first. */
-export const KNOWN_RECORD_VERSIONS: readonly RecordVersion[] = [1, 2];
+export const KNOWN_RECORD_VERSIONS: readonly RecordVersion[] = [3];
 
 /** The codec of a format, or `undefined` for a number this engine does not know. */
 export function codecFor(version: unknown): FormatCodec | undefined {
@@ -40,7 +39,7 @@ function refuseUnknown(version: unknown, what: string): KodelError {
   }
   return new KodelError(
     "UNSUPPORTED_FORMAT",
-    `${what} is written in run-state format ${String(version)}, which this kodel does not know`,
+    `${what} is written in run-state format ${String(version)}, which this kodel does not read (it reads format ${CURRENT_RECORD_VERSION} only)`,
   );
 }
 
@@ -87,7 +86,7 @@ export function encodeRunState(state: RunState): unknown {
 /**
  * A journal record from the parsed line; each line is read by its own `v`. A line that names no
  * format is read as it is (the journal is history: what is there is shown, and the seal and the
- * hashes are what say it was changed); one that names a format this kodel does not know is refused.
+ * hashes are what say it was changed); one that names a format this kodel does not read is refused.
  */
 export function decodeJournalRecord(raw: unknown): JournalRecord {
   const isObject = typeof raw === "object" && raw !== null && !Array.isArray(raw);

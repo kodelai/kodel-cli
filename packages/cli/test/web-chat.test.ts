@@ -79,7 +79,13 @@ const status = (over: Partial<WorkerStatus> = {}): WorkerStatus => ({
 });
 
 const event = (seq: number, rest: Record<string, unknown>): SessionEvent =>
-  ({ v: 1, seq, ts: 1_795_000_000_000 + seq, ...rest }) as SessionEvent;
+  ({
+    v: 2,
+    id: "00000000-0000-7000-8000-000000000000",
+    seq,
+    ts: 1_795_000_000_000 + seq,
+    ...rest,
+  }) as SessionEvent;
 
 const started = (seq: number, capabilities: SdkCapabilities = CLAUDE_CAPABILITIES) =>
   event(seq, {
@@ -493,6 +499,15 @@ describe("fhxb the web chat with an agent of worker: sdk", () => {
     expect(cut.lines[0]?.text).toBe("long\n\n[the message was cut]");
     // The tail of the session (`kodel agent logs`, the TUI card) names it as the person's.
     expect(eventText(feed[4] as SessionEvent)).toBe("[person] Use **the** other file");
+  });
+
+  test("mgro_web_chat_keeps_what_the_session_said_it_can_do_when_it_started", () => {
+    // the view a start answers with is read before the engine is up: the feed's own word is what the pickers go by
+    expect(chatReduce(EMPTY_CHAT, started(1)).capabilities).toEqual(CLAUDE_CAPABILITIES);
+    expect(chatReduce(EMPTY_CHAT, started(1, CODEX_CAPABILITIES)).capabilities?.setEffort).toBe(
+      CODEX_CAPABILITIES.setEffort,
+    );
+    expect(EMPTY_CHAT.capabilities).toBeUndefined();
   });
 
   test("fhxb_web_chat_hides_what_the_engine_lacks", async () => {

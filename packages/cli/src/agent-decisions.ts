@@ -48,6 +48,7 @@ function shortState(step: Record<string, unknown>): Record<string, unknown> {
   const at = (value: unknown) =>
     typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {};
   if ("done" in step) return { status: step.run_status };
+  if ("stopped" in step) return { stopped_after_step: true, node_slug: at(step.stopped).node_slug };
   if ("waiting" in step) {
     const waiting = at(step.waiting);
     return { waits_for_person: waiting.reason, node_slug: waiting.node_slug };
@@ -187,11 +188,15 @@ export function createAgentDecider(
           reason === "" ? undefined : reason,
           by,
           seen,
+          undefined,
+          input.decision === "approved" ? input.comments : undefined,
         );
       } finally {
         dialog.deciding--;
       }
-      if (!done.ok) return failure(done.error.code, done.error.message);
+      if (!done.ok) {
+        return failure(done.error.code, done.error.message, undefined, done.error.details);
+      }
       return after(service, input.run_id, { decision: input.decision, node_slug: node }, lookWith);
     },
 
@@ -234,6 +239,29 @@ export function createAgentDecider(
       }
       if (!done.ok) return failure(done.error.code, done.error.message);
       return after(service, input.run_id, { accepted: found.hash }, lookWith);
+    },
+
+    async answerQuestion(service, input) {
+      if (dialog.open > 0) return dialogOpen();
+      const run = await humans.open(input.run_id);
+      if (!run) return failure("UNKNOWN_RUN", `there is no run ${plain(input.run_id)}`);
+      const foreign = await foreignRefusal(run, input.run_id);
+      if (foreign) return foreign;
+      const reply = input.reply?.trim() ?? "";
+      const done = await run.answerQuestion({
+        node: input.node_slug,
+        question: input.question_id,
+        ...(reply === "" ? {} : { reply }),
+        answers: input.answers ?? [],
+        byAgent: { instruction: input.instruction, ...via },
+      });
+      if (!done.ok) return failure(done.error.code, done.error.message);
+      return after(
+        service,
+        input.run_id,
+        { answered: input.question_id, node_slug: input.node_slug },
+        lookWith,
+      );
     },
 
     ...(cancel === undefined

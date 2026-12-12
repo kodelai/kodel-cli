@@ -32,8 +32,8 @@ beforeEach(async () => {
   tmp = await mkdtemp(join(tmpdir(), "kodel-history-stats-"));
   root = join(tmp, "project");
   await mkdir(runsDir(), { recursive: true });
-  await cp(join(FIXTURES, "formats", "v2", DEV), join(runsDir(), DEV), { recursive: true });
-  await cp(join(FIXTURES, "formats", "v2", DEV_OTHER), join(runsDir(), DEV_OTHER), {
+  await cp(join(FIXTURES, "formats", "v3", DEV), join(runsDir(), DEV), { recursive: true });
+  await cp(join(FIXTURES, "formats", "v3", DEV_OTHER), join(runsDir(), DEV_OTHER), {
     recursive: true,
   });
   await cp(join(FIXTURES, "usage-run", USAGE_RUN), join(runsDir(), USAGE_RUN), { recursive: true });

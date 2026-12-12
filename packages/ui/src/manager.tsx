@@ -1,189 +1,85 @@
 /** @jsxImportSource preact */
 /**
- * A manager session of the node (TASK-W6WY) in the centre of the workspace: the conversation as the session's events
- * make it (`chat-model.ts`, the same as a run's agent chat), and the input below. The manager acts through its own
- * tools and the rules of `decisions.agent`; nothing here decides for it.
+ * A manager session of the node (TASK-W6WY) in the centre of the workspace (`conversation.tsx`). The manager acts
+ * through its own tools and the rules of `decisions.agent`; nothing here decides for it.
  */
-import { ApiError, type ManagerView } from "@kodel-ai/node-client";
-import type { SessionEvent } from "@kodel-ai/pipeline-core";
-import { useEffect, useRef, useState } from "preact/hooks";
-import { type ChatState, chatControls, chatReduce, EMPTY_CHAT } from "./chat-model";
+import type { ManagerEngine, ManagerView } from "@kodel-ai/node-client";
+import { useEffect, useMemo, useState } from "preact/hooks";
 import { useClient } from "./context";
-import { Markdown } from "./md";
+import { Conversation, type ConversationOps } from "./conversation";
 import type { NodeData } from "./node-data";
+import { MicButton, useVoicePast, VOICE_NEW, VoicePanel } from "./voice";
+import { fromVoice } from "./voice-model";
 
-const MAX_TEXT = 16_000;
-
-export function ManagerScreen(props: { id: string; data: NodeData }) {
+/**
+ * `id` absent: the manager is being started from the start of a session, whose first words (`seed`) show at once; the
+ * same screen reads the manager once its id is there (`session-place.tsx`).
+ */
+export function ManagerScreen(props: { id: string | undefined; data: NodeData; seed?: string }) {
   const api = useClient();
   const { id, data } = props;
-  const listed = data.managers?.find((m) => m.id === id);
-  const [view, setView] = useState<ManagerView | undefined>(listed);
-  const [missing, setMissing] = useState<string | undefined>();
-  const [chat, setChat] = useState<ChatState>(EMPTY_CHAT);
-  const [text, setText] = useState("");
-  const [busy, setBusy] = useState(false);
-  const body = useRef<HTMLDivElement>(null);
-
+  const { asked, talks } = useVoicePast(id);
+  // what the engine offers to switch to: codex and opencode name no models in the session's own feed
+  const [engines, setEngines] = useState<ManagerEngine[]>([]);
   useEffect(() => {
-    if (!api.canStream) return;
-    setChat(EMPTY_CHAT);
-    const stream = api.managerEvents(id, {
-      error: () => {
-        // A session the node does not know: say so instead of a stream that keeps failing.
-        api
-          .manager(id)
-          .then(setView)
-          .catch((e: unknown) => {
-            setMissing(e instanceof ApiError ? e.message : String(e));
-            stream.close();
-          });
+    let live = true;
+    api.managerEngines().then(
+      (list) => {
+        if (live) setEngines(list);
       },
-      events: {
-        agent: (raw) => {
-          try {
-            setView(JSON.parse(raw) as ManagerView);
-          } catch {
-            // a line that is not JSON changes nothing
-          }
-        },
-        message: (raw) => {
-          try {
-            const event = JSON.parse(raw) as SessionEvent;
-            setChat((c) => chatReduce(c, event));
-          } catch {
-            // a line that is not JSON changes nothing
-          }
-        },
-        end: () => stream.close(),
-      },
-    });
-    return () => stream.close();
-  }, [id]);
-
-  useEffect(() => {
-    const b = body.current;
-    if (b) b.scrollTop = b.scrollHeight;
-  }, [chat.lines.length, chat.live?.text.length]);
-
-  const current = view ?? listed;
-  const controls = current ? chatControls(current, true) : undefined;
-
-  const act = async (what: () => Promise<unknown>, clear = false) => {
-    setBusy(true);
-    try {
-      await what();
-      if (clear) setText("");
-    } catch (e) {
-      data.notify((e as Error).message, false);
-    } finally {
-      setBusy(false);
-    }
-  };
-  const send = () => {
-    if (text.trim() === "" || busy) return;
-    void act(() => api.managerSend(id, text.trim()), true);
-  };
-
+      () => undefined,
+    );
+    return () => {
+      live = false;
+    };
+  }, [api]);
+  const listed = id === undefined ? undefined : data.managers?.find((m) => m.id === id);
+  const models = engines.find((e) => e.name === listed?.engine)?.models;
+  const ops = useMemo<ConversationOps<ManagerView>>(
+    () =>
+      id === undefined
+        ? NOT_YET
+        : {
+            events: (handlers) => api.managerEvents(id, handlers),
+            get: () => api.manager(id),
+            send: (text) => api.managerSend(id, text),
+            setModel: (model) => api.managerOptions(id, { model }),
+            setEffort: (effort) => api.managerOptions(id, { effort }),
+            interrupt: () => api.managerInterrupt(id),
+          },
+    [api, id],
+  );
   return (
-    <div class="ws-view ws-home ws-mgr" id="ws-manager" data-manager={id}>
-      <header class="ws-head" data-tauri-drag-region>
-        <span class="ws-dot d-mgr" />
-        <h1>{current?.title ?? "Manager"}</h1>
-        <span class="ws-faint" id="ws-manager-state">
-          {current
-            ? `${current.engine ?? "agent"} · ${chat.working ? "working" : current.state}`
-            : ""}
-        </span>
-        <span class="ws-sp" />
-        {controls?.interrupt && chat.working ? (
-          <button
-            type="button"
-            class="ws-chip"
-            disabled={busy}
-            onClick={() => void act(() => api.managerInterrupt(id))}
-          >
-            Interrupt
-          </button>
-        ) : null}
-        {current?.state === "running" ? (
-          <button
-            type="button"
-            class="ws-chip"
-            id="ws-manager-stop"
-            disabled={busy}
-            onClick={() => void act(() => api.managerStop(id))}
-          >
-            End session
-          </button>
-        ) : null}
-      </header>
-      <div class="ws-homebody ws-feed" ref={body} id="ws-manager-feed">
-        {missing ? <p class="ws-bad">{missing}</p> : null}
-        {!missing && chat.lines.length === 0 && chat.live === undefined ? (
-          <p class="ws-faint">Nothing yet.</p>
-        ) : null}
-        {chat.lines.map((l) =>
-          l.kind === "message" ? (
-            <div key={l.key} class="ws-msg ws-msg-agent">
-              <Markdown text={l.text} />
-            </div>
-          ) : l.kind === "person" ? (
-            <div key={l.key} class="ws-msg ws-msg-person">
-              {l.text}
-            </div>
-          ) : l.kind === "turn" && l.ok !== false ? null : (
-            <div key={l.key} class={`ws-feedline${l.ok === false ? " ws-bad" : ""}`}>
-              {l.text}
-            </div>
-          ),
-        )}
-        {chat.live ? <div class="ws-msg ws-msg-agent ws-msg-live">{chat.live.text}</div> : null}
-      </div>
-      {controls?.send ? (
-        <div class="ws-composer">
-          <div class="ws-comp">
-            <div class="ws-cbox m-manager">
-              <textarea
-                id="ws-manager-text"
-                rows={2}
-                maxLength={MAX_TEXT}
-                value={text}
-                placeholder={
-                  chat.working && controls.queued
-                    ? "It waits for the end of the manager's turn"
-                    : "Write to the manager"
-                }
-                aria-label="Message to the manager"
-                onInput={(e) => setText((e.target as HTMLTextAreaElement).value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
-                    e.preventDefault();
-                    send();
-                  }
-                }}
-              />
-              <div class="ws-cbar">
-                <span class="ws-hint">⌘↩ sends</span>
-                <button
-                  type="button"
-                  id="ws-manager-send"
-                  class="ws-send"
-                  aria-label="Send"
-                  disabled={busy || text.trim() === ""}
-                  onClick={send}
-                >
-                  ↑
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      ) : current && current.state !== "running" ? (
-        <p class="ws-faint ws-ended" id="ws-manager-ended">
-          This session is over.
-        </p>
-      ) : null}
-    </div>
+    <Conversation
+      kind="manager"
+      id={id ?? "starting"}
+      listed={listed}
+      ops={ops}
+      {...(models === undefined ? {} : { models })}
+      data={data}
+      fallback="Manager"
+      whom="the manager"
+      {...(props.seed === undefined ? {} : { seed: props.seed })}
+      starting={id === undefined}
+      {...(id === undefined
+        ? // A talk opened at the start of a session goes on while its conversation starts.
+          { aboveComposer: <VoicePanel manager={VOICE_NEW} /> }
+        : {
+            composerTools: <MicButton manager={id} talks={talks} />,
+            aboveComposer: <VoicePanel manager={id} />,
+            personNote: (text: string) => (fromVoice(asked, text) ? "🎙 from voice" : undefined),
+          })}
+    />
   );
 }
+
+const notYet = () => Promise.reject(new Error("the manager is still being started"));
+
+/** What a conversation can do before its session exists: nothing to read, nothing to send to. */
+const NOT_YET: ConversationOps<ManagerView> = {
+  events: () => ({ close: () => undefined }),
+  get: notYet,
+  send: notYet,
+  setModel: notYet,
+  interrupt: notYet,
+};

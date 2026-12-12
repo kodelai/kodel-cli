@@ -196,10 +196,10 @@ describe("fhxb the codex profile", () => {
     });
     expect(profile.env).toBe(codexEnv);
 
-    // A profile in the table: the engine is offered where the block makes it a worker, never without.
+    // A profile in the table: a worker with no profile (sdk is the default).
     expect(Object.keys(AGENT_PROFILES)).toContain("codex");
-    expect(workerEngines({})).toEqual(["claude"]);
-    expect(workerEngines({ codex: { worker: "sdk" } })).toEqual(["claude", "codex"]);
+    expect(workerEngines({})).toEqual(["claude", "codex", "opencode"]);
+    expect(workerEngines({ codex: { worker: "sdk" } })).toEqual(["claude", "codex", "opencode"]);
     expect(profile.attachHint({ name: "kw-r_x", session: "t-1", workdir: "/w" })).toBe(
       "kw-r_x is driven by kodel over codex's own protocol (worker: sdk): it has no terminal to connect. To take the conversation over: kodel agent stop kw-r_x, then codex resume t-1 in /w. kodel agent logs kw-r_x shows what it does",
     );
@@ -303,6 +303,11 @@ describe("fhxb the recorded streams of codex", () => {
     });
     const ends = replay.events.filter((e) => e.type === "turn.completed");
     expect(ends[0]).toMatchObject({ tokens: { input: 13900, output: 843, cache_read: 153600 } });
+    // how full the context is: the turn's last call, and the window codex says for its model
+    expect((ends[0] as { context?: { used: number; window?: number } }).context?.window).toBe(
+      258400,
+    );
+    expect((ends[0] as { context?: { used: number } }).context?.used).toBeGreaterThan(0);
     // The native channel: finished values only, never a delta.
     expect(replay.whole).toBeGreaterThan(0);
     expect(replay.heldBack).toBeGreaterThan(replay.whole);
@@ -399,6 +404,8 @@ async function startFake(
     model?: string;
     version?: string;
     foreignServers?: string[];
+    configReadFails?: boolean;
+    readOnly?: true;
     env?: Record<string, string>;
   } = {},
 ) {
@@ -408,6 +415,7 @@ async function startFake(
     turns,
     ...(options.version === undefined ? {} : { version: options.version }),
     ...(options.foreignServers === undefined ? {} : { foreignServers: options.foreignServers }),
+    ...(options.configReadFails === true ? { configReadFails: true } : {}),
     threadId: "019a0000-0000-7000-8000-000000000001",
   });
   const sessionDir = join(dir, "session");
@@ -452,6 +460,7 @@ async function startFake(
       },
       permissions: options.permissions ?? "dontAsk",
       ...(options.model === undefined ? {} : { model: options.model }),
+      ...(options.readOnly === undefined ? {} : { readOnly: options.readOnly }),
       ...(options.resume === undefined ? {} : { resume: options.resume }),
     },
     listener,
@@ -503,9 +512,26 @@ describe("fhxb the live codex adapter", () => {
       type: "turn.completed",
       status: "ok",
       tokens: { input: 6, output: 5, cache_read: 4 },
+      // the last call's tokens; the fake names no window
+      context: { used: 15 },
     });
     session.end();
     await until(() => heard.exit !== undefined || logged(fake, "closed").length > 0);
+  });
+
+  nodeTest("mgro_a_read_only_codex_without_its_config_starts_no_thread", async () => {
+    // a worker goes on (kodel's sandbox is around it); a manager has only this list to turn the person's servers off
+    const worker = await startFake([{ steps: [{ say: "hi" }] }], { configReadFails: true });
+    await worker.session.ready;
+    worker.session.end();
+    const failed = (async () => {
+      const { session } = await startFake([{ steps: [{ say: "hi" }] }], {
+        configReadFails: true,
+        readOnly: true,
+      });
+      await session.ready;
+    })();
+    await expect(failed).rejects.toThrow();
   });
 
   nodeTest("fhxb_codex_start_is_read_only_and_every_turn_carries_the_sandbox", async () => {

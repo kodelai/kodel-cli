@@ -69,6 +69,9 @@ export const TASK_LIMITS = {
   links: 20,
   /** Keys an answer lists in `blocks` and in the conflicts read from both sides. */
   linksShown: 100,
+  /** Labels on one task, and the length of one (an adapter with `capabilities.labels`). */
+  labels: 20,
+  label: 50,
 } as const;
 
 /** What `clear` may name: the optional scalar fields, and `fields.<name>`. */
@@ -104,6 +107,8 @@ export interface FieldInfo {
   required: boolean;
   /** The agent cannot write it (an assignee, a sprint). */
   readonly?: boolean;
+  /** The source sets it itself, from its options (`TaskAdapter.forced`); nobody's tool writes it. */
+  forced?: boolean;
   /** Its value goes into `TaskSummary`; at most `TASK_LIMITS.summaryFields` per adapter. */
   summary?: boolean;
   allowed?: string[];
@@ -161,6 +166,8 @@ export interface TaskLinks {
 export interface Task extends TaskLinks {
   /** The tracker's immutable id, when it has one (the `local` adapter: the key suffix). */
   id?: string;
+  /** The source the task is in (`tasks.sources`); the service sets it, an adapter need not. */
+  source?: string;
   /** What a person types; opaque to the core. */
   key: string;
   title: string;
@@ -176,6 +183,8 @@ export interface Task extends TaskLinks {
   comments?: Comment[];
   comments_truncated?: boolean;
   parent?: string;
+  /** The tracker's labels (an adapter with `capabilities.labels`); absent when it has none. */
+  labels?: string[];
   /** `[]` when the adapter has no runs. */
   runs: string[];
   fields?: Record<string, FieldValue>;
@@ -194,6 +203,11 @@ export interface Task extends TaskLinks {
   agent_edited_at?: string;
   /** ISO 8601: the last time a person approved the task (`kodel task approve`). */
   approved_at?: string;
+  /**
+   * The key the task was published to in another source (`kodel task publish`, an adapter with
+   * `capabilities.moves`): the task lives on there, and this one is closed.
+   */
+  moved_to?: string;
 }
 
 /**
@@ -202,6 +216,8 @@ export interface Task extends TaskLinks {
  */
 export interface TaskSummary extends TaskLinks {
   id?: string;
+  /** The source the task is in (`tasks.sources`); the service sets it, an adapter need not. */
+  source?: string;
   key: string;
   title: string;
   status: string;
@@ -210,6 +226,8 @@ export interface TaskSummary extends TaskLinks {
   type?: string;
   comment?: string;
   parent?: string;
+  /** The tracker's labels; what a source's `autostart` condition reads. */
+  labels?: string[];
   url?: string;
   /** Direct children only. */
   subtasks?: { done: number; total: number };
@@ -221,6 +239,10 @@ export interface TaskSummary extends TaskLinks {
   created_in_run?: string;
   /** ISO 8601; the order of `kodel serve` compares it as text. */
   created_at?: string;
+  /** ISO 8601: when the task last changed (the board orders the tasks done with no run by it). */
+  updated_at?: string;
+  /** The key the task was published to in another source. */
+  moved_to?: string;
 }
 
 export interface SubtaskRef {
@@ -239,6 +261,8 @@ export interface NewTask {
   run?: string;
   parent?: string;
   fields?: Record<string, FieldValue>;
+  /** An adapter with `capabilities.labels`. */
+  labels?: string[];
   depends_on?: string[];
   conflicts_with?: string[];
   /** Set by the caller of the service (the task tools), never taken from a tool's input. */
@@ -258,6 +282,8 @@ export interface TaskPatch {
   /** Moves the task under another parent. */
   parent?: string;
   fields?: Record<string, FieldValue>;
+  /** The whole list of labels (an adapter with `capabilities.labels`); `[]` takes them all away. */
+  labels?: string[];
   /** Each sets the whole list; `add_*` and `remove_*` change it by a few keys. */
   depends_on?: string[];
   conflicts_with?: string[];
@@ -267,6 +293,11 @@ export interface TaskPatch {
   remove_conflicts_with?: string[];
   /** `body`, `priority`, `type`, `parent`, `depends_on`, `conflicts_with` or `fields.<name>`. */
   clear?: string[];
+  /**
+   * The key the task was published to in another source. Set only by the service's `publish`, never taken from a
+   * tool's input; an adapter without `capabilities.moves` is never sent it.
+   */
+  moved_to?: string;
   /**
    * The change comes from an agent: a change of the title, body, status, priority or parent then
    * sets `agent_edited_at`. Set by the caller of the service, never taken from a tool's input.
@@ -278,6 +309,8 @@ export interface TaskFilter {
   state: TaskState[];
   /** An exact status name from the schema. */
   status?: string;
+  /** Only tasks that carry this label (an adapter with `capabilities.labels`). */
+  label?: string;
   priority?: string;
   run?: string;
   parent?: string;
@@ -314,6 +347,14 @@ export function needsApproval(
 
 // ── the adapter ─────────────────────────────────────────────────────────────
 
+/**
+ * Who may create tasks in a source (`create`) or move their status (`transition`): nobody through kodel, only the
+ * person (their commands and screens), or the agent too (its tools; for `transition` also the engine's own moves of
+ * `tasks.on_run`).
+ */
+export const TASK_SOURCE_POLICIES = ["off", "person", "agent"] as const;
+export type TaskSourcePolicy = (typeof TASK_SOURCE_POLICIES)[number];
+
 export interface TaskAdapterCapabilities {
   subtasks: boolean;
   /** `attach`: `add_run` works, filtering by run does not. */
@@ -335,6 +376,13 @@ export interface TaskAdapterCapabilities {
    * conflicts of both sides when it reads a task. Off unless `true`.
    */
   links?: boolean;
+  /** The tracker keeps `moved_to`: where a task was published to in another source. Off unless `true`. */
+  moves?: boolean;
+  /**
+   * The tracker keeps labels on its tasks, sets them (`labels`) and filters by one (`TaskFilter.label`); a source's
+   * `autostart` condition by labels needs it. Off unless `true`.
+   */
+  labels?: boolean;
 }
 
 export interface CallOptions {
@@ -346,6 +394,11 @@ export interface TaskAdapter {
   readonly contract: 1;
   readonly kind: string;
   readonly capabilities: TaskAdapterCapabilities;
+  /**
+   * What the source sets on every task itself, from its options (a space, a component): `type`, `priority` or
+   * `fields.<name>`. The adapter applies them; the service refuses an agent that writes or clears one.
+   */
+  readonly forced?: readonly string[];
   /** Turn what a person typed (a key, an id, a URL) into a key; `undefined` if it cannot be one. */
   resolveKey(input: string, o: CallOptions): Promise<string | undefined>;
   schema(query: { key?: string; type?: string }, o: CallOptions): Promise<TaskSchema>;
@@ -379,8 +432,10 @@ export interface TaskAdapter {
  * store root, the environment, `fetch`) when it registers the factory.
  */
 export interface TaskAdapterContext {
-  /** `tasks.adapters.<kind>` of the config, unchecked: the adapter validates it. */
+  /** `options` of the source in `tasks.sources`, unchecked: the adapter validates it. */
   options: unknown;
+  /** `prefix` of the source in `tasks.sources`, when the person gave one. */
+  prefix?: string;
   /** Milliseconds since the epoch. */
   clock: () => number;
   random: () => number;
@@ -406,7 +461,7 @@ export class TaskAdapterRegistry {
     if (!factory) {
       throw new KodelError(
         "CONFIG_INVALID",
-        `unknown task adapter "${kind}" (tasks.adapter); known: ${this.kinds().join(", ") || "none"}`,
+        `unknown task adapter "${kind}" (tasks.sources[].kind); known: ${this.kinds().join(", ") || "none"}`,
       );
     }
     const adapter = await factory(ctx);
@@ -523,6 +578,22 @@ function fieldValue(name: string, raw: unknown): FieldValue {
   );
 }
 
+/** Labels as a caller gave them: bounded, each one line of a name, none twice. `[]` is allowed (no labels). */
+export function checkLabels(what: string, value: unknown): string[] {
+  if (!Array.isArray(value) || value.length > TASK_LIMITS.labels) {
+    throw invalid(`${what} must be a list of at most ${TASK_LIMITS.labels} labels`);
+  }
+  const labels = value.map((label) =>
+    checkName(`a label of ${what}`, label, TASK_LIMITS.label).trim(),
+  );
+  const seen = new Set<string>();
+  for (const label of labels) {
+    if (seen.has(label)) throw invalid(`"${label}" is listed twice in ${what}`);
+    seen.add(label);
+  }
+  return labels;
+}
+
 export const LINK_LISTS = ["depends_on", "conflicts_with"] as const;
 export type LinkList = (typeof LINK_LISTS)[number];
 export const LINK_PATCH_KEYS = [
@@ -587,6 +658,7 @@ export function validateNewTask(input: NewTask): void {
   if (input.run !== undefined) checkRunId("run", input.run);
   if (input.parent !== undefined) checkKeyInput("parent", input.parent);
   if (input.fields !== undefined) checkFields(input.fields);
+  if (input.labels !== undefined) checkLabels("labels", input.labels);
   if (input.depends_on !== undefined) checkLinkKeys("depends_on", input.depends_on);
   if (input.conflicts_with !== undefined) checkLinkKeys("conflicts_with", input.conflicts_with);
   if (input.created_by !== undefined && input.created_by !== "agent") {
@@ -616,7 +688,9 @@ export function validatePatch(patch: TaskPatch): void {
   if (patch.comment !== undefined) text("comment", patch.comment, TASK_LIMITS.comment, false);
   if (patch.add_run !== undefined) checkRunId("add_run", patch.add_run);
   if (patch.parent !== undefined) checkKeyInput("parent", patch.parent);
+  if (patch.moved_to !== undefined) checkKeyInput("moved_to", patch.moved_to);
   if (patch.fields !== undefined) checkFields(patch.fields);
+  if (patch.labels !== undefined) checkLabels("labels", patch.labels);
   validateLinkPatch(patch);
   if (patch.clear !== undefined) {
     if (!Array.isArray(patch.clear) || patch.clear.length === 0 || patch.clear.length > 20) {
@@ -671,6 +745,7 @@ export function validateFilter(filter: TaskFilter): void {
     throw invalid(`state must be a list of ${TASK_STATES.join(", ")}`);
   }
   if (filter.status !== undefined) checkName("status", filter.status);
+  if (filter.label !== undefined) checkName("label", filter.label, TASK_LIMITS.label);
   if (filter.priority !== undefined) checkName("priority", filter.priority);
   if (filter.run !== undefined) checkRunId("run", filter.run);
   if (filter.parent !== undefined) checkKeyInput("parent", filter.parent);
@@ -683,4 +758,77 @@ export function validateFilter(filter: TaskFilter): void {
       throw invalid("cursor must be the `next` of a previous answer");
     }
   }
+}
+
+// ── provenance kept by kodel ────────────────────────────────────────────────
+
+/**
+ * What kodel knows of a task's provenance in a source that does not keep it (no `capabilities.provenance`): the
+ * marks the tracker would have, written by the host beside the person's settings, so an agent's task waits for an
+ * approval there as it does in the local tracker.
+ */
+export interface TaskProvenanceRecord {
+  created_by?: "agent";
+  /** ISO 8601, by the host's clock: when the agent made it. */
+  created_at?: string;
+  created_in_run?: string;
+  /** ISO 8601: the last time an agent changed the title, body, status, priority or parent. */
+  agent_edited_at?: string;
+  /** ISO 8601: the last approval of a person. */
+  approved_at?: string;
+}
+
+/** Where the host keeps those records, one per task of a source; the clock is the host's. */
+export interface TaskProvenanceStore {
+  read(source: string, key: string): Promise<TaskProvenanceRecord | undefined>;
+  /** An agent made the task (in `run`, when one was named). */
+  created(source: string, key: string, run: string | undefined): Promise<void>;
+  /** An agent changed the title, body, status, priority or parent. */
+  edited(source: string, key: string): Promise<void>;
+  /**
+   * A person approved the task: the approval is later than every mark of the record and than `notBefore` (ms, the
+   * tracker's own creation time), also when the clock has not moved since.
+   */
+  approve(source: string, key: string, notBefore: number): Promise<TaskProvenanceRecord>;
+}
+
+// ── tasks published to another source ───────────────────────────────────────
+
+/** A task published from one source to another (`kodel task publish`): the old key and where it went. */
+export interface TaskMove {
+  from: { source: string; key: string };
+  to: { source: string; key: string };
+  /** ISO 8601, by the host's clock. */
+  at: string;
+  by: "person" | "agent";
+}
+
+/**
+ * Where the host keeps the moves, beside the person's settings and never in the repository: what a run's task key
+ * reads as in the history (`kodel report`, `history_*`, `manager_*`) follows them, so an agent must not write one.
+ */
+export interface TaskMoveStore {
+  /** Note a move; the clock is the host's. */
+  moved(move: Omit<TaskMove, "at">): Promise<void>;
+  /** The move of a key, if it was published. */
+  read(key: string): Promise<TaskMove | undefined>;
+}
+
+/** How many moves `followMoves` walks before it stops: a task published on and on is still found, a loop is not. */
+export const MAX_MOVE_HOPS = 8;
+
+/** The key a task lives at now: `key` followed through its moves. Stops at a loop, and at `MAX_MOVE_HOPS`. */
+export async function followMoves(
+  key: string,
+  read: (key: string) => Promise<TaskMove | undefined>,
+): Promise<string> {
+  let at = key;
+  const seen = new Set([key]);
+  for (let hop = 0; hop < MAX_MOVE_HOPS; hop += 1) {
+    const move = await read(at);
+    if (move === undefined || seen.has(move.to.key)) return at;
+    at = move.to.key;
+    seen.add(at);
+  }
+  return at;
 }

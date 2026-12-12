@@ -12,7 +12,7 @@ import {
   type WorkerPermissions,
   type WorkerSettings,
 } from "@kodel-ai/local";
-import type { RedactRule } from "@kodel-ai/pipeline-core";
+import type { Effort, RedactRule } from "@kodel-ai/pipeline-core";
 import type { DigestOptions } from "./claude-stream";
 import {
   type AuthProbe,
@@ -27,13 +27,10 @@ import { opencodeProfile } from "./opencode-worker";
 import type { WorkerDecision } from "./worker-launcher";
 
 /**
- * What an absent `worker:` key means: a worker in a terminal of its own, which a person can open and
- * which stays alive at a wait. Where no terminal can run the start is refused, with the line that keeps
- * print workers (`WORKER_PRINT_MIGRATION_LINE`); nothing falls back. It could become the default only
- * once the serve rule knew such a worker (it holds no `max_workers` place at a gate, is not called
- * stalled there, and is not a death when its session ends at a wait).
+ * What an absent `worker:` key means: kodel drives the agent over the engine's own protocol, with no terminal.
+ * It needs nothing in the project's config, so a project the node has just added can start an agent.
  */
-export const DEFAULT_WORKER_MECHANISM: WorkerMechanism = "terminal";
+export const DEFAULT_WORKER_MECHANISM: WorkerMechanism = "sdk";
 
 /**
  * The line a project commits to keep its workers as print processes, where no terminal can run. The
@@ -62,6 +59,8 @@ export interface ProfileWorkerArgv {
   permissions?: WorkerPermissions;
   /** `model` of the config: only an sdk worker takes it. */
   model?: string;
+  /** How hard it reasons (a manager's conversation): only an sdk session takes it. */
+  effort?: Effort;
 }
 
 export interface ProfileSessionArgv {
@@ -96,6 +95,11 @@ export interface AgentProfile {
   conversationId?(uuid: string): string;
   /** The commands a person runs to see whether it is signed in, and to sign in. */
   readonly auth: { readonly status: string; readonly login: string };
+  /**
+   * The oldest version a worker of `worker: sdk` runs on (a flag of its argv came later), and how to update it.
+   * A start of an older one is refused before it fails on an unknown option.
+   */
+  readonly sdkMinVersion?: { readonly version: string; readonly update: string };
   /**
    * An engine that cannot say whether it is signed in: `kodel agent doctor` shows its sign-in row as unknown with these
    * words, and runs no probe.
@@ -196,9 +200,13 @@ export const settingsFor = (
   name: string,
 ): WorkerSettings | undefined => (Object.hasOwn(engines, name) ? engines[name] : undefined);
 
-/** How the workers of this project are started: the profile's `worker:` key, else the default. */
+/**
+ * How the workers of this project are started: the profile's `worker:` key; a profile that gives a
+ * `terminal` block and no key means a terminal; else the default.
+ */
 export function workerMechanismOf(settings: WorkerSettings | undefined): WorkerMechanism {
-  return settings?.worker ?? DEFAULT_WORKER_MECHANISM;
+  if (settings?.worker !== undefined) return settings.worker;
+  return settings?.terminal !== undefined ? "terminal" : DEFAULT_WORKER_MECHANISM;
 }
 
 /**
@@ -212,4 +220,22 @@ export function workerProgramOf(
 ): string {
   const given = mechanism === "terminal" ? settings?.terminal?.command?.[0] : undefined;
   return given ?? profile.program;
+}
+
+/** Whether `version` (as `--version` printed it) is older than `min`; `undefined` when it cannot be read. */
+export function versionOlder(version: string, min: string): boolean | undefined {
+  const parse = (v: string) =>
+    /^(\d+)\.(\d+)(?:\.(\d+))?/
+      .exec(v.trim())
+      ?.slice(1)
+      .map((n) => Number(n ?? 0));
+  const a = parse(version);
+  const b = parse(min);
+  if (a === undefined || b === undefined) return undefined;
+  for (let i = 0; i < 3; i++) {
+    const x = a[i] ?? 0;
+    const y = b[i] ?? 0;
+    if (x !== y) return x < y;
+  }
+  return false;
 }

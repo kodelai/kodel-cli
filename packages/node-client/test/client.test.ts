@@ -7,6 +7,9 @@ import {
   type Fetch,
   fetchEvents,
   MIN_RETRY_MS,
+  NODE_API_HEADER,
+  NODE_API_VERSION,
+  WAIT_HEADER,
 } from "../src/index";
 
 interface Seen {
@@ -86,9 +89,14 @@ describe("the address of the node", () => {
     await client.tasks("other/one").catch(() => undefined);
     await client.createTask({ title: "x" }, "other/one").catch(() => undefined);
     await client.task("T-1", "other/one").catch(() => undefined);
+    await client.startTask("T-1", {}, "other/one").catch(() => undefined);
+    await client.commentTask("T-1", "x", "other/one").catch(() => undefined);
     // Manager sessions belong to the node, not to the open project (TASK-W6WY).
     await client.managers().catch(() => undefined);
-    await client.startManager("hi", [{ project: "p", task: "T-1" }]).catch(() => undefined);
+    await client.managerEngines().catch(() => undefined);
+    await client
+      .startManager("hi", [{ project: "p", task: "T-1" }], "codex")
+      .catch(() => undefined);
     await client.managerSend("km/1", "more").catch(() => undefined);
     await client.managerStop("km/1").catch(() => undefined);
     expect(client.project()).toBe("my app");
@@ -104,7 +112,10 @@ describe("the address of the node", () => {
       "http://127.0.0.1:4317/v1/projects/other%2Fone/tasks",
       "http://127.0.0.1:4317/v1/projects/other%2Fone/tasks",
       "http://127.0.0.1:4317/v1/projects/other%2Fone/tasks/T-1",
+      "http://127.0.0.1:4317/v1/projects/other%2Fone/tasks/T-1/start",
+      "http://127.0.0.1:4317/v1/projects/other%2Fone/tasks/T-1/comments",
       "http://127.0.0.1:4317/v1/managers",
+      "http://127.0.0.1:4317/v1/managers/engines",
       "http://127.0.0.1:4317/v1/managers",
       "http://127.0.0.1:4317/v1/managers/km%2F1/send",
       "http://127.0.0.1:4317/v1/managers/km%2F1/stop",
@@ -160,6 +171,37 @@ describe("the address of the node", () => {
     expect(urls.map((u) => u.slice(base.length))).toEqual([
       "/workers/w0abcdefg/events",
       "/workers/w0abcdefg/events?native=1",
+    ]);
+  });
+
+  test("run_feed_the_feed_of_a_run_and_its_stream_go_to_the_run_of_the_named_project", async () => {
+    const { seen, fetch } = recorder();
+    const urls: string[] = [];
+    const Source = class {
+      constructor(url: string) {
+        urls.push(url);
+      }
+      addEventListener() {}
+      close() {}
+    };
+    const client = createNodeClient({
+      baseUrl: "http://127.0.0.1:4317",
+      auth: { kind: "cookie" },
+      fetch,
+      EventSource: Source as unknown as EventSourceLike,
+    });
+    client.setProject("open one");
+    await client.runFeed("r 1");
+    await client.runFeed("r 1", "other/p");
+    client.runFeedEvents("r 1", "", { events: {} }, "other/p");
+    client.runFeedEvents("r 1", "kw-r1:12&x", { events: {} });
+    expect(seen.map((s) => `${s.init?.method} ${s.url}`)).toEqual([
+      "GET http://127.0.0.1:4317/v1/projects/open%20one/runs/r%201/feed",
+      "GET http://127.0.0.1:4317/v1/projects/other%2Fp/runs/r%201/feed",
+    ]);
+    expect(urls).toEqual([
+      "http://127.0.0.1:4317/v1/projects/other%2Fp/runs/r%201/feed/events",
+      "http://127.0.0.1:4317/v1/projects/open%20one/runs/r%201/feed/events?from=kw-r1%3A12%26x",
     ]);
   });
 
@@ -289,7 +331,7 @@ describe("event streams", () => {
     expect(opened).toEqual([
       {
         url: "http://127.0.0.1:4317/v1/projects/p/runs/r%201/agent/events",
-        types: ["open", "agent", "message"],
+        types: ["open", "error", "agent", "message"],
         closed: true,
       },
     ]);
@@ -369,6 +411,58 @@ describe("a transport that is the way in", () => {
   });
 });
 
+test("e2e_reconnect_a_browser_stream_given_up_is_opened_again", async () => {
+  const opened: { readyState: number; fire: (type: string) => void; closed: boolean }[] = [];
+  class FakeSource {
+    readyState = 0;
+    closed = false;
+    private readonly on = new Map<string, (e: Event) => void>();
+    constructor(_url: string) {
+      opened.push(this as unknown as (typeof opened)[number]);
+    }
+    addEventListener(type: string, listener: (e: Event) => void) {
+      this.on.set(type, listener);
+    }
+    fire(type: string) {
+      this.on.get(type)?.(new Event(type));
+    }
+    close() {
+      this.closed = true;
+    }
+  }
+  const client = createNodeClient({
+    baseUrl: "http://127.0.0.1:4317",
+    auth: { kind: "cookie" },
+    fetch: recorder().fetch,
+    EventSource: FakeSource satisfies EventSourceLike,
+  });
+  let errors = 0;
+  const real = globalThis.setTimeout;
+  const delays: number[] = [];
+  globalThis.setTimeout = ((fn: () => void, ms: number) => {
+    delays.push(ms);
+    fn();
+    return 0;
+  }) as unknown as typeof setTimeout;
+  try {
+    const s = client.nodeEvents({ error: () => errors++, events: {} });
+    // A dropped stream the browser retries itself is left to it.
+    const first = opened[0];
+    first?.fire("error");
+    expect(opened).toHaveLength(1);
+    // One it gave up (a proxy's 502) is opened again.
+    if (first) first.readyState = 2;
+    first?.fire("error");
+    expect(opened).toHaveLength(2);
+    s.close();
+    expect(opened[1]?.closed).toBe(true);
+  } finally {
+    globalThis.setTimeout = real;
+  }
+  expect(errors).toBe(2);
+  expect(delays).toEqual([3_000]);
+});
+
 describe("fetchEvents", () => {
   const stream = (text: string) =>
     new Response(text, { headers: { "content-type": "text/event-stream" } });
@@ -416,6 +510,39 @@ describe("fetchEvents", () => {
     });
     await new Promise((r) => setTimeout(r, 10));
     expect(calls).toBe(1);
+  });
+
+  test("e2e_reconnect_a_proxy_502_while_the_node_restarts_is_asked_again", async () => {
+    const waits: number[] = [];
+    const answers = [
+      () => Response.json({}, { status: 502 }),
+      () => Response.json({}, { status: 503 }),
+      () => stream("data: back\n\n"),
+    ];
+    const got: string[] = [];
+    await new Promise<void>((resolve) => {
+      const s = fetchEvents(
+        async () => (answers.shift() ?? (() => Response.json({}, { status: 401 })))(),
+        "https://node.test/v1/events",
+        {},
+        {
+          open: () => got.push("open"),
+          events: {
+            message: (d) => {
+              got.push(d);
+              s.close();
+              resolve();
+            },
+          },
+        },
+        async (ms) => {
+          waits.push(ms);
+        },
+      );
+    });
+    expect(got).toEqual(["open", "back"]);
+    // Slower each time, from the default wait.
+    expect(waits).toEqual([6_000, 12_000]);
   });
 
   test("a listener that throws ends neither the stream nor the events after it", async () => {
@@ -525,10 +652,49 @@ describe("onboard the projects of the node's machine", () => {
     const answers: unknown[] = [
       { ok: true, engines: [{ name: "claude", found: true, version: "2.1.4", path: "/b/claude" }] },
       { ok: true, check: { path: "/p", git: false, kodel: false, pipelines: [] } },
-      { ok: true, project: { id: "app", state: "off" }, init: { git: true, kodel: true } },
+      {
+        ok: true,
+        project: { id: "app", state: "active" },
+        init: { git: true, kodel: true },
+        status: "served",
+      },
+      { ok: true, status: "gone" },
+      { ok: true, paused: { by: "laptop", at: 5 } },
       { ok: true },
-      { ok: true, project: { id: "my app", state: "off", serve: true } },
-      { ok: true, settings: { tasks: true }, warnings: [] },
+      {
+        ok: true,
+        settings: {
+          tasks: {
+            store: "home",
+            sources: [
+              { kind: "local", name: "local", options: {}, create: "agent", transition: "agent" },
+            ],
+            default_create: "local",
+          },
+        },
+        folder: "~/k",
+        tasks_folder: "~/.kodel/checkouts/k/tasks",
+        pipelines: { folder: "~/.kodel/checkouts/k/pipelines", in_project: [], on_machine: [] },
+        adapters: ["local"],
+      },
+      {
+        ok: true,
+        settings: {
+          tasks: {
+            store: "project",
+            sources: [
+              { kind: "local", name: "local", options: {}, create: "agent", transition: "agent" },
+            ],
+            default_create: "local",
+          },
+          agents: { max_runs: 1, max_parallel: 8 },
+          pipelines: { store: "home" as const, chosen: false },
+        },
+        folder: "/p",
+        tasks_folder: "/p/.kodel/tasks",
+        pipelines: { folder: "~/.kodel/checkouts/k/pipelines", in_project: [], on_machine: [] },
+        adapters: ["local"],
+      },
     ];
     let next = 0;
     const { seen, fetch } = recorder(() => Response.json(answers[next++]));
@@ -541,30 +707,51 @@ describe("onboard the projects of the node's machine", () => {
       { name: "claude", found: true, version: "2.1.4", path: "/b/claude" },
     ]);
     expect((await client.checkProject("/p")).path).toBe("/p");
-    expect(await client.addProject("/p", true, "app")).toEqual({
-      project: { id: "app", state: "off" },
+    // The add and the remove answer once the node has opened the project, or let it go.
+    expect(await client.addProject("/p", "app")).toEqual({
+      project: { id: "app", state: "active" },
       init: { git: true, kodel: true },
+      status: "served",
     });
-    await client.removeProject("my app");
-    expect((await client.serveProject("my app", true)).serve).toBe(true);
-    expect(await client.setProjectSettings("my app", { tasks: true })).toEqual({
-      settings: { tasks: true },
-      warnings: [],
+    expect(await client.removeProject("my app")).toEqual({ status: "gone" });
+    // TASK-ZDXQ: the queue of a project, then the node's; any paired device, a remote one's too.
+    expect(await client.pauseQueue(true, "my app")).toEqual({ by: "laptop", at: 5 });
+    expect(await client.pauseQueue(false)).toBeUndefined();
+    // TASK-SCVH: the settings are read and changed; the answer is the view without `ok`.
+    expect((await client.projectSettings("my app")).settings.tasks.store).toBe("home");
+    expect(await client.setProjectSettings("my app", { tasks: { store: "project" } })).toEqual({
+      settings: {
+        tasks: {
+          store: "project",
+          sources: [
+            { kind: "local", name: "local", options: {}, create: "agent", transition: "agent" },
+          ],
+          default_create: "local",
+        },
+        agents: { max_runs: 1, max_parallel: 8 },
+        pipelines: { store: "home" as const, chosen: false },
+      },
+      folder: "/p",
+      tasks_folder: "/p/.kodel/tasks",
+      pipelines: { folder: "~/.kodel/checkouts/k/pipelines", in_project: [], on_machine: [] },
+      adapters: ["local"],
     });
     expect(
       seen.map((s) => [s.init?.method, s.url.replace("http://127.0.0.1:4317", ""), s.init?.body]),
     ).toEqual([
       ["GET", "/v1/engines", undefined],
       ["POST", "/v1/projects/check", JSON.stringify({ path: "/p" })],
-      ["POST", "/v1/projects", JSON.stringify({ path: "/p", serve: true, id: "app" })],
+      ["POST", "/v1/projects", JSON.stringify({ path: "/p", id: "app" })],
       ["DELETE", "/v1/projects/my%20app", undefined],
-      ["POST", "/v1/projects/my%20app/serve", JSON.stringify({ on: true })],
-      ["POST", "/v1/projects/my%20app/settings", JSON.stringify({ tasks: true })],
+      ["POST", "/v1/projects/my%20app/autostart", JSON.stringify({ paused: true })],
+      ["POST", "/v1/node/autostart", JSON.stringify({ paused: false })],
+      ["GET", "/v1/projects/my%20app/settings", undefined],
+      ["POST", "/v1/projects/my%20app/settings", JSON.stringify({ tasks: { store: "project" } })],
     ]);
     // A call with no body says no type: the removal is its address alone.
     expect(headersOf(seen[3]).get("content-type")).toBeNull();
     expect(headersOf(seen[1]).get("content-type")).toBe("application/json");
-    // Without `serve` and `id`, the body has neither.
+    // Without `id`, the body has none.
     const bare = recorder(() =>
       Response.json({
         ok: true,
@@ -578,6 +765,23 @@ describe("onboard the projects of the node's machine", () => {
       fetch: bare.fetch,
     }).addProject("/q");
     expect(bare.seen[0]?.init?.body).toBe(JSON.stringify({ path: "/q" }));
+    // A remove with the files: the flag in the query, no body, a longer wait; the answer says what was deleted.
+    const files = recorder(() =>
+      Response.json({ ok: true, status: "gone", deleted: ["/wt/r_1", "/p"] }),
+    );
+    expect(
+      await createNodeClient({
+        baseUrl: "http://n",
+        auth: { kind: "cookie" },
+        fetch: files.fetch,
+      }).removeProject("my app", { files: true }),
+    ).toEqual({ status: "gone", deleted: ["/wt/r_1", "/p"] });
+    expect([files.seen[0]?.init?.method, files.seen[0]?.url, files.seen[0]?.init?.body]).toEqual([
+      "DELETE",
+      "http://n/v1/projects/my%20app?files=1",
+      undefined,
+    ]);
+    expect(headersOf(files.seen[0]).get(WAIT_HEADER)).toBe("120000");
     // A refusal is an ApiError with its code, as for every other call.
     const refusing = recorder(
       () =>
@@ -595,12 +799,39 @@ describe("onboard the projects of the node's machine", () => {
       () => remote.checkProject("/p"),
       () => remote.addProject("/p"),
       () => remote.removeProject("a"),
-      () => remote.serveProject("a", false),
-      () => remote.setProjectSettings("a", { tasks: false }),
+      () => remote.projectSettings("a"),
+      () => remote.setProjectSettings("a", { tasks: { store: "home" } }),
     ]) {
       const error = await call().catch((e: unknown) => e);
       expect(error).toBeInstanceOf(ApiError);
       expect([(error as ApiError).status, (error as ApiError).code]).toEqual([403, "local_only"]);
     }
+  });
+});
+
+describe("the node itself", () => {
+  test("node() reads /v1/node and returns what it says", async () => {
+    const node = {
+      pid: 7,
+      started: 1,
+      build: "0.1.0-beta.2+abc",
+      url: "http://127.0.0.1:4317",
+      mcp: false,
+      ask: false,
+    };
+    const { seen, fetch } = recorder(() => Response.json({ ok: true, node }));
+    const client = createNodeClient({
+      baseUrl: "http://127.0.0.1:4317",
+      auth: { kind: "bearer", token: "t" },
+      fetch,
+    });
+    expect(await client.node()).toEqual(node);
+    expect(seen[0]?.url).toBe("http://127.0.0.1:4317/v1/node");
+    expect(seen[0]?.init?.method).toBe("GET");
+  });
+
+  test("the API version is one constant, and its header is lower case", () => {
+    expect(NODE_API_VERSION).toBe("1");
+    expect(NODE_API_HEADER).toBe(NODE_API_HEADER.toLowerCase());
   });
 });

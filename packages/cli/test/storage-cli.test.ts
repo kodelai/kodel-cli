@@ -187,7 +187,7 @@ describe("kodel init --storage", () => {
     const result = await init("--storage", "project");
     expect(result.code).toBe(0);
     expect(await readFile(join(fresh, ".kodel", "config.yaml"), "utf8")).toBe(
-      "# The Kodel project config. Every key is optional.\nversion: 1\ntasks:\n  enabled: false\n",
+      "# The Kodel project config. Every key is optional.\nversion: 1\n",
     );
     expect(result.out).not.toContain("project_id");
   });
@@ -462,18 +462,22 @@ describe("a run of another checkout", () => {
 });
 
 describe("what stays in the project in home mode", () => {
-  test("worktrees and the hook log stay in the project; runs and the index do not", async () => {
-    // The default `worktree` mode: the run works in a worktree under `.kodel/worktrees`.
+  test("worktrees are the node's, outside the project and the state base; runs and the index are not in the project", async () => {
+    // The default `worktree` mode: the run works in a worktree in the node's folder of workspaces (TASK-WS).
     await writeFile(join(dir, ".kodel", "config.yaml"), `storage: home\nproject_id: ${ID}\n`);
     execFileSync("git", ["add", ".kodel"], { cwd: dir, stdio: "ignore" });
     execFileSync("git", ["commit", "-q", "-m", "config"], { cwd: dir, stdio: "ignore" });
     const place = await placeOf(dir, { KODEL_STATE_DIR: base });
-    const { run } = await hostFor(dir, place).start({
+    const { run, workdir } = await hostFor(dir, place).start({
       pipeline: "demo",
       task: "t",
       restart: false,
     });
-    expect(await exists(join(dir, ".kodel", "worktrees", run.runId))).toBe(true);
+    const worktree = workdir?.path ?? "";
+    expect(worktree.endsWith(run.runId)).toBe(true);
+    expect(await exists(worktree)).toBe(true);
+    expect(worktree.startsWith(dir)).toBe(false);
+    expect(worktree.startsWith(base)).toBe(false);
     expect(await exists(join(tree(), "runs", run.runId, "meta.json"))).toBe(true);
     expect(await exists(join(dir, ".kodel", "runs"))).toBe(false);
     expect(await exists(join(dir, ".kodel", "sessions.jsonl"))).toBe(false);
@@ -583,7 +587,17 @@ describe("the place is never built by hand", () => {
       { file: "packages/cli/src/elicit.ts", contains: ".kodel/runs/" },
       // Addresses of the node's API (TASK-JEGN), not folders: `/v1/projects/{id}/runs`.
       { file: "packages/cli/src/web/scope.ts", contains: "${P}/runs" },
+      { file: "packages/cli/src/web/scope.ts", contains: "${P}/proposals/" },
       { file: "packages/node-client/src/client.ts", contains: "${projectApi()}/runs" },
+      { file: "packages/node-client/src/client.ts", contains: "${projectApi(project)}/runs" },
+      { file: "packages/node-client/src/client.ts", contains: "${projectApi(project)}/proposals/" },
+      { file: "packages/node-client/src/client.ts", contains: "/v1/node/plugins/proposals/" },
+      { file: "packages/node-client/src/contract-check.ts", contains: "${project}/runs" },
+      // The node's own folder of proposed plugins (TASK-YX58), not a project's `.kodel/proposals`.
+      {
+        file: "packages/local/src/plugins/proposals.ts",
+        contains: 'join(base, "plugins", "proposals")',
+      },
     ];
     const pathLiteral = /\.kodel\/(?:runs|proposals)\b/;
     // A string "runs" or "proposals" as an argument of join/resolve, or `/runs` in a template string.

@@ -3,6 +3,7 @@
  * repository and the fake launcher: the lock, the admission inside it, `force`, the environment, the
  * pipeline from the last commit, the origin and the effect on the task.
  */
+
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -21,6 +22,8 @@ import {
 import { openTasksForTui } from "../src/tui/tasks-open";
 import { createWorkerOptions } from "../src/tui/worker-start";
 import { FakeLauncher } from "./fake-launcher";
+import { limited } from "./limits";
+import { writeKdlTasks } from "./task-settings";
 
 const pipelineText = (name: string, prompt = "write it") =>
   [
@@ -40,14 +43,13 @@ const pipelineText = (name: string, prompt = "write it") =>
     "",
   ].join("\n");
 
-const config = (extra = "") =>
-  `worktree:\n  mode: off\ntasks:\n  enabled: true\n  adapters:\n    local:\n      prefix: KDL\n${extra}`;
+const config = (extra = "") => `worktree:\n  mode: off\n${extra}`;
 
 let dir: string;
 const made: string[] = [];
 const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, stdio: "ignore" });
 
-beforeEach(() => {
+beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), "kodel-mstart-"));
   made.push(dir);
   git("init", "-q");
@@ -59,6 +61,7 @@ beforeEach(() => {
   writeFileSync(join(dir, ".gitignore"), ".kodel/runs\n.kodel/worktrees\n");
   git("add", "-A");
   git("commit", "-q", "-m", "initial");
+  await writeKdlTasks(dir);
 });
 afterEach(() => {
   for (const d of made.splice(0)) rmSync(d, { recursive: true, force: true });
@@ -70,7 +73,6 @@ const host = (extra: Partial<ConstructorParameters<typeof LocalPipelineHost>[0]>
 
 async function service() {
   const opened = await openTaskService({ storeRoot: storeRoot() });
-  if (!opened) throw new Error("tasks are off");
   return opened.service;
 }
 
@@ -123,7 +125,7 @@ const readTask = async (key: string): Promise<ManualTask> => {
   };
 };
 
-const unlimited: ManualServe = { max_workers: 9, max_runs: 9, start: [] };
+const unlimited: ManualServe = limited(9, 9);
 
 function deps(
   h: ManualStartHost,
@@ -286,13 +288,13 @@ describe("mstart limits, links and force", () => {
     const second = await seed({ title: "Second" });
     const launcher = new FakeLauncher();
     const h = host();
-    const one: ManualServe = { max_workers: 1, max_runs: 1, start: [] };
+    const one: ManualServe = limited(1, 1);
     const d = deps(asManual(h), launcher, { serve: async () => one });
     expect((await startManual(d, manager(first))).status).toBe("started");
     const full = await startManual(d, manager(second));
     if (full.status !== "refused") throw new Error(JSON.stringify(full));
     expect(full.why).toBe("full");
-    expect(full.reason).toContain("serve.max_runs");
+    expect(full.reason).toContain("agents.max_runs");
     expect(full.counts).toEqual({ runs: 1, max_runs: 1, workers: 1, max_workers: 1 });
     expect(full.hint).toContain("force");
     expect(launcher.starts).toHaveLength(1);
@@ -304,7 +306,7 @@ describe("mstart limits, links and force", () => {
     const launcher = new FakeLauncher();
     const h = host();
     const d = deps(asManual(h), launcher, {
-      serve: async () => ({ max_workers: 1, max_runs: 1, start: [] }),
+      serve: async () => limited(1, 1),
     });
     await startManual(d, manager(first));
     const forced = await startManual(d, manager(second, { force: true }));
@@ -362,7 +364,7 @@ describe("mstart limits, links and force", () => {
     const launcher = new FakeLauncher();
     const h = host();
     const d = deps(asManual(h), launcher, {
-      serve: async () => ({ max_workers: 1, max_runs: 1, start: [] }),
+      serve: async () => limited(1, 1),
     });
     // Nothing but the warnings that fired can be named: no field of the input carries `forced`.
     const input = manager(blocked, { force: true });
@@ -762,12 +764,12 @@ describe("mstart the TUI question", () => {
     const second = await seed({ title: "Second" });
     const launcher = new FakeLauncher();
     const h = host();
-    const opts = await options(h, launcher, { max_workers: 1, max_runs: 1, start: [] });
+    const opts = await options(h, launcher, limited(1, 1));
     expect((await opts.startTask?.(first, "one"))?.ok).toBe(true);
     const check = await opts.prepareStart?.(second);
     expect(check).toMatchObject({ ok: true });
     if (!check?.ok) throw new Error("refused");
-    expect(check.warning).toContain("serve.max_runs");
+    expect(check.warning).toContain("agents.max_runs");
     expect(check.warning).toEndWith("start it anyway?");
     expect((await opts.startTask?.(second, "one"))?.ok).toBe(true);
   }, 30_000);

@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { SESSION_FORMAT_VERSION } from "@kodel-ai/pipeline-core";
+import { SESSION_FORMAT_VERSION, SessionError } from "@kodel-ai/pipeline-core";
+import { PipesSessionAdapter } from "../src/session-pipes";
 import {
   publishSession,
   readWorker,
@@ -29,6 +30,7 @@ const record: SessionRecord = {
   spec: { argv: ["claude"], cwd: "/work", envNames: [] },
   started: 1,
   root: "/work",
+  epoch: 1,
 };
 const worker = { v: SESSION_FORMAT_VERSION, title: "t", branch: "kodel/w1", shared: false };
 
@@ -70,5 +72,48 @@ describe("worker.json is published with the session folder", () => {
     );
     expect(readWorker(newer)).toBe("newer");
     expect(snapshotOf(newer).session).toEqual({ v: SESSION_FORMAT_VERSION + 1, started: 0 });
+  });
+});
+
+describe("TASK-FGVA: a session started by hand is tied to a task afterwards", () => {
+  test("task_fgva_the_link_is_kept_in_the_worker_record_once", async () => {
+    const stateBase = base();
+    const root = base();
+    const adapter = new PipesSessionAdapter({
+      base: stateBase,
+      root,
+      holder: { exec: process.execPath, args: [] },
+      intermediate: { exec: process.execPath, args: [] },
+      now: () => 42,
+    });
+    mkdirSync(adapter.place.dir, { recursive: true });
+    const dir = join(adapter.place.dir, record.id);
+    publishSession(dir, record, { v: SESSION_FORMAT_VERSION, engine: "claude" }, worker);
+
+    expect(await adapter.linkTask(record.id, "KDL-1", "person")).toEqual({
+      title: "t",
+      branch: "kodel/w1",
+      shared: false,
+      task: "KDL-1",
+      linked: { by: "person", at: 42 },
+    });
+    expect(readWorker(dir)).toEqual({
+      ...worker,
+      task: "KDL-1",
+      linked: { by: "person", at: 42 },
+    });
+    // The same key is the same record; another one is refused and nothing changes.
+    expect((await adapter.linkTask(record.id, "KDL-1", "agent")).linked?.by).toBe("person");
+    await expect(adapter.linkTask(record.id, "KDL-2", "person")).rejects.toBeInstanceOf(
+      SessionError,
+    );
+    expect(readWorker(dir)).toMatchObject({ task: "KDL-1" });
+
+    // A session that is not one started by hand has no record to link.
+    const plain = join(adapter.place.dir, "a_000000002_abcd");
+    publishSession(plain, { ...record, id: "a_000000002_abcd" });
+    await expect(adapter.linkTask("a_000000002_abcd", "KDL-1", "person")).rejects.toThrow(
+      "not one started by hand",
+    );
   });
 });

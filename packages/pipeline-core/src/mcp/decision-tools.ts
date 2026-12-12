@@ -22,11 +22,27 @@ export interface AgentDecider {
       reason?: string;
       confirm_unverified?: boolean;
       attachments_fingerprint?: string;
+      comments?: "carry" | "drop";
     },
   ): Promise<ToolResult>;
   acceptChange(
     service: PipelineService,
     input: { run_id: string; change_hash: string; instruction: string; reason?: string },
+  ): Promise<ToolResult>;
+  /**
+   * Answers the open question of a step for the person (TASK-F8Y4); a host without questions serves no such tool.
+   * Accepting a check that failed its last round stays a person's (the engine refuses it).
+   */
+  answerQuestion?(
+    service: PipelineService,
+    input: {
+      run_id: string;
+      node_slug: string;
+      question_id: string;
+      reply?: string;
+      answers?: { question: string; option?: string; other?: string }[];
+      instruction: string;
+    },
   ): Promise<ToolResult>;
   /** Ends a run as canceled (NE3N); a host that cannot stop a run's agents serves no such tool. */
   cancelRun?(
@@ -77,7 +93,10 @@ export function decisionTools(
       description:
         "Approve or reject the step a run is waiting at, in place of the person, because they told you to. " +
         `${ONLY_WHEN_TOLD} ${otherwise} The decision is recorded in the run's history as made by the agent, with ` +
-        "your `instruction`. A rejection needs a reason unless comments were recorded at the step. If the " +
+        "your `instruction`. A rejection needs a reason unless comments were recorded at the step; it sends them " +
+        "back. An approval of a step with comments needs `comments`, as the person said: `carry` sends them to " +
+        "every step the approval leads into, `drop` deletes them; without it the approval is refused with " +
+        "GATE_COMMENTS_UNDECIDED (`details.count`), and you ask the person. If the " +
         "engine could not tell what changed since the step was reached, approving needs " +
         `\`confirm_unverified: true\`, and only if the person said to approve anyway. If ${inbox ? "manager_gate_changes lists attachments of the run, tell the person about them first; its answer" : "the waiting answer"} ` +
         "carries `attachments_fingerprint`, an approval must send it back as it is: when an attachment was " +
@@ -107,6 +126,12 @@ export function decisionTools(
         instruction,
         reason: z.string().max(LIMITS.reason).optional().describe("Why, in the person's words."),
         confirm_unverified: z.boolean().optional(),
+        comments: z
+          .enum(["carry", "drop"])
+          .optional()
+          .describe(
+            "When approving a step with comments: `carry` sends them to the agent of every next step, `drop` deletes them. Ask the person which.",
+          ),
         attachments_fingerprint: z
           .string()
           .max(4_096)
@@ -150,6 +175,54 @@ export function decisionTools(
       idempotent: false,
       run: (service, input) =>
         decider.acceptChange(service, input as Parameters<AgentDecider["acceptChange"]>[1]),
+    });
+  }
+  const answerQuestion = decider.answerQuestion;
+  if (flags.answerQuestion && answerQuestion !== undefined) {
+    tools.push({
+      name: "pipeline_answer_question",
+      title: "Answer a step's question for the person",
+      description:
+        `Answer the question a step of a run asks the person (${inbox ? "a `question` entry of manager_inbox" : "a waiting answer with reason `question`"}), ` +
+        `because they told you to. ${ONLY_WHEN_TOLD} ${otherwise} Give for each question the option the person chose, ` +
+        "or `other` with their own words when they chose none of the options; a question left out takes its " +
+        "recommendation. `reply` is the person's own words to the message. When the engine asks because a check " +
+        "failed its last round, `accept` is the person's alone and is refused here: choose round or back as they " +
+        `said, with their words for the author in \`reply\`. The answer is recorded in the run's history as made by the agent. ${answer}`,
+      shape: {
+        run_id: runId,
+        node_slug: z.string().min(1).max(LIMITS.name).describe("The step that asks."),
+        question_id: z
+          .string()
+          .min(1)
+          .max(LIMITS.name)
+          .describe("The id of the open question (`question_id`)."),
+        answers: z
+          .array(
+            z
+              .object({
+                question: z.string().min(1).max(16),
+                option: z.string().min(1).max(32).optional(),
+                other: z
+                  .string()
+                  .max(2_000)
+                  .optional()
+                  .describe("The person's own answer, in place of the options."),
+              })
+              .strict(),
+          )
+          .max(10)
+          .optional(),
+        reply: z.string().max(4_000).optional().describe("The person's words to the message."),
+        instruction,
+      },
+      readOnly: false,
+      idempotent: false,
+      run: (service, input) =>
+        answerQuestion(
+          service,
+          input as Parameters<NonNullable<AgentDecider["answerQuestion"]>>[1],
+        ),
     });
   }
   // A cancel ends a run for good: only a manager, which works no run, is given it (never a server

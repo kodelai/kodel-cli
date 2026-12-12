@@ -2,17 +2,20 @@
 
 import {
   cleanSessionName,
+  ENGINE_OPTIONS,
   EXECUTOR_SOURCES,
   type ExecutorSource,
   type JournalRecord,
   KodelError,
   type NextStep,
+  type Question,
   type RunState,
   runSlug,
   SAFE_SESSION_ID,
 } from "@kodel-ai/pipeline-core";
-import { NOT_A_SIGN_OF_LIFE } from "@kodel-ai/pipeline-core/serve";
-import { workerNotesOf } from "../worker-launcher";
+import { agentStoppedAt, NOT_A_SIGN_OF_LIFE, stepEnteredAt } from "@kodel-ai/pipeline-core/serve";
+import { agentExitedOf, type RunAgents } from "../agent-exited";
+import { type WorkerStatus, workerNotesOf } from "../worker-launcher";
 import type { PipeEntry } from "./pipelines";
 import { canReadPipelines, loadPipelines } from "./pipes-load";
 import {
@@ -22,6 +25,7 @@ import {
   formatAge,
   HEARTBEAT_STALE_MS,
   type Need,
+  type OpenQuestion,
   QUIET_MS,
   type Session,
   type StepLine,
@@ -70,6 +74,8 @@ const PAUSE_TEXT = {
   consecutive: "a step failed too many times in a row",
   total: "a step used up all its attempts",
   restarts: "engine work kept getting interrupted",
+  stop: "it was asked to stop after its step",
+  check_broken: "a check's reviewer could not judge",
 } as const;
 
 const STEP_STATE: Record<string, StepState> = {
@@ -90,12 +96,28 @@ const PIPELINES_EVERY_MS = 10_000;
 
 const pipelinesKept = new WeakMap<object, { at: number; key: string; entries: PipeEntry[] }>();
 
-export async function loadSessions(source: SessionSource, now: number): Promise<Loaded> {
+/**
+ * The runs of a project. With `agents`, a running run whose background agent ended outside a wait carries
+ * `agentExited`: the records are listed once for every open run, and only when one is open.
+ */
+export async function loadSessions(
+  source: SessionSource,
+  now: number,
+  agents?: RunAgents,
+): Promise<Loaded> {
   const [summaries, proposals] = await Promise.all([
     source.runSummaries(),
     source.pipelineProposals().catch(() => []),
   ]);
-  const sessions = await Promise.all(summaries.map((s) => buildSession(source, s, now)));
+  const open = summaries
+    .filter((s) => s.state !== undefined && !ENDED.includes(s.state.status))
+    .map((s) => s.meta.runId);
+  const workers =
+    agents === undefined || open.length === 0
+      ? new Map<string, WorkerStatus>()
+      : await agents.statuses(open).catch(() => new Map<string, WorkerStatus>());
+  const exited = agents === undefined ? undefined : { agents, workers };
+  const sessions = await Promise.all(summaries.map((s) => buildSession(source, s, now, exited)));
   if (!canReadPipelines(source)) return { sessions, proposals: proposals.length, pipelines: [] };
   // What is read again at once is what a person is waiting to see: a proposal, or a change of a run's
   // pipeline, that appeared or went. The rest can be a few seconds old.
@@ -114,10 +136,13 @@ export async function loadSessions(source: SessionSource, now: number): Promise<
 
 type Summary = Awaited<ReturnType<SessionSource["runSummaries"]>>[number];
 
+const ENDED: readonly string[] = ["completed", "failed", "canceled"];
+
 async function buildSession(
   source: SessionSource,
   { meta, state }: Summary,
   now: number,
+  exited?: { agents: RunAgents; workers: ReadonlyMap<string, WorkerStatus> },
 ): Promise<Session> {
   const foreignRoot = source.foreignRootOf?.(meta);
   const base = {
@@ -169,6 +194,7 @@ async function buildSession(
     ...(decided.lastWait === undefined ? {} : { lastWait: decided.lastWait }),
     ...(decided.decision === undefined ? {} : { decision: decided.decision, moved: decided.moved }),
     ...(gone === undefined ? {} : { workerGone: gone }),
+    ...(state.stopAfterStep === undefined ? {} : { stopAfterStep: "marked" as const }),
   };
   const ended =
     state.status === "completed" || state.status === "failed" || state.status === "canceled";
@@ -197,7 +223,48 @@ async function buildSession(
     return problem(full, error, state.startedAt, "This run cannot be read");
   }
   if ("waiting" in next) return fromWaiting(full, state, journal, next.waiting);
-  const session = running(full, state, journal, "running" in next, now);
+  // Stopped after its step and standing: it waits for the person's resume like a pause.
+  if ("stopped" in next && next.stopped.standing && next.stopped.node_slug !== undefined) {
+    const stood = fromWaiting(full, state, journal, {
+      reason: "paused",
+      node_slug: next.stopped.node_slug,
+      prompt: "The run stopped after its step, as it was asked to. Resume it to go on.",
+      how_to_decide: { cli: next.stopped.how_to_resume.cli },
+      tell_the_person: "",
+    });
+    return { ...stood, stopAfterStep: "stopped" };
+  }
+  const ran = running(full, state, journal, "running" in next, now);
+  const worker = exited?.workers.get(meta.runId);
+  const dead =
+    worker === undefined ? undefined : agentExitedOf(meta.runId, journal, worker, decided);
+  const line =
+    dead === undefined || worker === undefined
+      ? undefined
+      : await exited?.agents.lastError(worker.id).catch(() => undefined);
+  const withExit: Session =
+    dead === undefined
+      ? ran
+      : { ...ran, agentExited: { ...dead, ...(line === undefined ? {} : { line }) } };
+  // A live sdk agent that ended its turn at the step open for it, and that nobody woke: the run waits for the person.
+  const idle = exited?.agents.idleSince;
+  const stoppedAt =
+    dead === undefined &&
+    "node" in next &&
+    worker !== undefined &&
+    worker.state === "running" &&
+    idle !== undefined
+      ? agentStoppedAt({
+          live: true,
+          idleSince: await idle(worker.id).catch(() => undefined),
+          enteredAt: stepEnteredAt(journal),
+          now,
+        })
+      : undefined;
+  const session: Session =
+    stoppedAt === undefined || worker === undefined
+      ? withExit
+      : { ...withExit, agentStopped: { agent: worker.name, at: stoppedAt } };
   // Besides what the run does, a person is wanted: the answer names it with an open agent step
   // (`node`) or with the engine's own work (`running`).
   const others =
@@ -207,11 +274,22 @@ async function buildSession(
         ? next.node.also_waiting
         : undefined;
   const besides = (others ?? []).map((e) => ({
-    kind: e.reason === "gate" ? ("gate" as const) : ("pause" as const),
+    kind:
+      e.reason === "gate"
+        ? ("gate" as const)
+        : e.reason === "question"
+          ? ("question" as const)
+          : ("pause" as const),
     node: e.node_slug,
     command: e.how_to_decide.cli,
   }));
-  return besides.length > 0 ? { ...session, besides } : session;
+  // A question beside the work is answered from the page as well: its texts go with it.
+  const questions = besides.some((b) => b.kind === "question")
+    ? openQuestionsOf(state, journal)
+    : [];
+  return besides.length > 0
+    ? { ...session, besides, ...(questions.length === 0 ? {} : { questions }) }
+    : session;
 }
 
 /** A run that refuses to open: changed by hand (a person can accept it) or unreadable (nothing to decide). */
@@ -254,9 +332,20 @@ type Waiting = Extract<NextStep, { waiting: unknown }>["waiting"];
  * itself), so it is the one that was on the screen when the person looked.
  */
 function decisionsOf(state: RunState, w: Waiting): DecisionRef[] {
-  if (w.reason !== "gate" && w.reason !== "paused") return [];
+  if (w.reason !== "gate" && w.reason !== "paused" && w.reason !== "question") return [];
   const attemptOf = (node: string) =>
     state.active.find((v) => v.node === node && v.phase === "human")?.attempt;
+  const questionRef = (node: string, prompt: string, command: string): DecisionRef => {
+    const visit = state.active.find((v) => v.node === node && v.phase === "question");
+    return {
+      kind: "question",
+      node,
+      ...(visit === undefined ? {} : { attempt: visit.attempt }),
+      prompt,
+      command,
+      ...(visit?.question === undefined ? {} : { question: visit.question.id }),
+    };
+  };
   const ref = (
     kind: DecisionRef["kind"],
     node: string,
@@ -273,17 +362,69 @@ function decisionsOf(state: RunState, w: Waiting): DecisionRef[] {
   const first =
     w.reason === "gate"
       ? ref("gate", w.node_slug, w.attempt, w.prompt, w.how_to_decide.cli)
-      : ref("pause", w.node_slug, undefined, w.prompt, w.how_to_decide.cli);
+      : w.reason === "question"
+        ? questionRef(w.node_slug, w.prompt, w.how_to_decide.cli)
+        : ref("pause", w.node_slug, undefined, w.prompt, w.how_to_decide.cli);
   const others = (w.also_waiting ?? []).map((e) =>
     e.reason === "gate"
       ? ref("gate", e.node_slug, attemptOf(e.node_slug), e.prompt, e.how_to_decide.cli)
-      : ref("pause", e.node_slug, undefined, e.prompt, e.how_to_decide.cli),
+      : e.reason === "question"
+        ? questionRef(e.node_slug, e.prompt, e.how_to_decide.cli)
+        : ref("pause", e.node_slug, undefined, e.prompt, e.how_to_decide.cli),
   );
   return [first, ...others];
 }
 
+/**
+ * The questions the run asks the person, one per step that asks, with the texts the journal keeps (the state keeps
+ * ids only). A question whose record cannot be found is still listed, with its ids, so it can be answered.
+ */
+export function openQuestionsOf(state: RunState, journal: JournalRecord[]): OpenQuestion[] {
+  const out: OpenQuestion[] = [];
+  for (const visit of state.active) {
+    const open = visit.question;
+    if (visit.phase !== "question" || open === undefined) continue;
+    const record = journal.find((r) => r.event === "question_opened" && r.question === open.id);
+    const asked = (Array.isArray(record?.questions) ? record.questions : []) as Question[];
+    const textOf = new Map(asked.map((q) => [q.id, q]));
+    out.push({
+      id: open.id,
+      node: visit.node,
+      attempt: visit.attempt,
+      from: open.from,
+      ...(typeof record?.check_id === "string" ? { check: record.check_id } : {}),
+      ...(typeof record?.message === "string" ? { message: record.message } : {}),
+      questions: open.questions.map((shape) => {
+        const q = textOf.get(shape.id);
+        const optionOf = new Map((q?.options ?? []).map((o) => [o.id, o]));
+        return {
+          id: shape.id,
+          question: q?.question ?? shape.id,
+          ...(q?.context === undefined ? {} : { context: q.context }),
+          options: shape.options.map((id) => {
+            const o = optionOf.get(id);
+            return {
+              id,
+              label: o?.label ?? id,
+              ...(o?.leads_to === undefined ? {} : { leadsTo: o.leads_to }),
+              // Accepting a check that failed its last round is a person's decision alone (D-12).
+              ...(open.from === "engine" && id === ENGINE_OPTIONS.accept
+                ? { personOnly: true as const }
+                : {}),
+            };
+          }),
+          recommendation: shape.recommendation,
+        };
+      }),
+    });
+  }
+  return out;
+}
+
 function fromWaiting(base: Base, state: RunState, journal: JournalRecord[], w: Waiting): Session {
   const command = w.how_to_decide.cli;
+  const questions = openQuestionsOf(state, journal);
+  const asked = questions.length === 0 ? {} : { questions };
   if (w.reason === "pipeline_changed") {
     const edited = w.pipeline_change?.source === "file";
     const after =
@@ -316,7 +457,26 @@ function fromWaiting(base: Base, state: RunState, journal: JournalRecord[], w: W
       prompt: w.prompt,
       command,
       decisions: decisionsOf(state, w),
+      ...asked,
     });
+  }
+  if (w.reason === "question") {
+    const engine = w.question_from === "engine";
+    return waiting(
+      base,
+      "answer",
+      lastTs(journal, "question_opened") ?? sinceLast(journal, state),
+      {
+        step: "answer",
+        headline: engine
+          ? `The check of «${w.node_slug}» still fails: what now?`
+          : `Step «${w.node_slug}» asks you a question`,
+        prompt: w.prompt,
+        command,
+        decisions: decisionsOf(state, w),
+        ...asked,
+      },
+    );
   }
   return waiting(base, "approve", lastTs(journal, "gate_waiting") ?? sinceLast(journal, state), {
     step: "approve",
@@ -324,6 +484,7 @@ function fromWaiting(base: Base, state: RunState, journal: JournalRecord[], w: W
     prompt: w.prompt,
     command,
     decisions: decisionsOf(state, w),
+    ...asked,
   });
 }
 

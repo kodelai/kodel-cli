@@ -20,7 +20,9 @@ import { type RedactRule, redactText, validateSpec } from "@kodel-ai/pipeline-co
 import { AGENT_HUMAN_COMMANDS } from "./agent-commands";
 import type { AgentProfile, ProfileSessionArgv, ProfileWorkerArgv } from "./agent-profiles";
 import { digest } from "./claude-stream";
+import { CONNECTOR_HUMAN_COMMANDS } from "./connector-commands";
 import { plain } from "./plain";
+import { PLUGIN_HUMAN_COMMANDS } from "./plugin-commands";
 import { WORKER_TERMINAL_TIMEOUT_MS, type WorkerDecision } from "./worker-launcher";
 
 /** The tools the worker may use besides its kodel server. `Bash` whole: `dev.yaml` needs tests, git and gh. */
@@ -30,6 +32,7 @@ export const WORKER_TOOLS = ["Read", "Write", "Edit", "Glob", "Grep", "Bash", "A
 export const WORKER_DENIED = [
   "mcp__kodel__pipeline_decide_gate",
   "mcp__kodel__pipeline_accept_change",
+  "mcp__kodel__pipeline_answer_question",
   "mcp__kodel__manager_cancel_run",
 ] as const;
 
@@ -42,11 +45,14 @@ const WAIT_COMMAND_PATTERN = "wait r_*";
 /** The human-only commands, as `Bash` patterns refuse them: a verb after any spelling of the binary. */
 export const WORKER_DENIED_COMMANDS: readonly string[] = [
   "gate*",
+  "answer*",
   "ack*",
   "seal*",
   "resume*",
   "migrate*",
+  "run stop*",
   "run cancel*",
+  "run link*",
   // Not a person's command: a `-p` worker's turn ends at a wait, so it has nothing to watch.
   WAIT_COMMAND_PATTERN,
   "pipeline changes apply*",
@@ -55,6 +61,7 @@ export const WORKER_DENIED_COMMANDS: readonly string[] = [
   "pipeline proposals apply*",
   "pipeline proposals discard*",
   "task approve*",
+  "task publish*",
   "web pair*",
   "web revoke*",
   "web token add*",
@@ -62,9 +69,20 @@ export const WORKER_DENIED_COMMANDS: readonly string[] = [
   "daemon stop*",
   "project add*",
   "project rm*",
-  "project serve*",
+  "project pause*",
+  "project resume*",
+  "workspace rm*",
+  "workspace add-repo*",
+  "port link*",
+  "port close*",
+  "port share*",
+  "port unshare*",
+  "project repo add*",
+  "project repo rm*",
   // Not a person's command, but a worker never starts a node of its own (it refuses under KODEL_ENGINE too).
   "daemon run*",
+  ...PLUGIN_HUMAN_COMMANDS.map((command) => `${command}*`),
+  ...CONNECTOR_HUMAN_COMMANDS.map((command) => `${command}*`),
   ...AGENT_HUMAN_COMMANDS.map((command) => `${command}*`),
 ];
 
@@ -171,6 +189,17 @@ export interface McpConfigInput {
    * Without it the server offers none: a `-p` worker's turn ends there.
    */
   waitCommand?: string;
+  /** The node drives the agent one step at a time (`--host-drives`, decision V13). */
+  hostDrives?: boolean;
+  /** The person decides a gate in the window (`--decide-in-window`): the agent of a `worker: sdk` session. */
+  decideInWindow?: boolean;
+  /** The run the agent works (`--run`): its server serves the connectors of that run's steps (TASK-YX58). */
+  run?: string;
+  /**
+   * A session a person started by hand, with no run (`--manual-session`, TS4), and the task it was started on
+   * (`--session-task`): its agent is told the key, or offered once to create or link a task.
+   */
+  manual?: { task?: string };
 }
 
 /**
@@ -193,6 +222,15 @@ export function workerMcpConfig(input: McpConfigInput): string {
           "worker",
           "--no-decisions",
           ...wait,
+          ...(input.hostDrives === true ? ["--host-drives"] : []),
+          ...(input.decideInWindow === true ? ["--decide-in-window"] : []),
+          ...(input.run === undefined ? [] : ["--run", input.run]),
+          ...(input.manual === undefined
+            ? []
+            : [
+                "--manual-session",
+                ...(input.manual.task === undefined ? [] : ["--session-task", input.manual.task]),
+              ]),
         ],
         ...(input.stateDir === undefined ? {} : { env: { KODEL_STATE_DIR: input.stateDir } }),
       },
@@ -440,6 +478,7 @@ export function sdkWorkerArgv(input: Omit<ProfileWorkerArgv, "mechanism" | "comm
     "--permission-mode",
     input.permissions ?? "dontAsk",
     ...(input.model === undefined ? [] : ["--model", input.model]),
+    ...(input.effort === undefined ? [] : ["--effort", input.effort]),
     "--allowedTools",
     input.allowed.join(","),
     "--disallowedTools",
@@ -483,6 +522,7 @@ const FIXED: Readonly<Record<string, Partial<Record<WorkerMechanism, FixedElemen
   },
   // A terminal worker's `--model` is the person's flag of `terminal.command`, read by its grammar below.
   "--model": { sdk: { values: 1, only: /^[^-]/ } },
+  "--effort": { sdk: { values: 1, only: /^(minimal|low|medium|high|xhigh|max)$/ } },
   "--allowedTools": EVERY({ values: 1 }),
   "--disallowedTools": EVERY({ values: 1 }),
 };
@@ -578,6 +618,7 @@ const KIND_WORDS: Record<WorkerDecision["kind"], string> = {
   gate: "gate",
   pause: "pause",
   pipeline_change: "pipeline change",
+  question: "question",
 };
 
 /** The reason of a decision as the question and the prompt show it: redacted, plain, cut. */
@@ -774,6 +815,8 @@ export const claudeProfile: AgentProfile = {
   resumeAcrossModes: true,
   mechanisms: ["terminal", "print", "sdk"],
   auth: { status: "claude auth status", login: "claude auth login" },
+  // `--permission-prompts none` (sdkWorkerArgv) came in 2.1.332.
+  sdkMinVersion: { version: "2.1.332", update: "claude update" },
   wait: "background",
   workerArgv: ({ mechanism, ...input }) =>
     mechanism === "terminal"

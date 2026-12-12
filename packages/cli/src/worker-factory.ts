@@ -11,10 +11,11 @@ import {
   openTaskService,
   resolveBase,
   type ServeLauncherPort,
+  sandboxSettingsOf,
   type UnattendedEngines,
   unattendedEngines,
 } from "@kodel-ai/local";
-import { KodelError, resolveToolSet } from "@kodel-ai/pipeline-core";
+import { connectorToolName, KodelError, resolveToolSet } from "@kodel-ai/pipeline-core";
 import type { ServeWorkerView } from "@kodel-ai/pipeline-core/serve";
 import { pipesAdapter } from "./agent-commands";
 import { terminalSizeOf } from "./attach-client";
@@ -53,10 +54,16 @@ export async function workerServedTools(dataDir: string): Promise<string[]> {
     available: [
       // Attachments included, as the local host keeps them: a worker that could not call their tools
       // could never satisfy an `attachment` check.
-      ...toolsFor({ taskLink: opened?.runLink !== undefined, attachments: true }),
+      ...toolsFor({ taskLink: opened?.runLink !== undefined, attachments: true, code: true }),
       ...HISTORY_TOOLS,
       ...MANAGER_TOOLS,
-      ...(opened === undefined ? [] : buildTaskTools(opened.service.capabilities)),
+      ...(opened === undefined
+        ? []
+        : buildTaskTools(
+            opened.service.capabilities,
+            undefined,
+            opened.service.sources.map((source) => source.name),
+          )),
     ],
   });
   if (resolved.refused !== undefined) throw new KodelError("CONFIG_INVALID", resolved.refused);
@@ -78,6 +85,7 @@ export async function openWorkerLauncher(input: WorkerLauncherInput): Promise<Wo
     environment,
     rules: [],
     servedTools,
+    connectorTools: () => projectConnectorTools(root, environment),
     which: (name) => findOnPath(name, environment),
     exec: execChild,
     platform: input.platform ?? process.platform,
@@ -90,6 +98,8 @@ export async function openWorkerLauncher(input: WorkerLauncherInput): Promise<Wo
     // The engine a `serve.start` rule names is held to the commit as well (only the engine: R-4).
     ruleEngines: () => committedRuleEngines({ root, storeRoot: input.dataDir }),
     terminalSize: () => terminalSizeOf(process.stdout),
+    // Read at every start: a person who changes the registry's sandbox changes the next agent's (TASK-M4CA).
+    sandbox: () => sandboxSettingsOf(resolveBase(environment), environment),
   });
 }
 
@@ -138,4 +148,21 @@ export function serveLauncherOf(launcher: WorkerLauncher): ServeLauncherPort {
       return out;
     },
   };
+}
+
+/** The connectors' tools a project's agents may be served (`<connector>__<tool>`): approved and granted now. */
+export async function projectConnectorTools(
+  root: string,
+  environment: Record<string, string | undefined>,
+): Promise<string[]> {
+  const { connectorPlace } = await import("@kodel-ai/local");
+  const place = await connectorPlace(root, environment);
+  const o = { signal: AbortSignal.timeout(30_000) };
+  const names: string[] = [];
+  for (const c of await place.source.list(place.scope, o)) {
+    if (c.facts.grant === undefined) continue;
+    for (const t of await place.source.tools(c.id, place.scope, o))
+      names.push(connectorToolName(c.id, t.name));
+  }
+  return names;
 }

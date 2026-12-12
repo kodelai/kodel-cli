@@ -24,6 +24,7 @@ const answerSchema = z.object({
   run: z.string().min(1).max(128),
   outcome: z.string(),
   run_over: z.boolean(),
+  stopped: z.boolean().optional(),
   last_decision: z
     .object({ seq: z.number().int(), at: z.number(), what: z.string().max(4096) })
     .optional(),
@@ -33,6 +34,8 @@ export interface WatchAnswer {
   run: string;
   outcome: "decided" | "not_waiting" | "gave_up";
   run_over: boolean;
+  /** The run was stopped after its step and stands: the agent's work on it is over, as at its end. */
+  stopped?: boolean;
   last_decision?: { seq: number; at: number; what: string };
 }
 
@@ -118,7 +121,7 @@ export interface WatcherDeps {
   lastCall: () => number | undefined;
   /** Begins a turn with this text. */
   tell: (text: string) => void;
-  /** The session ends: the run is over (`0`), or the watcher failed for good (`1`, with the text of an error). */
+  /** The session ends: the run is over or stopped after its step (`0`), or the watcher failed for good (`1`, with the text of an error). */
   end: (how: { code: number; error?: string }) => void;
 }
 
@@ -232,7 +235,7 @@ export class SdkWatcher {
       return;
     }
     this.failures = 0;
-    if (answer.run_over) {
+    if (answer.run_over || answer.stopped === true) {
       this.stop();
       this.deps.end({ code: 0 });
       return;

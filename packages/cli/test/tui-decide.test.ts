@@ -316,6 +316,76 @@ describe("task_dxn6 approve and reject from the TUI", () => {
   });
 });
 
+describe("t_approve_comments approve from the TUI at a gate with comments", () => {
+  test("t_approve_comments_tui_asks_what_becomes_of_them_and_esc_writes_nothing", async () => {
+    const h = host();
+    const run = await atGate(h);
+    await run.reportResult("approve", 1, { rows: [{ place: "a.ts", problem: "too big" }] });
+    const tools = createDecisionTools(h);
+    let m = await press(await modelOf(h, run.runId), tools, "a");
+    expect(m.flow?.phase).toBe("comments");
+    expect(m.flow?.commentCount).toBe(1);
+    const screen = render(m, { cols: 100, rows: 30 }).map(stripAnsi).join("\n");
+    expect(screen).toContain("1 comment on this gate. What to do with it?");
+    expect(screen).toContain("[s Send to the agent]");
+    expect(screen).toContain("[d Delete]");
+    m = await press(m, tools, "escape");
+    expect(m.flow).toBeNull();
+    expect((await run.state()).active.map((v) => v.phase)).toEqual(["human"]);
+  });
+
+  test("t_approve_comments_tui_send_shows_them_then_carries_them", async () => {
+    const h = host();
+    const run = await atGate(h);
+    await run.reportResult("approve", 1, { rows: [{ place: "a.ts", problem: "too big" }] });
+    const tools = createDecisionTools(h);
+    let m = await press(await modelOf(h, run.runId), tools, "a", "s");
+    expect(m.flow?.phase).toBe("confirm");
+    expect(m.flow?.questions[0]).toContain("will go to the next step with the approval");
+    m = await press(m, tools, "y");
+    expect(m.notice).toBe("Approved «approve».");
+    expect((await record(run, "gate_decided"))[0]?.comments).toEqual({
+      count: 1,
+      choice: "carried",
+      to: [],
+    });
+  });
+
+  test("t_approve_comments_tui_delete_drops_them", async () => {
+    const h = host();
+    const run = await atGate(h);
+    await run.reportResult("approve", 1, { rows: [{ place: "a.ts", problem: "too big" }] });
+    const tools = createDecisionTools(h);
+    let m = await press(await modelOf(h, run.runId), tools, "a", "d");
+    expect(m.flow?.questions[0]).toContain("will be dropped");
+    m = await press(m, tools, "y");
+    expect(m.notice).toBe("Approved «approve».");
+    expect((await record(run, "gate_decided"))[0]?.comments).toEqual({
+      count: 1,
+      choice: "dropped",
+    });
+  });
+
+  test("t_approve_comments_the_command_asks_or_takes_a_flag", async () => {
+    const h = host();
+    const run = await atGate(h);
+    await run.reportResult("approve", 1, { rows: [{ place: "a.ts", problem: "too big" }] });
+    const both = await cli("gate", "approve", run.runId, "--with-comments", "--drop-comments");
+    expect(both.code).not.toBe(0);
+    expect(both.err).toContain("do not go together");
+    // no flag: the person is asked, and says yes
+    const asked = await cli("gate", "approve", run.runId);
+    expect(asked.code).toBe(0);
+    expect((await record(run, "gate_decided"))[0]?.comments).toMatchObject({ choice: "carried" });
+    const other = await atGate(h, "u");
+    await other.reportResult("approve", 1, { rows: [{ place: "b.ts", problem: "nit" }] });
+    expect((await cli("gate", "approve", other.runId, "--drop-comments")).code).toBe(0);
+    expect((await record(other, "gate_decided"))[0]?.comments).toMatchObject({
+      choice: "dropped",
+    });
+  });
+});
+
 describe("task_dxn6 refusals", () => {
   const edit = (name: string) =>
     writeFile(
@@ -963,7 +1033,7 @@ describe("task_dxn6 the record", () => {
     const tools = createDecisionTools(h);
     await press(await modelOf(h, viaTui.runId), tools, "a", "y");
     const norm = async (run: LocalRun) =>
-      (await record(run, "gate_decided")).map((r) => ({ ...r, ts: 0, seq: 0 }));
+      (await record(run, "gate_decided")).map((r) => ({ ...r, id: "", ts: 0, seq: 0 }));
     expect(await norm(viaTui)).toEqual(await norm(viaCommand));
     // and a rejection with a reason
     const c2 = await atGate(h, "command 2");
@@ -981,8 +1051,25 @@ describe("task_dxn6 the record", () => {
     expect((await cli("resume", p1.runId)).code).toBe(0);
     await press(await modelOf(h, p2.runId), tools, "a", "y");
     const resumed = async (run: LocalRun) =>
-      (await record(run, "run_resumed")).map((r) => ({ ...r, ts: 0, seq: 0 }));
+      (await record(run, "run_resumed")).map((r) => ({ ...r, id: "", ts: 0, seq: 0 }));
     expect(await resumed(p2)).toEqual(await resumed(p1));
+  }, 15_000);
+});
+
+describe("a window's confirmation is the only one", () => {
+  test("gate_check_warns_a_window_only_of_what_its_panel_did_not_show", async () => {
+    const h = host();
+    const run = await atGate(h);
+    await run.reportResult("approve", 1, { rows: [{ place: "plan.md:7", problem: "pin 24.19" }] });
+    const tools = createDecisionTools(h);
+    const checked = await tools.check(run.runId, {
+      flow: 1,
+      ref: { kind: "gate", node: "approve", attempt: 1, prompt: "", command: "" },
+      decision: "reject",
+    });
+    // The terminal still asks its question; a window, whose panel showed the comments, is warned of nothing.
+    expect(checked).toMatchObject({ ok: true, warnings: [] });
+    expect(checked.ok && checked.questions[0]).toContain('Reject "approve"');
   });
 });
 

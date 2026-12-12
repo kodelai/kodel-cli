@@ -16,6 +16,7 @@ import {
   DEFAULT_AGENTS,
   DEFAULT_WORKTREE_DIR,
   HISTORY_SECTION_KEYS,
+  loadAgentHints,
   loadConfig,
   loadMcpRoles,
 } from "../src";
@@ -34,6 +35,8 @@ const OFF_AGENT = {
   cancel_run: false,
   start_task: false,
   stop_agent: false,
+  exec: false,
+  answer_question: false,
 };
 const write = (text: string) => writeFile(join(dir, CONFIG_FILE), text);
 const failure = async (text: string) => {
@@ -45,7 +48,8 @@ const failure = async (text: string) => {
 
 describe("the project config", () => {
   test("tNN_config_defaults_when_there_is_no_file_or_it_is_empty", async () => {
-    const expected = { mode: "auto" as const, dir: DEFAULT_WORKTREE_DIR };
+    // No `dir`: the node's folder of workspaces (TASK-WS).
+    const expected = { mode: "auto" as const };
     expect((await loadConfig(dir)).worktree).toEqual(expected);
     await write("");
     expect((await loadConfig(dir)).worktree).toEqual(expected);
@@ -54,15 +58,9 @@ describe("the project config", () => {
       version: "1.0.0",
       worktree: expected,
       pipeline: { uncommitted: "ask" },
-      agent_hints: { wait: true },
+      agent_hints: { wait: true, suggest_task: true },
       decisions: { dialog: false, agent: OFF_AGENT },
-      tasks: {
-        enabled: false,
-        adapter: "local",
-        timeout_s: 30,
-        on_run: { mode: "auto" },
-        adapters: {},
-      },
+      tasks: { timeout_s: 30, on_run: { mode: "auto" } },
       history: {
         ...DEFAULT_HISTORY,
         agent_log: DEFAULT_AGENT_LOG,
@@ -72,35 +70,35 @@ describe("the project config", () => {
       agents: { subagents: "auto", max_parallel: 8, claim_ttl_s: 900 },
       storage: "project",
       engines: {},
-      serve: { enabled: false, max_workers: 1, max_runs: 1, stalled_after_s: 1800, start: [] },
+      serve: {
+        stalled_after_s: 1800,
+        start: [],
+        no_rule: "no serve.start rule in .kodel/config.yaml",
+      },
       mcp: { roles: {} },
+      commands: {},
     });
   });
 
-  test("t3_t4_tasks_are_off_by_default_and_the_settings_of_each_adapter_have_their_own_block", async () => {
-    expect((await loadConfig(dir)).tasks.enabled).toBe(false);
-    await write(
-      [
-        "tasks:",
-        "  enabled: true",
-        "  adapter: jira",
-        "  timeout_s: 10",
-        "  adapters:",
-        "    local:",
-        "      prefix: KDL",
-        "    jira:",
-        "      site: https://acme.atlassian.net",
-        "",
-      ].join("\n"),
-    );
-    expect((await loadConfig(dir)).tasks).toEqual({
-      enabled: true,
-      adapter: "jira",
-      timeout_s: 10,
-      on_run: { mode: "auto" },
-      // Both blocks are kept as they are: whichever adapter is in use checks its own.
-      adapters: { local: { prefix: "KDL" }, jira: { site: "https://acme.atlassian.net" } },
-    });
+  test("task_scvh_the_config_keeps_only_the_project_keys_of_tasks", async () => {
+    await write("tasks:\n  timeout_s: 10\n  on_run:\n    mode: ask\n");
+    expect((await loadConfig(dir)).tasks).toEqual({ timeout_s: 10, on_run: { mode: "ask" } });
+    // What moved to the person's settings of the project is refused by name, with where it went.
+    for (const key of ["adapter", "adapters"]) {
+      const error = await failure(`tasks:\n  ${key}: x\n`);
+      expect(error.code).toBe("CONFIG_INVALID");
+      expect(error.message).toContain(`tasks.${key} is no longer read`);
+      expect(error.message).toContain("docs/tasks.md");
+    }
+  });
+
+  test("task_scvh_a_leftover_tasks_enabled_is_passed_over", async () => {
+    for (const value of ["true", "false"]) {
+      await write(`tasks:\n  enabled: ${value}\n  timeout_s: 10\n`);
+      const { tasks } = await loadConfig(dir);
+      expect(tasks).toMatchObject({ timeout_s: 10 });
+      expect("enabled" in tasks).toBe(false);
+    }
   });
 
   test("t4_a_misspelled_core_key_under_tasks_is_refused_by_name", async () => {
@@ -108,7 +106,6 @@ describe("the project config", () => {
     expect(error.code).toBe("CONFIG_INVALID");
     expect(error.message).toContain("enable");
     expect((await failure("tasks:\n  timeout_s: 0\n")).code).toBe("CONFIG_INVALID");
-    expect((await failure("tasks:\n  adapter: ''\n")).code).toBe("CONFIG_INVALID");
   });
 
   test("t5_an_unknown_top_level_key_names_a_newer_kodel_as_the_likely_cause", async () => {
@@ -129,15 +126,25 @@ describe("the project config", () => {
   });
 
   test("tNN_config_can_turn_off_the_offer_of_kodel_wait", async () => {
-    expect((await loadConfig(dir)).agent_hints).toEqual({ wait: true });
+    expect((await loadConfig(dir)).agent_hints).toEqual({ wait: true, suggest_task: true });
     await write("agent_hints:\n  wait: false\n");
-    expect((await loadConfig(dir)).agent_hints).toEqual({ wait: false });
+    expect((await loadConfig(dir)).agent_hints).toEqual({ wait: false, suggest_task: true });
     await write("agent_hints: {}\n");
-    expect((await loadConfig(dir)).agent_hints).toEqual({ wait: true });
+    expect((await loadConfig(dir)).agent_hints).toEqual({ wait: true, suggest_task: true });
     // A word is not a boolean, and a misspelled key is named, not ignored.
     expect((await failure("agent_hints:\n  wait: never\n")).code).toBe("CONFIG_INVALID");
     expect((await failure("agent_hints:\n  waits: false\n")).message).toContain("waits");
     expect((await failure("agent_hint:\n  wait: false\n")).message).toContain("agent_hint");
+  });
+
+  test("task_6fbt_config_can_turn_off_the_offer_of_a_task", async () => {
+    await write("agent_hints:\n  suggest_task: false\n");
+    expect((await loadConfig(dir)).agent_hints).toEqual({ wait: true, suggest_task: false });
+    expect(await loadAgentHints(dir)).toEqual({ wait: true, suggest_task: false });
+    expect((await failure("agent_hints:\n  suggest_task: maybe\n")).code).toBe("CONFIG_INVALID");
+    // A bad value elsewhere does not undo the hint.
+    await write("agent_hints:\n  suggest_task: false\nworktree:\n  mode: sideways\n");
+    expect((await loadAgentHints(dir)).suggest_task).toBe(false);
   });
 
   test("t_decisions_defaults_are_all_off", async () => {
@@ -234,9 +241,9 @@ describe("the project config", () => {
     expect(error.message).toContain("upgrade");
   });
   test("run_task_on_run_mode_defaults_to_auto_and_a_bad_value_names_the_three", async () => {
-    await write("tasks:\n  enabled: true\n  on_run:\n    mode: ask\n");
+    await write("tasks:\n  on_run:\n    mode: ask\n");
     expect((await loadConfig(dir)).tasks.on_run).toEqual({ mode: "ask" });
-    await write("tasks:\n  enabled: true\n  on_run: {}\n");
+    await write("tasks:\n  on_run: {}\n");
     expect((await loadConfig(dir)).tasks.on_run).toEqual({ mode: "auto" });
     await write("tasks:\n  on_run:\n    mode: sometimes\n");
     await expect(loadConfig(dir)).rejects.toThrow(/auto.*ask.*disabled/);
@@ -465,10 +472,11 @@ describe("t40 the agents section", () => {
   });
 
   test("t40_config_agents_block_parses", async () => {
+    // `max_parallel` is the host's now (the project's settings): passed over here.
     await write("agents:\n  subagents: yes\n  max_parallel: 3\n  claim_ttl_s: 120\n");
     expect((await loadConfig(dir)).agents).toEqual({
       subagents: "yes",
-      max_parallel: 3,
+      max_parallel: DEFAULT_AGENTS.max_parallel,
       claim_ttl_s: 120,
     });
     await write("agents:\n  subagents: no\n");
@@ -477,12 +485,6 @@ describe("t40 the agents section", () => {
 
   test("t40_config_agents_bad_values_refused", async () => {
     expect((await failure("agents:\n  subagents: maybe\n")).message).toContain("agents.subagents");
-    expect((await failure("agents:\n  max_parallel: 0\n")).message).toContain(
-      "agents.max_parallel",
-    );
-    expect((await failure("agents:\n  max_parallel: 1.5\n")).message).toContain(
-      "agents.max_parallel",
-    );
     expect((await failure("agents:\n  claim_ttl_s: 0\n")).message).toContain("agents.claim_ttl_s");
     expect((await failure("agents:\n  claim_ttl_s: 100000\n")).message).toContain(
       "agents.claim_ttl_s",
@@ -634,11 +636,11 @@ describe("5m9d the mcp block of the config", () => {
   test("5m9d_a_bad_block_elsewhere_is_not_the_mcp_readers", async () => {
     // The whole config is refused, and the block that narrows the server is still read on its own.
     const text =
-      "tasks:\n  enabled: maybe\nmcp:\n  roles:\n    manager:\n      remove: [history_stats]\n";
+      "tasks:\n  timeout_s: 0\nmcp:\n  roles:\n    manager:\n      remove: [history_stats]\n";
     expect((await failure(text)).message).toContain("tasks");
     expect(await loadMcpRoles(dir)).toEqual({ manager: { remove: ["history_stats"] } });
     // With no mcp block a broken config narrows nothing, as before.
-    await write("tasks:\n  enabled: maybe\n");
+    await write("tasks:\n  timeout_s: 0\n");
     expect(await loadMcpRoles(dir)).toEqual({});
   });
 

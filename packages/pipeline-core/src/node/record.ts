@@ -39,6 +39,11 @@ const projectSchema = z
     detail: z.string().optional(),
     /** Since when the node serves it (milliseconds). */
     serving_since: time.optional(),
+    /**
+     * The agents of the project at work at its last cycle, as the host counted them (runs' agents and sessions started
+     * by hand): what a start made outside the node (the TUI) adds to the executor's load.
+     */
+    working: z.number().int().nonnegative().optional(),
   })
   .strict();
 
@@ -69,10 +74,18 @@ export const nodeRecordSchema = z
     projects: z.array(projectSchema),
     /**
      * The newest version of the registry (`projects.yaml`) this node reads. A node of an older build does not write
-     * it, which means 1: `kodel project add|rm|serve` refuse to write a registry with a `manager:` block while such a
+     * it, which means 1: `kodel project add|rm|pause|resume` refuse to write a registry with a `manager:` block while such a
      * node runs, because it would stay on the last registry it read.
      */
     registry: z.number().int().positive().optional(),
+    /** The executor of this node: the agents it runs at work at once (`max_agents`) and how many are at work now. */
+    agents: z
+      .object({
+        max_agents: z.number().int().positive(),
+        working: z.number().int().nonnegative(),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
 

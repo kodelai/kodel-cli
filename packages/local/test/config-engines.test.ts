@@ -267,7 +267,7 @@ describe("t47 the engines block is used as committed", () => {
 
     // A `serve` edit beside it, a comment and another order of the keys: still the committed block.
     await write(
-      "# mine\nserve:\n  max_workers: 2\nengines:\n  claude: { worker: terminal }\n",
+      "# mine\nserve:\n  stalled_after_s: 60\nengines:\n  claude: { worker: terminal }\n",
       store,
     );
     expect(await unattended()).toEqual(used);
@@ -440,7 +440,7 @@ describe("t47 the engines block is used as committed", () => {
       expect(enginesQuestion(found)[0]).toContain("cannot be read");
     }
     // A committed file with no block, and a working copy with none: equal.
-    await write("serve:\n  max_workers: 2\n", store);
+    await write("serve:\n  stalled_after_s: 60\n", store);
     expect((await against({ kind: "held", text: "version: 1\n" })).state).toBe("committed");
     expect((await against({ kind: "not_committed" })).state).toBe("committed");
     // A working copy that does not load is the caller's error, before git is asked.
@@ -625,7 +625,7 @@ describe("fhxb codex and opencode as workers", () => {
     });
     expect(WORKER_ENGINES.codex).toEqual({
       terminalFlags: [],
-      withoutProfile: false,
+      withoutProfile: true,
       mechanisms: ["sdk"],
     });
     // A step profile named codex, with no worker key, loads as before.
@@ -652,10 +652,10 @@ describe("fhxb codex and opencode as workers", () => {
     });
     expect(WORKER_ENGINES.opencode).toEqual({
       terminalFlags: [],
-      withoutProfile: false,
+      withoutProfile: true,
       mechanisms: ["sdk"],
     });
-    expect(canBeWorkerEngine("opencode", {})).toBe(false);
+    expect(canBeWorkerEngine("opencode", {})).toBe(true);
     expect(canBeWorkerEngine("opencode", { opencode: { worker: "sdk" } })).toBe(true);
   });
 });

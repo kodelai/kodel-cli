@@ -5,9 +5,11 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./cards": "./src/cards.ts",
     "./hooks": "./src/hooks-index.ts",
     "./mcp": "./src/mcp/index.ts",
     "./node": "./src/node/index.ts",
+    "./plugins": "./src/plugins/index.ts",
     "./serve": "./src/serve/index.ts"
   },
   "dependencies": {

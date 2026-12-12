@@ -204,7 +204,8 @@ describe("what the hook loads", () => {
   test("storage_hook_imports_nothing_heavy", async () => {
     const src = new URL("../src/", import.meta.url).pathname;
     const files = {
-      "storage-paths.ts": () => false,
+      "storage-paths.ts": (spec: string) => spec === "./node-roots",
+      "node-roots.ts": () => false,
       "hooks/session-registrar.ts": (spec: string) =>
         spec === "@kodel-ai/pipeline-core/hooks" || spec === "../storage-paths",
     } as const;

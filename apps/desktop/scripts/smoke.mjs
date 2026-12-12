@@ -6,6 +6,8 @@
 // On Linux run it under a display (`xvfb-run`).
 //
 //   node scripts/smoke.mjs            every bundle built for this platform
+//
+// KODEL_BUNDLE_DIR names another bundle folder (a build with its own CARGO_TARGET_DIR or --target).
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -16,7 +18,8 @@ const here = join(fileURLToPath(import.meta.url), "..", "..");
 const KODEL_VERSION = JSON.parse(
   readFileSync(join(here, "..", "..", "packages", "cli", "package.json"), "utf8"),
 ).version;
-const bundleDir = join(here, "src-tauri", "target", "release", "bundle");
+const bundleDir =
+  process.env.KODEL_BUNDLE_DIR || join(here, "src-tauri", "target", "release", "bundle");
 const BINARY = "kodel-desktop";
 const TIMEOUT_MS = 90_000;
 /**

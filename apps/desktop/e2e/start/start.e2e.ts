@@ -3,6 +3,7 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { $, $$, browser, expect } from "@wdio/globals";
+import { reloadPage } from "../page.ts";
 
 const base = () => {
   const dir = process.env.KODEL_STATE_DIR;
@@ -27,14 +28,15 @@ describe("the app starts the node", () => {
     writeFileSync(join(base(), "fake-kodel.go"), "");
     await expect($("#node-state")).toHaveAttribute("data-state", "ready");
     await expect($("#ws-project")).toHaveText(expect.stringContaining("3 projects"));
-    await expect($("#ws-sessions").$("a*=Add a --json flag")).toBeDisplayed();
+    // The runs of the node are on its board (the left column lists no run).
+    await expect($("#ws-board")).toBeDisplayed();
     await expect($("#ws-nodes [data-live='true']")).toBeExisting();
     expect(starts()).toBe(1);
   });
 
   it("does not start again a node that answered when the window opened and was stopped later", async () => {
     // A new page is a window that opens on a node that runs: it takes it as it is.
-    await browser.refresh();
+    await reloadPage();
     await expect($("#node-state")).toHaveAttribute("data-state", "ready");
     const uid = typeof process.getuid === "function" ? process.getuid() : 0;
     const record = JSON.parse(readFileSync(join(base(), "daemon", `${uid}.json`), "utf8"));

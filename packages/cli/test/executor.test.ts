@@ -68,15 +68,18 @@ describe("the real server stamps who calls it", () => {
     expect(started.engine).toEqual({
       version: "7.8.9",
       commit: "feedface0000",
-      record_version: 2,
+      record_version: 3,
       meta_version: 2,
       contract_version: CONTRACT_VERSION,
       instructions_hash: sha256(serverInstructions({ attachments: true })),
       tools_hash: sha256(
-        toolsFingerprint([...toolsFor({ attachments: true }), ...HISTORY_TOOLS, ...MANAGER_TOOLS], {
-          role: "all",
-          readOnly: false,
-        }),
+        toolsFingerprint(
+          [...toolsFor({ attachments: true, code: true }), ...HISTORY_TOOLS, ...MANAGER_TOOLS],
+          {
+            role: "all",
+            readOnly: false,
+          },
+        ),
       ),
       role: "all",
     });

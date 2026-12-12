@@ -323,3 +323,41 @@ describe("t45 what the gate showed is what is read", () => {
     expect(Object.keys(gate(await run.nextStep()).changes ?? {})).toEqual(["code.txt"]);
   });
 });
+
+describe("t45 an attachment at the gate, against the look before", () => {
+  test("t45_gate_diff_counts_from_the_version_seen_at_the_gate_before", async () => {
+    gitInit();
+    const run = await atGate();
+    gate(await run.nextStep());
+    // The first look: nothing changed since the run reached the gate, so nothing is marked.
+    const first = await run.attachmentDiff("plan.md", 2, {
+      since: { node: "approval", attempt: 1 },
+    });
+    expect(first?.text ?? "").not.toMatch(/^[+-]/m);
+    await run.decideHuman("approval", "rejected", "say more");
+    await run.settle();
+    // Two steps write between the looks: the person is shown both as one change, from what they saw (v2).
+    await run.writeAttachment({ node: "plan", attempt: 2, name: "plan.md", content: "one\n2\n" });
+    await run.writeAttachment({
+      node: "plan",
+      attempt: 2,
+      name: "plan.md",
+      content: "one\n2\nthree\n",
+    });
+    await run.completeStep("plan", 2);
+    await run.settle();
+    gate(await run.nextStep());
+    const second = await run.attachmentDiff("plan.md", 4, {
+      since: { node: "approval", attempt: 1 },
+    });
+    expect(second?.text).toContain("-two\n+2\n+three\n");
+    // A step's own version is still its change from the one before.
+    const own = await run.attachmentDiff("plan.md", 4);
+    expect(own?.text).toContain(" 2\n+three\n");
+    expect(own?.text).not.toContain("-two");
+    // A gate the run never reached: the version before, not nothing to read.
+    expect(
+      await run.attachmentDiff("plan.md", 4, { since: { node: "approval", attempt: 9 } }),
+    ).toEqual(own);
+  });
+});

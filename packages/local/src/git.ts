@@ -14,124 +14,27 @@
  * `update-index --index-info`), and the diff is told to use neither text conversion nor an external
  * program. The price is that files are read again for every snapshot.
  */
-import { execFile } from "node:child_process";
+
 import { lstat, mkdtemp, readlink, rm } from "node:fs/promises";
-import { devNull, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ChangeSet } from "@kodel-ai/pipeline-core";
+import { type PatchOptions, type PatchOutput, patchBetween as patchTrees } from "./patch";
 
-interface GitResult {
-  stdout: string;
-}
+export {
+  checkTreeId,
+  commandName,
+  type Deadline,
+  DeadlineError,
+  deadlineIn,
+  type GitResult,
+  git,
+  NO_HOOKS,
+  repoPrefix,
+  SAFE_CONFIG,
+} from "./git-run";
 
-/** How much time is left for work made of several git calls. */
-export interface Deadline {
-  remainingMs(): number;
-}
-
-export const deadlineIn = (ms: number): Deadline => {
-  const end = Date.now() + ms;
-  return { remainingMs: () => end - Date.now() };
-};
-
-/** Thrown when the time ran out; its text starts with `deadline:` so the journal says what it was. */
-export class DeadlineError extends Error {
-  constructor() {
-    super("deadline: git took longer than the time allowed for recording the changes");
-  }
-}
-
-// The same rule as `isTreeId` of the core. Not imported: this file is also in the bundle of the hook,
-// which must stay small, and the core is not.
-const OBJECT_ID = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
-
-/** A tree id from a file the agent can write must be one before git sees it as an argument. */
-export function checkTreeId(value: unknown, what: string): string {
-  if (typeof value !== "string" || !OBJECT_ID.test(value)) {
-    throw new Error(`${what} is not a git object id`);
-  }
-  return value;
-}
-
-/**
- * The way from the top of the repository down to `cwd`, `/`-free at the ends; empty at the top, or
- * when `cwd` is not in a repository (a project then has no folder of its own inside a worktree).
- */
-export async function repoPrefix(cwd: string): Promise<string> {
-  try {
-    const { stdout } = await git(["rev-parse", "--show-prefix"], cwd);
-    return stdout.trim().replace(/\/+$/, "");
-  } catch {
-    return "";
-  }
-}
-
-/** Configuration that would let the repository run something on our behalf, switched off. */
-export const SAFE_CONFIG = [
-  "-c",
-  "core.fsmonitor=false",
-  "-c",
-  "core.untrackedCache=false",
-  // A log read would otherwise run the `gpg.program` the repository names to show a signature.
-  "-c",
-  "log.showSignature=false",
-];
-
-/**
- * Hooks off, for the calls of a snapshot. Only there: the worktrees kodel makes should still run the
- * hooks of the project the person set up, but a snapshot reads the tree the agent has just been writing.
- */
-export const NO_HOOKS = ["-c", `core.hooksPath=${devNull}`];
-
-/** The git command in an argument list, past options such as `-c key=value`: what an error names. */
-export function commandName(args: string[]): string {
-  for (let i = 0; i < args.length; i += 1) {
-    const arg = args[i] ?? "";
-    if (arg === "-c") i += 1;
-    else if (!arg.startsWith("-")) return arg;
-  }
-  return args[0] ?? "";
-}
-
-/** Run git with the hardened configuration; the one place the local adapters start it. */
-export function git(
-  args: string[],
-  cwd: string,
-  env: Record<string, string> = {},
-  input?: string,
-  timeoutMs?: number,
-): Promise<GitResult> {
-  return new Promise((resolveResult, reject) => {
-    const child = execFile(
-      "git",
-      [...SAFE_CONFIG, ...args],
-      {
-        cwd,
-        env: { ...process.env, ...env },
-        maxBuffer: 256 * 1024 * 1024,
-        encoding: "utf8",
-        windowsHide: true,
-        ...(timeoutMs === undefined ? {} : { timeout: timeoutMs, killSignal: "SIGKILL" as const }),
-      },
-      (error, stdout, stderr) => {
-        if (error) {
-          // `killed` is also set when the output outgrew the buffer; that is not the time running out.
-          const tooMuch = (error as { code?: string }).code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER";
-          if (timeoutMs !== undefined && (error as { killed?: boolean }).killed && !tooMuch) {
-            reject(new DeadlineError());
-            return;
-          }
-          const detail = (stderr || error.message).trim();
-          reject(new Error(`git ${commandName(args)} failed: ${detail}`));
-        } else {
-          resolveResult({ stdout });
-        }
-      },
-    );
-    child.stdin?.on("error", () => undefined); // a failing git reports through the callback
-    child.stdin?.end(input ?? "");
-  });
-}
+import { checkTreeId, type Deadline, DeadlineError, git, NO_HOOKS } from "./git-run";
 
 /** The most commits a run's journal names; the rest is counted as cut off. */
 export const MAX_RUN_COMMITS = 200;
@@ -244,7 +147,18 @@ export async function readRunCommits(
 }
 
 /** The most of a file's diff that is read for display; a larger one is cut and says so. */
-const MAX_PATCH_BYTES = 512 * 1024;
+export const MAX_PATCH_BYTES = 512 * 1024;
+
+/** Context lines that make a diff hold the whole file: every line, changed or not, in one hunk. */
+export const FULL_CONTEXT = 1_000_000;
+
+/** One path changed between two snapshots: its lines added and removed, or that it is binary (no counts then). */
+export interface FileStat {
+  path: string;
+  added: number;
+  removed: number;
+  binary?: true;
+}
 
 export interface SnapshotterOptions {
   /** Directories that are never part of a snapshot (relative to the repository root). */
@@ -254,7 +168,37 @@ export interface SnapshotterOptions {
 /** A path that `hash-object --stdin-paths` could misread: it takes one path a line, and unquotes. */
 const awkwardPath = (path: string) => /[\n\r]/.test(path) || path.startsWith('"');
 
-export class GitSnapshotter {
+/**
+ * What a run's changes are read with (TASK-WS): one repository (`GitSnapshotter`) or the repositories of a workspace of
+ * several (`MultiSnapshotter`, whose paths start with the repository's folder). A snapshot is an id the store keeps.
+ */
+export interface Snapshotter {
+  /** The folder the run works in. */
+  readonly root: string;
+  isRepo(timeoutMs?: number): Promise<boolean>;
+  snapshot(deadline?: Deadline): Promise<string>;
+  changes(from: string, to: string): Promise<ChangeSet>;
+  numstat(from: string, to: string): Promise<FileStat[]>;
+  changesSince(baseline: string): Promise<ChangeSet>;
+  patch(
+    from: string,
+    to: string,
+    path: string,
+    maxBytes?: number,
+    redact?: (text: string) => string,
+    context?: number,
+  ): Promise<{ text: string; truncated: boolean }>;
+  patchSince(
+    baseline: string,
+    path: string,
+    redact?: (text: string) => string,
+    context?: number,
+  ): Promise<{ text: string; truncated: boolean }>;
+  /** The whole patch between two snapshots, computed without the repository's own config (`patch.ts`). */
+  patchBetween(from: string, to: string, options: PatchOptions): Promise<PatchOutput>;
+}
+
+export class GitSnapshotter implements Snapshotter {
   private readonly exclude: string[];
 
   constructor(
@@ -299,9 +243,12 @@ export class GitSnapshotter {
       if (left <= 0) return Promise.reject(new DeadlineError());
       return git(full, this.root, env, input, left);
     };
+    if (deadline !== undefined && deadline.remainingMs() <= 0) throw new DeadlineError();
     if (
       !(await this.isRepo(deadline === undefined ? undefined : Math.max(deadline.remainingMs(), 1)))
     ) {
+      // A look cut short by the deadline is not an answer that this is no repository.
+      if (deadline !== undefined && deadline.remainingMs() <= 0) throw new DeadlineError();
       throw new Error(`the diff check needs a git repository, and ${this.root} is not inside one`);
     }
     // The listing is relative to the directory we are in; the index wants paths from the top of the
@@ -378,6 +325,16 @@ export class GitSnapshotter {
 
   /** Changed lines per path between two snapshots; a binary file counts as one line. */
   async changes(from: string, to: string): Promise<ChangeSet> {
+    const changes: ChangeSet = {};
+    for (const f of await this.numstat(from, to)) {
+      const lines = f.binary ? 1 : f.added + f.removed;
+      if (lines > 0) changes[f.path] = lines;
+    }
+    return changes;
+  }
+
+  /** The lines added and removed in each path between two snapshots; a binary file says so, with no counts. */
+  async numstat(from: string, to: string): Promise<FileStat[]> {
     // The ids come from `snapshots.json`, which the agent can write: one like `--output=...` would
     // make git write a file as the user.
     checkTreeId(from, "the first snapshot");
@@ -397,16 +354,16 @@ export class GitSnapshotter {
       ],
       this.root,
     );
-    const changes: ChangeSet = {};
+    const out: FileStat[] = [];
     for (const entry of stdout.split("\0")) {
       if (!entry) continue;
       const [added, removed, ...rest] = entry.split("\t");
       const path = rest.join("\t");
       if (!path) continue;
-      const lines = added === "-" || removed === "-" ? 1 : Number(added) + Number(removed);
-      if (lines > 0) changes[path] = lines;
+      if (added === "-" || removed === "-") out.push({ path, added: 0, removed: 0, binary: true });
+      else out.push({ path, added: Number(added), removed: Number(removed) });
     }
-    return changes;
+    return out;
   }
 
   /** What changed in the working tree since the snapshot `baseline`. */
@@ -426,6 +383,8 @@ export class GitSnapshotter {
     path: string,
     maxBytes = MAX_PATCH_BYTES,
     redact: (text: string) => string = (text) => text,
+    /** Lines of context around each change; `FULL_CONTEXT` gives the whole file. */
+    context = 3,
   ): Promise<{ text: string; truncated: boolean }> {
     if (path === "" || path.startsWith("/") || path.split("/").includes("..")) {
       throw new Error(`not a path inside the repository: ${path}`);
@@ -438,7 +397,7 @@ export class GitSnapshotter {
         "--no-ext-diff",
         "--no-color",
         "--relative",
-        "-U3",
+        `-U${Math.max(0, Math.min(Math.trunc(context), FULL_CONTEXT))}`,
         from,
         to,
         "--",
@@ -452,12 +411,17 @@ export class GitSnapshotter {
       : { text, truncated: false };
   }
 
+  patchBetween(from: string, to: string, options: PatchOptions): Promise<PatchOutput> {
+    return patchTrees(this.root, from, to, options);
+  }
+
   /** The diff of one path from the snapshot `baseline` to the working tree as it is now. */
   async patchSince(
     baseline: string,
     path: string,
     redact?: (text: string) => string,
+    context?: number,
   ): Promise<{ text: string; truncated: boolean }> {
-    return this.patch(baseline, await this.snapshot(), path, MAX_PATCH_BYTES, redact);
+    return this.patch(baseline, await this.snapshot(), path, MAX_PATCH_BYTES, redact, context);
   }
 }

@@ -148,6 +148,58 @@ const callKodel = async (name, args) => {
     const parsed = JSON.parse(valueOf("--mcp-config") ?? "{}");
     const entry = parsed.mcpServers && parsed.mcpServers.kodel;
     if (!entry) throw new Error("no kodel server in --mcp-config");
+    if (entry.type === "http") {
+      // kodel's server served by the holder (TASK-M4CA): Streamable HTTP, \${VAR} in a header expanded as claude does.
+      const headers = {};
+      for (const [k, v] of Object.entries(entry.headers ?? {})) {
+        headers[k] = String(v).replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (_, name) => process.env[name] ?? "");
+      }
+      let sessionId;
+      let next = 0;
+      const post = async (message) => {
+        const response = await fetch(entry.url, {
+          method: "POST",
+          headers: {
+            ...headers,
+            "content-type": "application/json",
+            accept: "application/json, text/event-stream",
+            ...(sessionId ? { "mcp-session-id": sessionId } : {}),
+          },
+          body: JSON.stringify(message),
+        });
+        sessionId = response.headers.get("mcp-session-id") ?? sessionId;
+        const text = await response.text();
+        if (message.id === undefined) return undefined;
+        if ((response.headers.get("content-type") ?? "").includes("text/event-stream")) {
+          for (const line of text.split("\n")) {
+            if (!line.startsWith("data:")) continue;
+            try {
+              const data = JSON.parse(line.slice(5));
+              if (data.id === message.id) return data;
+            } catch {}
+          }
+          return { error: { message: "no answer in the stream" } };
+        }
+        try {
+          return JSON.parse(text);
+        } catch {
+          return { error: { message: "HTTP " + response.status + ": " + text.slice(0, 200) } };
+        }
+      };
+      const request = (method, params) => post({ jsonrpc: "2.0", id: ++next, method, params });
+      server = { child: undefined, request };
+      await request("initialize", {
+        protocolVersion: "2025-06-18",
+        capabilities: {},
+        clientInfo: { name: "fake-claude", version: config.version },
+      });
+      await post({ jsonrpc: "2.0", method: "notifications/initialized" });
+      log({ event: "mcp", transport: "http", url: entry.url });
+    }
+  }
+  if (server === undefined) {
+    const parsed = JSON.parse(valueOf("--mcp-config") ?? "{}");
+    const entry = parsed.mcpServers && parsed.mcpServers.kodel;
     const child = spawn(entry.command, entry.args ?? [], {
       env: { ...process.env, ...(entry.env ?? {}) },
       stdio: ["pipe", "pipe", "pipe"],
@@ -374,7 +426,7 @@ const pump = async () => {
 };
 const finish = () => {
   log({ event: "end" });
-  if (server) server.child.kill();
+  if (server && server.child) server.child.kill();
   process.exit(0);
 };
 const lines = createInterface({ input: process.stdin });

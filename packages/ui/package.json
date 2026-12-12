@@ -7,17 +7,25 @@
     ".": "./src/index.ts",
     "./web": "./src/web.tsx",
     "./app.css": "./src/app.css",
+    "./cards-model": "./src/cards-model.ts",
     "./chat-model": "./src/chat-model.ts",
     "./groups": "./src/groups.ts",
     "./projects": "./src/projects.ts",
     "./workspace-model": "./src/workspace-model.ts",
-    "./board-model": "./src/board-model.ts"
+    "./panels-model": "./src/panels-model.ts",
+    "./board-model": "./src/board-model.ts",
+    "./readiness-model": "./src/readiness-model.ts",
+    "./draft-store": "./src/draft-store.ts",
+    "./task-feed-model": "./src/task-feed-model.ts",
+    "./review-model": "./src/review-model.ts",
+    "./theme-model": "./src/theme-model.ts",
+    "./where-model": "./src/where-model.ts",
+    "./question-model": "./src/question-model.ts"
   },
   "dependencies": {
     "@kodel-ai/node-client": "workspace:*",
+    "@kodel-ai/pipeline-core": "workspace:*",
+    "@kodel-ai/run-feed": "workspace:*",
     "preact": "10"
-  },
-  "devDependencies": {
-    "@kodel-ai/pipeline-core": "workspace:*"
   }
 }

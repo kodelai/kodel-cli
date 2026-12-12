@@ -1,13 +1,18 @@
-//! The window's way to its node: HTTP/1.1 over the node's unix socket, `<state base>/run/node.sock`
-//! (TASK-E63M). A request on that socket is the local person: the socket's folder is 0700, so only this OS
-//! user reaches it, and no device, token or cookie is involved anywhere. The webview cannot open a unix
-//! socket, and its CSP allows nothing but IPC, so every call of the window to the node goes through the
-//! commands `node_fetch` and `node_stream_open` here, which take only the paths of the node's route table
-//! for a device ([`routes`]).
+//! The window's way to its nodes. This machine's node is reached by HTTP/1.1 over its unix socket,
+//! `<state base>/run/node.sock` (TASK-E63M): a request on that socket is the local person (the socket's folder is
+//! 0700, so only this OS user reaches it), and no device, token or cookie is involved. A node on another machine is
+//! reached over HTTPS with the credential of a device the app paired there ([`remote`], [`remotes`]), which Rust adds
+//! to every call. The webview's CSP allows nothing but IPC, so every call of the window to a node goes through the
+//! commands `node_fetch` and `node_stream_open` here, which take only the paths of the node's route table for a
+//! device ([`routes`]), and for a remote node not the person's local commands.
 
 pub mod client;
+pub mod remote;
+pub mod remotes;
 pub mod routes;
 pub mod start;
+pub mod tunnel;
+pub mod voice;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -16,7 +21,18 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::error::{BAD_NODE_SOCKET, CommandError, NODE_START_UNAVAILABLE};
+use crate::node::remote::Address;
+use crate::node::remotes::{LOCAL_ID, Remotes};
 use crate::node::start::{DaemonCommand, START_TIMEOUT, Started, Starter};
+
+/// Where a call of the window goes: this machine's socket, or a remote node with the app's credential there.
+pub enum Target {
+    Local(PathBuf),
+    Remote {
+        address: Address,
+        credential: String,
+    },
+}
 
 /// Names the socket itself: for development and the tests, which run a fake node in a temporary folder.
 pub const SOCKET_ENV: &str = "KODEL_DESKTOP_NODE_SOCKET";
@@ -90,6 +106,7 @@ pub struct Node {
     place: Result<Place, CommandError>,
     starter: Starter,
     streams: Streams,
+    remotes: Remotes,
 }
 
 impl Node {
@@ -102,6 +119,7 @@ impl Node {
             place,
             starter: Starter::new(START_TIMEOUT),
             streams: Streams::default(),
+            remotes: Remotes::default(),
         }
     }
 
@@ -151,6 +169,11 @@ impl Node {
         matches!(&self.place, Ok(Place { base: Some(_), .. }))
     }
 
+    /// The state base of a node the app may start ([`Self::can_start`]).
+    pub fn base(&self) -> Option<&Path> {
+        self.place.as_ref().ok().and_then(|p| p.base.as_deref())
+    }
+
     /// Makes sure a node answers on the socket, starting `kodel daemon run` with `command` when none runs
     /// ([`start::start`]).
     pub async fn start(&self, command: Option<DaemonCommand>) -> Result<Started, CommandError> {
@@ -171,12 +194,33 @@ impl Node {
     pub fn streams(&self) -> &Streams {
         &self.streams
     }
+
+    /// The remote nodes the person paired, and which node is open.
+    pub fn remotes(&self) -> &Remotes {
+        &self.remotes
+    }
+
+    /// Where a call for the node `id` goes: [`LOCAL_ID`] (or none) is the socket, any other a remote node.
+    pub async fn target(&self, id: Option<&str>) -> Result<Target, CommandError> {
+        match id {
+            None | Some(LOCAL_ID) => Ok(Target::Local(self.socket()?.to_path_buf())),
+            Some(id) => {
+                let (address, credential) = self.remotes.credential(id).await?;
+                Ok(Target::Remote {
+                    address,
+                    credential,
+                })
+            }
+        }
+    }
 }
 
-/// One open stream: the task that reads it, and the word that makes it end with an `error` the reader sees.
+/// One stream of the window: the node it comes from and, once open, the task that reads it and the word that makes it
+/// end with an `error` the reader sees. A reserved stream holds its place before it is open, so streams being opened
+/// count against [`MAX_STREAMS`], and a close of all (a new page, a forgotten node) reaches them before they open.
 struct OpenStream {
-    task: tokio::task::AbortHandle,
-    cut: tokio::sync::oneshot::Sender<()>,
+    node: String,
+    reading: Option<(tokio::task::AbortHandle, tokio::sync::oneshot::Sender<()>)>,
 }
 
 /// The open streams by id; closing one stops the task that reads it, which drops its connection.
@@ -187,39 +231,85 @@ pub struct Streams {
 }
 
 impl Streams {
-    /// A new id, or `None` when [`MAX_STREAMS`] are open.
-    pub fn reserve(&self) -> Option<u32> {
-        let open = self.open.lock().unwrap_or_else(|e| e.into_inner());
+    /// A new id for a stream of `node`, which holds its place until [`Self::insert`] or [`Self::release`], or `None`
+    /// when [`MAX_STREAMS`] are open.
+    pub fn reserve(&self, node: &str) -> Option<u32> {
+        let mut open = self.lock();
         if open.len() >= MAX_STREAMS {
             return None;
         }
-        Some(self.next.fetch_add(1, Ordering::Relaxed) + 1)
+        let id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
+        open.insert(
+            id,
+            OpenStream {
+                node: node.to_owned(),
+                reading: None,
+            },
+        );
+        Some(id)
+    }
+
+    /// Gives back the place of a stream that did not open.
+    pub fn release(&self, id: u32) {
+        let mut open = self.lock();
+        if open.get(&id).is_some_and(|s| s.reading.is_none()) {
+            open.remove(&id);
+        }
     }
 
     /// Registers the task that reads stream `id`; `cut` tells it to end with an `error` (see [`Self::close_all`]).
+    /// A stream closed while it opened is not kept: `false`, and the caller ends it.
     pub fn insert(
         &self,
         id: u32,
         task: tokio::task::AbortHandle,
         cut: tokio::sync::oneshot::Sender<()>,
-    ) {
-        self.lock().insert(id, OpenStream { task, cut });
+    ) -> bool {
+        match self.lock().get_mut(&id) {
+            Some(stream) if stream.reading.is_none() => {
+                stream.reading = Some((task, cut));
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Stops the stream `id`; an id that is not open (closed already, ended by the node) is no error.
     pub fn close(&self, id: u32) {
-        if let Some(open) = self.lock().remove(&id) {
-            open.task.abort();
+        if let Some(OpenStream {
+            reading: Some((task, _)),
+            ..
+        }) = self.lock().remove(&id)
+        {
+            task.abort();
         }
     }
 
     /// Ends every stream (a new page in the window) with an `error` on its channel rather than in silence, so a
     /// reader that is still there sees it end and opens it again.
     pub fn close_all(&self) {
-        for (_, open) in self.lock().drain() {
-            if open.cut.send(()).is_err() {
-                open.task.abort();
-            }
+        let ending: Vec<OpenStream> = self.lock().drain().map(|(_, s)| s).collect();
+        ending.into_iter().for_each(Self::cut);
+    }
+
+    /// Ends the streams of `node` (it is forgotten, or paired again), each with an `error` on its channel.
+    pub fn close_for(&self, node: &str) {
+        let mut open = self.lock();
+        let ids: Vec<u32> = open
+            .iter()
+            .filter(|(_, s)| s.node == node)
+            .map(|(id, _)| *id)
+            .collect();
+        let ending: Vec<OpenStream> = ids.into_iter().filter_map(|id| open.remove(&id)).collect();
+        drop(open);
+        ending.into_iter().for_each(Self::cut);
+    }
+
+    fn cut(stream: OpenStream) {
+        if let Some((task, cut)) = stream.reading
+            && cut.send(()).is_err()
+        {
+            task.abort();
         }
     }
 
@@ -317,16 +407,49 @@ mod tests {
         rt.block_on(async {
             let streams = Streams::default();
             for _ in 0..MAX_STREAMS {
-                let id = streams.reserve().expect("room");
+                let id = streams.reserve(LOCAL_ID).expect("room");
                 let task = tokio::spawn(std::future::pending::<()>());
-                streams.insert(id, task.abort_handle(), tokio::sync::oneshot::channel().0);
+                assert!(streams.insert(id, task.abort_handle(), tokio::sync::oneshot::channel().0));
             }
-            assert_eq!(streams.reserve(), None);
+            assert_eq!(streams.reserve(LOCAL_ID), None);
             streams.close(1);
-            assert!(streams.reserve().is_some());
+            let reserved = streams.reserve(LOCAL_ID).expect("a place again");
             streams.close(999);
+            // A reserved stream holds its place until it opens or is given back.
+            assert_eq!(streams.len(), MAX_STREAMS);
+            assert_eq!(streams.reserve(LOCAL_ID), None);
+            streams.release(reserved);
             assert_eq!(streams.len(), MAX_STREAMS - 1);
             streams.close_all();
+            assert!(streams.is_empty());
+        });
+    }
+
+    #[test]
+    fn review_streams_of_a_node_end_and_one_closed_while_it_opened_is_not_kept() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let streams = Streams::default();
+            let a = streams.reserve("box").unwrap();
+            let (cut, mut cut_off) = tokio::sync::oneshot::channel();
+            let task = tokio::spawn(std::future::pending::<()>());
+            assert!(streams.insert(a, task.abort_handle(), cut));
+            let b = streams.reserve(LOCAL_ID).unwrap();
+            let opening = streams.reserve("box").unwrap();
+            streams.close_for("box");
+            // The open stream of the node is told to end; the local one stays.
+            assert!(cut_off.try_recv().is_ok());
+            assert_eq!(streams.len(), 1);
+            let late = tokio::spawn(std::future::pending::<()>());
+            assert!(!streams.insert(
+                opening,
+                late.abort_handle(),
+                tokio::sync::oneshot::channel().0
+            ));
+            streams.release(b);
             assert!(streams.is_empty());
         });
     }

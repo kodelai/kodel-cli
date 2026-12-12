@@ -4,7 +4,8 @@ A pipeline is one YAML file, `.kodel/pipelines/<name>.yaml`: a list of `nodes` (
 between them. The engine runs the first node, decides itself whether it is done, and follows an edge.
 
 - A node has a `kind` that says who works: `agent` (you), `command` (the engine runs a shell command),
-  `human` (a person decides: `approved` or `rejected`).
+  `human` (a person decides: `approved` or `rejected`), or `pr`, `ci` and `merge` (the engine works on
+  the pull request; see (docs:code-host)).
 - A node ends with a label: `passed` (an agent or command node that did its work and passed its checks),
   `approved` or `rejected` (a human node), `failed` or the `on_fail` of a check (something did not hold).
   An agent node may list `outcomes`, other labels it can finish with.
@@ -73,7 +74,7 @@ a node with `join: all`, which starts once every branch has arrived. Rules the p
 - Agent steps of several branches are open at once: `pipeline_next_step` lists them in `steps` and says
   in `execution.mode` whether this project works them in parallel (one worker per step, each taking its
   step with `pipeline_take_step` and completing it with the `claim_token`; a claim lapses after
-  `agents.claim_ttl_s`, 900 s by default, and `agents.max_parallel`, 8 by default, caps the steps in
+  `agents.claim_ttl_s`, 900 s by default, and `agents.max_parallel` of the project's settings at the host (not of its config), 8 by default, caps the steps in
   flight: with that many held, `pipeline_next_step` hands nothing out, a take by slug answers
   `status: "queued"`, and a take without a slug answers `status: "none"` whose `next` is a `running`
   summary with `queued` (how many open steps wait), until a step is handed in) or one by one; the `agents.subagents` setting of the project config decides (`yes`, `no`, or `auto`, the default: in parallel once the agent passes `subagents: {can: true}` to `pipeline_next_step`, which the one-by-one instruction tells it to do if it can start subagents).

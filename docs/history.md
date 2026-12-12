@@ -209,6 +209,29 @@ with until it is restarted: the check stops new calls, it does not move a call t
 on a machine that has the `projects` folder; a machine with no history under `~/.kodel` keeps the plain text. An orphan
 folder left by a project that was deleted is removed by hand (the folder name starts with the project's name).
 
+### A task published to another source
+
+`kodel task publish` (`docs/tasks.md`) moves a task from one source to another. The runs of the old task are not
+rewritten: their journal keeps the key they were started with, and a finished, sealed run stays as it was sealed.
+Instead the move is noted in `task-moves/<old key>.yaml` of the project's folder under the state base (with
+`storage: home` and `storage: project` alike, never in the repository, so an agent that can write the repository
+cannot move the history of a task):
+
+```yaml
+v: 1
+from: { source: local, key: KDL-7K3Q }
+to: { source: tracker, key: MDA-20763 }
+at: 2026-12-05T10:00:00.000Z
+by: person                  # or agent (task_publish)
+```
+
+Whatever reads a run's state reads its task key through these records, followed to the end (a task published on
+again is found too, at most 8 moves, and a loop stops): `kodel report`, `kodel status`, `history_runs`,
+`history_run_details`, `manager_inbox`, `manager_run_report` and the page all name the new key. A run that is still
+going writes its state with the new key from then on, so the engine notes its end on the new task (and moves its
+status only where the new source's `transition` lets the agent). A record that cannot be read moves nothing: the run
+keeps the key it has.
+
 ## Which sessions are read
 
 Only the sessions of Kodel projects: a directory tree with the Kodel marker (`.kodel/config.yaml`, found as
@@ -267,7 +290,7 @@ is only as good as its row of the price table.
    and refuses a ref outside the project.
 2. Declare a profile per log format with `FormatProfile`; check them with `checkProfiles` (the contract suite does).
 3. Add sanitized logs of each version under `fixtures/history/<agent>/<version>/` and the expected events under
-   `fixtures/formats/v1/history/`.
+   `fixtures/agent-history/`.
 4. Run `agentHistoryContract` on it, as `packages/testkit/test/agent-history.test.ts` does for Claude Code and for a
    fake agent whose files look nothing like Claude Code's.
 5. Register it in `defaultHistoryRegistry`.
@@ -360,6 +383,20 @@ When an agent stops a run's agent through a manager (`manager_stop_agent`), the 
 characters). It is written for a run that has not ended, and a stop a person makes (`kodel agent stop`, the web UI's Stop
 agent) writes none: that stop is in the agent's record, which `kodel agent ls` shows as `stopped`. A record can be removed
 with `kodel agent rm`; the event stays. Format and compatibility: `docs/run-formats.md`.
+
+When a manager runs a command in a run's worktree (`manager_run_command`, `manager_exec`, `docs/mcp-roles.md`), the
+journal gets `manager_command` with `by: agent`, `via: manager`, the command's name or its line (redacted), its exit code
+and how long it ran; never its output.
+
+## A run linked to a task afterwards (`task_linked`)
+
+A run started without a task can be tied to one later (`docs/tasks.md`, "A run or a session linked to a task
+afterwards"): by the person (`kodel run link`, the run's screen) or by the agent that works the run, on the person's
+word (`task_link_run`). The journal gets one `task_linked` record: `task` (the key as the tracker resolved it), `by`
+(`person` or `agent`) and, for a person's link over the node's socket, `decided_via: local`; its time is the record's
+`ts`. Nothing before it is rewritten. The run's state takes the key (`taskKey`), so every reader that goes by a run's
+task (`kodel report`, `history_runs`, `history_run_details`, the `manager_*` tools, the inbox) goes by it from then on.
+A run has one task: a second key is refused, and the record is written once.
 
 ## A worker that is gone (`worker_note`)
 

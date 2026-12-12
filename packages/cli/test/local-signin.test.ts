@@ -236,6 +236,13 @@ describe("lsok the handler on the local socket", () => {
         delete (a.node as Record<string, unknown>).started;
         delete (b.node as Record<string, unknown>).started;
       }
+      if (key === "POST /v1/pair/code") {
+        // Each call issues a code of its own, valid from its own millisecond.
+        for (const answer of [a, b]) {
+          delete answer.code;
+          delete answer.expires_at;
+        }
+      }
       if (key === "GET /v1/projects/{id}/me") {
         expect(b.device).toEqual({ id: "local", name: "local", createdAt: 0 });
         delete a.device;
@@ -246,8 +253,15 @@ describe("lsok the handler on the local socket", () => {
     }
     expect(compared).toBeGreaterThanOrEqual(24);
     // Nothing the socket reaches is a route of the table that a device may not call.
-    // The streams: events, a run's agent, a session started by hand and a conversation with a manager.
-    expect(STREAM_ROUTES.size).toBe(4);
+    // The streams are served on the socket by the server itself, each with who called (`server.ts`).
+    expect([...STREAM_ROUTES].sort()).toEqual([
+      "GET /v1/events",
+      "GET /v1/managers/{manager}/events",
+      "GET /v1/node/plugins/dev/{plugin}/sessions/{session}/events",
+      "GET /v1/projects/{id}/runs/{run}/agent/events",
+      "GET /v1/projects/{id}/runs/{run}/feed/events",
+      "GET /v1/projects/{id}/workers/{wid}/events",
+    ]);
   });
 
   test("lsok_write_needs_json_ignores_origin", async () => {
@@ -256,7 +270,6 @@ describe("lsok the handler on the local socket", () => {
     const body = {
       node: "build",
       attempt: 1,
-      severity: "major",
       location: "a.ts:1",
       description: "this is wrong",
     };
@@ -355,7 +368,6 @@ describe("lsok the handler on the local socket", () => {
         make("POST", at("a", "/runs/r_1/comments"), {
           node: "build",
           attempt: 1,
-          severity: "major",
           location: "a.ts:1",
           description: "d",
         }),
@@ -601,6 +613,10 @@ describe("lsok the unix socket of the node", () => {
         ? {
             mcp: {
               tokens: { verify: async () => undefined, list: async () => [] } as never,
+              enabled: async () => true,
+              serverFor: async () => {
+                throw new Error("no session is opened here");
+              },
               originAllowed: () => true,
               audit: () => undefined,
             },
@@ -639,7 +655,7 @@ describe("lsok the unix socket of the node", () => {
         });
         expect(write.status).toBe(200);
         expect(audit).toContain("local created task T-2");
-        for (const path of ["/v1/projects/a/mcp", "/mcp"]) {
+        for (const path of ["/v1/node/mcp"]) {
           for (const headers of [{}, { authorization: "Bearer kodel_x" }] as Record<
             string,
             string

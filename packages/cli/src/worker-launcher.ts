@@ -118,6 +118,8 @@ export interface WorkerStatus {
   idleWrites?: true;
   /** The process table could not be read for this record: an agent left behind a dead wrapper would not be seen. */
   groupUnread?: true;
+  /** The latest record's agent is driven by the host one step at a time (its `agent` record says `driver: host`). */
+  hostDriven?: true;
 }
 
 export interface WorkerProgress {
@@ -137,6 +139,8 @@ export interface PreflightInput {
   taskLink: boolean;
   /** How many pipelines load. */
   pipelines: number;
+  /** Why a pipeline file does not load, the first one (`file: message`): said when none loads. */
+  pipelineProblem?: string;
   /** The folder the worktrees of the runs are made in: where the agent's question about trust would come. */
   worktreesDir?: string;
   /** Nobody watches the start (the daemon): what would stop at a question is refused. */
@@ -164,6 +168,11 @@ export interface StartInput {
   engine?: string;
   /** The place in `serve.start` of the rule the engine is taken from: the engine is then used only as committed. */
   rule?: number;
+  /**
+   * `host`: the node drives the run one step at a time (decision V13). Only an sdk agent is driven so: it gets no
+   * watcher, and its record says so for every later look; another mechanism drives its run itself as before.
+   */
+  driver?: "host";
 }
 
 /** What starts a session a person asked for by hand: no run, no wake, the person's own words as the first message. */
@@ -181,6 +190,25 @@ export interface StartSessionInput {
   settings: import("@kodel-ai/local").WorkerSettings | undefined;
   /** What the record `worker.json` says; `title` is already redacted. */
   worker: SessionWorker;
+  /** The manager session that asked for it (`spec.parent`): the link its wake-up follows. */
+  parent?: string;
+  /** Who started it; a person at the page when absent. */
+  startedBy?: Started;
+}
+
+/** A session started by hand that went to sleep (or was stopped), continued by a person's message. */
+export interface ContinueSessionInput {
+  wid: string;
+  workdir: string;
+  /** The person's message: the first turn of the new session. */
+  text: string;
+  /** The session it continues: its record (whose name the new one takes) and the engine's conversation. */
+  previous: { id: string; conversation: string; engine: string };
+  worker: SessionWorker;
+  parent?: string;
+  startedBy?: Started;
+  /** The model to continue with (the one it ran with last, or a person's choice); the config's when absent. */
+  model?: string;
 }
 
 export interface ResumeInput {
@@ -188,6 +216,28 @@ export interface ResumeInput {
   workdir: string;
   sessionId: string;
   decision: WorkerDecision;
+  /** As `StartInput.driver`; a resume of an agent the host drove is driven by the host whatever this says. */
+  driver?: "host";
+}
+
+/** The agent of a run started again where the run stands, after it ended outside a wait (task ZDXQ). */
+export interface RestartInput {
+  runId: string;
+  workdir: string;
+  /** What the agent's first prompt calls the run's task. */
+  title: string;
+  startedBy?: Started;
+}
+
+/** A person's question at a gate, for an agent whose session ended there (`WorkerLauncher.ask`). */
+export interface AskInput {
+  runId: string;
+  workdir: string;
+  /** What the engine gets: the question with what the agent may and may not do. */
+  text: string;
+  /** What the feed shows: the person's question. */
+  shown: string;
+  via: "web" | "local";
 }
 
 /** What the loop asks of a launcher. Nothing here decides anything about a run. */
@@ -201,10 +251,24 @@ export interface WorkerLauncher {
    */
   resume(input: ResumeInput): Promise<{ name: string }>;
   /**
+   * Starts the agent of a run again, in a new conversation, under the name of its latest record (which it takes
+   * over): the same engine and mechanism, the same driver. Throws `SessionError` `NAME_TAKEN` when the latest record
+   * is alive, any other error with the reason it was not started. Absent where a launcher cannot.
+   */
+  restart?(input: RestartInput): Promise<{ name: string }>;
+  /**
+   * Continues the conversation of a run's agent whose sdk session ended, under the name of its latest record, with a
+   * person's question at a gate as its first turn; the session stays at the gate after its answer. Throws
+   * `SessionError` `NAME_TAKEN` when the latest record is alive. Absent where a launcher cannot.
+   */
+  ask?(input: AskInput): Promise<{ name: string }>;
+  /**
    * Starts the session of a person's own, `kx-<wid>`, with no run: the agent has the tools of a worker and no wake.
    * Throws `SessionError` or a plain `Error` with the reason (refused before anything is spawned, or the start failed).
    */
   startSession?(input: StartSessionInput): Promise<{ id: string; name: string }>;
+  /** Continues a session started by hand in a new session, with the engine's `resume`. */
+  continueSession?(input: ContinueSessionInput): Promise<{ id: string; name: string }>;
   /** The worker of every run named, by run id; a run without a record is absent. Throws when the records cannot be read. */
   statuses(runIds: readonly string[]): Promise<Map<string, WorkerStatus>>;
   progress(runId: string): Promise<WorkerProgress>;
@@ -222,6 +286,11 @@ export interface WorkerLauncher {
   finish(runId: string): Promise<void>;
   /** Whether a person's terminal can be connected to the run's live record now, and which record that is. */
   attachable(runId: string): Promise<{ ok: true; id: string } | { ok: false; reason: string }>;
+  /**
+   * The host's turn to the live agent of a run it drives (decision V13): `true` when the agent took it, `false` when
+   * a turn runs (or none can be given now). Throws when the run's latest agent is not one the host drives.
+   */
+  turn?(runId: string, text: string): Promise<boolean>;
 }
 
 /** The `worker_note`s of a journal, oldest first; a record without the shape is left out (a journal is not trusted). */
@@ -231,7 +300,7 @@ export function workerNotesOf(journal: readonly JournalRecord[]): WorkerGone[] {
     return [
       {
         worker: r.worker,
-        ...(typeof r.id === "string" ? { id: r.id } : {}),
+        ...(typeof r.session_id === "string" ? { id: r.session_id } : {}),
         reason: typeof r.reason === "string" ? r.reason : "unknown",
         at: typeof r.at === "number" ? r.at : r.ts,
         ...(typeof r.exit_code === "number" ? { exit_code: r.exit_code } : {}),

@@ -12,13 +12,21 @@ import { createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LocalPipelineHost, type LocalRun } from "@kodel-ai/local";
-import { groupRuns, inboxLink, inboxText, isWaiting, pickProject } from "@kodel-ai/ui/projects";
+import { KodelError, parseWorkspaceId, type WorkspacePlace } from "@kodel-ai/pipeline-core";
+import {
+  groupRuns,
+  inboxLink,
+  inboxText,
+  isWaiting,
+  pickProject,
+  projectToOpen,
+} from "@kodel-ai/ui/projects";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
-import { z } from "zod";
 import { runCli } from "../src/cli";
+import type { ManagerNodeToken } from "../src/manager-node-server";
 import type { GateDetail, Session } from "../src/tui/session";
 import type { CardSlot, TasksLoad } from "../src/tui/tasks-load";
 import type { AgentStream } from "../src/web/agent";
@@ -32,9 +40,24 @@ import {
   type WebRequest,
   type WebResponse,
 } from "../src/web/handler";
-import { listenError, type NodeProjectView, PortTaken, startNodeWeb } from "../src/web/node-web";
-import { isMcpRoute, LOCAL_ONLY_ROUTES, routeKey, SCOPE, STREAM_ROUTES } from "../src/web/scope";
-import { type McpToken, TokenStore } from "../src/web/tokens";
+import {
+  listenError,
+  type NodeProjectView,
+  type NodeWebOptions,
+  PortTaken,
+  startNodeWeb,
+} from "../src/web/node-web";
+import {
+  ADMIN_ROUTES,
+  isMcpRoute,
+  MCP_ACCESS_ROUTES,
+  routeKey,
+  SCOPE,
+  STREAM_ROUTES,
+  TUNNEL_ROUTES,
+  UPGRADE_ROUTES,
+} from "../src/web/scope";
+import { TokenStore } from "../src/web/tokens";
 import { at, daemonRunRefused, type FakeProject, sourceOf } from "./web-source";
 
 let dir: string;
@@ -358,7 +381,7 @@ describe("jegn the node's /v1 API", () => {
         project: "a",
         kind: "node_serving",
         since: 1_000,
-        title: "the node starts and resumes agents here since 1970-01-01T00:00:01.000Z",
+        title: "the node starts tasks here on its own since 1970-01-01T00:00:01.000Z",
       },
     ]);
   });
@@ -367,8 +390,8 @@ describe("jegn the node's /v1 API", () => {
     const done: string[] = [];
     const { handler, cookie } = await paired([{ id: "a", api: await wordyApi("a", "x", done) }]);
     const tokens = new TokenStore(join(dir, "web"));
-    const full = (await tokens.add({ name: "laptop", readOnly: false })).token;
-    const reader = (await tokens.add({ name: "phone", readOnly: true })).token;
+    const full = (await tokens.add({ name: "laptop", rights: "all", projects: "all" })).token;
+    const reader = (await tokens.add({ name: "phone", rights: ["see"], projects: "all" })).token;
     const pathOf = (pattern: string) =>
       pattern.replace("{id}", "a").replace("{run}", "r_1").replace("{key}", "T-1");
     const writes = SCOPE.filter((r) => r.method !== "GET" && r.auth === "device");
@@ -390,7 +413,7 @@ describe("jegn the node's /v1 API", () => {
     }
     // A token reads nothing either.
     for (const route of SCOPE.filter((r) => r.method === "GET" && r.auth === "device")) {
-      if (STREAM_ROUTES.has(routeKey(route))) continue;
+      if (STREAM_ROUTES.has(routeKey(route)) || TUNNEL_ROUTES.has(routeKey(route))) continue;
       const answer = await handler.handle(
         request("GET", pathOf(route.path), { headers: { authorization: `Bearer ${full}` } }),
       );
@@ -409,8 +432,12 @@ describe("jegn the node's /v1 API", () => {
       "GET /icon.svg none",
       "GET /healthz none",
       "POST /v1/pair none",
+      "POST /v1/pair/code device",
       "GET /v1/node device",
+      "GET /v1/node/readiness device",
       "GET /v1/projects device",
+      "POST /v1/node/autostart device",
+      "POST /v1/projects/{id}/autostart device",
       "GET /v1/inbox device",
       "GET /v1/events device",
       "GET /v1/managers/engines device",
@@ -420,55 +447,167 @@ describe("jegn the node's /v1 API", () => {
       "GET /v1/managers/{manager}/events device",
       "POST /v1/managers/{manager}/send device",
       "POST /v1/managers/{manager}/interrupt device",
+      "POST /v1/managers/{manager}/options device",
+      "GET /v1/node/manager device",
+      "POST /v1/node/manager device",
       "POST /v1/managers/{manager}/stop device",
+      "GET /v1/managers/{manager}/voice device",
+      "GET /v1/voice device",
+      "GET /v1/managers/{manager}/voice/talks device",
+      "GET /v1/node/voice device",
+      "POST /v1/node/voice device",
+      "POST /v1/node/voice/{provider} device",
+      "DELETE /v1/node/voice/{provider} device",
+      "POST /v1/node/voice/{provider}/sample device",
+      "POST /v1/node/voice/{provider}/models device",
       "GET /v1/engines device",
+      "GET /v1/node/settings device",
+      "POST /v1/node/settings device",
+      "GET /v1/node/github device",
+      "POST /v1/node/github/connect device",
+      "POST /v1/node/github/disconnect device",
+      "GET /v1/node/github/repos device",
+      "GET /v1/node/update device",
+      "POST /v1/node/update device",
       "POST /v1/projects/check device",
+      "POST /v1/projects/clone device",
       "POST /v1/projects device",
       "DELETE /v1/projects/{id} device",
-      "POST /v1/projects/{id}/serve device",
+      "GET /v1/projects/{id}/settings device",
       "POST /v1/projects/{id}/settings device",
+      "GET /v1/projects/{id}/plugins device",
+      "POST /v1/projects/{id}/plugins device",
+      "DELETE /v1/projects/{id}/plugins/{plugin} device",
+      "POST /v1/projects/{id}/plugins/{plugin}/update device",
+      "POST /v1/projects/{id}/plugins/{plugin}/options device",
+      "POST /v1/projects/{id}/plugins/{plugin}/trust device",
+      "POST /v1/projects/{id}/plugins/{plugin}/untrust device",
+      "GET /v1/node/connectors device",
+      "POST /v1/node/connectors device",
+      "DELETE /v1/node/connectors/{connector} device",
+      "POST /v1/node/connectors/{connector}/probe device",
+      "POST /v1/node/connectors/{connector}/approve device",
+      "POST /v1/node/connectors/{connector}/unapprove device",
+      "POST /v1/node/connectors/{connector}/manager device",
+      "DELETE /v1/node/connectors/{connector}/manager device",
+      "GET /v1/node/plugins/proposals device",
+      "DELETE /v1/node/plugins/proposals/{proposal} device",
+      "GET /v1/node/plugins/dev device",
+      "POST /v1/node/plugins/dev device",
+      "GET /v1/node/plugins/dev/{plugin} device",
+      "POST /v1/node/plugins/dev/{plugin}/accept device",
+      "GET /v1/node/plugins/dev/{plugin}/versions device",
+      "POST /v1/node/plugins/dev/{plugin}/restore device",
+      "GET /v1/node/plugins/dev/{plugin}/sessions device",
+      "POST /v1/node/plugins/dev/{plugin}/sessions device",
+      "GET /v1/node/plugins/dev/{plugin}/sessions/{session} device",
+      "GET /v1/node/plugins/dev/{plugin}/sessions/{session}/events device",
+      "POST /v1/node/plugins/dev/{plugin}/sessions/{session}/send device",
+      "POST /v1/node/plugins/dev/{plugin}/sessions/{session}/interrupt device",
+      "POST /v1/node/plugins/dev/{plugin}/sessions/{session}/stop device",
+      "GET /v1/node/secrets device",
+      "POST /v1/node/secrets device",
+      "DELETE /v1/node/secrets/{name} device",
+      "GET /v1/projects/{id}/connectors device",
+      "POST /v1/projects/{id}/connectors/{connector}/grant device",
+      "DELETE /v1/projects/{id}/connectors/{connector}/grant device",
+      "GET /v1/projects/{id}/plugins/doctor device",
+      "POST /v1/projects/{id}/sources/{source}/policies device",
+      "GET /v1/projects/{id}/secrets device",
+      "POST /v1/projects/{id}/secrets device",
+      "DELETE /v1/projects/{id}/secrets/{name} device",
       "GET /v1/projects/{id}/me device",
       "GET /v1/projects/{id}/runs device",
       "GET /v1/projects/{id}/runs/{run} device",
       "GET /v1/projects/{id}/runs/{run}/diff device",
+      "GET /v1/projects/{id}/runs/{run}/feed device",
+      "GET /v1/projects/{id}/runs/{run}/feed/events device",
       "GET /v1/projects/{id}/runs/{run}/ask device",
       "POST /v1/projects/{id}/runs/{run}/ask device",
       "POST /v1/projects/{id}/runs/{run}/comments device",
       "DELETE /v1/projects/{id}/runs/{run}/comments device",
       "POST /v1/projects/{id}/runs/{run}/decisions/check device",
       "POST /v1/projects/{id}/runs/{run}/decisions device",
+      "POST /v1/projects/{id}/runs/{run}/answers/check device",
+      "POST /v1/projects/{id}/runs/{run}/answers device",
+      "POST /v1/projects/{id}/runs/{run}/ack/check device",
+      "POST /v1/projects/{id}/runs/{run}/ack device",
       "POST /v1/projects/{id}/runs/{run}/cancel/check device",
       "POST /v1/projects/{id}/runs/{run}/cancel/decide device",
+      "POST /v1/projects/{id}/runs/{run}/stop device",
+      "GET /v1/projects/{id}/runs/{run}/task/draft device",
+      "POST /v1/projects/{id}/runs/{run}/task device",
       "GET /v1/projects/{id}/runs/{run}/agent device",
       "GET /v1/projects/{id}/runs/{run}/agent/events device",
       "POST /v1/projects/{id}/runs/{run}/agent/stop device",
+      "POST /v1/projects/{id}/runs/{run}/agent/restart device",
       "POST /v1/projects/{id}/runs/{run}/agent/interrupt device",
       "POST /v1/projects/{id}/runs/{run}/agent/send device",
+      "POST /v1/projects/{id}/runs/{run}/agent/question device",
+      "GET /v1/projects/{id}/repositories device",
+      "POST /v1/projects/{id}/repositories device",
+      "POST /v1/projects/{id}/repositories/{name} device",
+      "DELETE /v1/projects/{id}/repositories/{name} device",
+      "GET /v1/projects/{id}/forwards device",
+      "POST /v1/projects/{id}/forwards/{forward}/link device",
+      "POST /v1/projects/{id}/forwards/{forward}/close device",
+      "POST /v1/projects/{id}/forwards/{forward}/share device",
+      "POST /v1/projects/{id}/forwards/{forward}/unshare device",
+      "GET /v1/projects/{id}/forwards/{forward}/tunnel device",
+      "GET /v1/projects/{id}/workspaces device",
+      "DELETE /v1/projects/{id}/workspaces/{ws} device",
+      "GET /v1/projects/{id}/workspaces/{ws} device",
+      "GET /v1/projects/{id}/workspaces/{ws}/tree device",
+      "GET /v1/projects/{id}/workspaces/{ws}/view device",
+      "GET /v1/projects/{id}/workspaces/{ws}/changes device",
+      "GET /v1/projects/{id}/workspaces/{ws}/log device",
+      "GET /v1/projects/{id}/workspaces/{ws}/commits/{sha} device",
       "GET /v1/projects/{id}/workers device",
       "POST /v1/projects/{id}/workers device",
       "GET /v1/projects/{id}/workers/{wid} device",
       "GET /v1/projects/{id}/workers/{wid}/events device",
       "POST /v1/projects/{id}/workers/{wid}/send device",
       "POST /v1/projects/{id}/workers/{wid}/interrupt device",
+      "POST /v1/projects/{id}/workers/{wid}/model device",
       "POST /v1/projects/{id}/workers/{wid}/stop device",
+      "GET /v1/projects/{id}/workers/{wid}/task/draft device",
+      "POST /v1/projects/{id}/workers/{wid}/task device",
       "GET /v1/projects/{id}/engines device",
+      "GET /v1/projects/{id}/pipelines device",
+      "POST /v1/projects/{id}/pipelines device",
+      "POST /v1/projects/{id}/pipelines/check device",
+      "GET /v1/projects/{id}/pipelines/{name} device",
+      "GET /v1/projects/{id}/pipelines/{name}/versions/{n} device",
+      "GET /v1/projects/{id}/proposals/{name} device",
+      "POST /v1/projects/{id}/proposals/{name}/accept device",
+      "POST /v1/projects/{id}/proposals/{name}/discard device",
       "GET /v1/projects/{id}/tasks device",
       "POST /v1/projects/{id}/tasks device",
       "GET /v1/projects/{id}/tasks/{key} device",
       "POST /v1/projects/{id}/tasks/{key}/comments device",
+      "POST /v1/projects/{id}/tasks/{key}/publish device",
+      "POST /v1/projects/{id}/tasks/{key}/approve device",
       "POST /v1/projects/{id}/tasks/{key}/start device",
-      "POST /v1/projects/{id}/mcp token",
-      "GET /v1/projects/{id}/mcp token",
-      "DELETE /v1/projects/{id}/mcp token",
-      "POST /mcp token",
-      "GET /mcp token",
-      "DELETE /mcp token",
+      "GET /v1/node/mcp-access device",
+      "POST /v1/node/mcp-access device",
+      "POST /v1/node/mcp-tokens device",
+      "POST /v1/node/mcp-tokens/{token} device",
+      "DELETE /v1/node/mcp-tokens/{token} device",
+      "POST /v1/node/mcp token",
+      "GET /v1/node/mcp token",
+      "DELETE /v1/node/mcp token",
     ];
     expect(SCOPE.map((r) => `${r.method} ${r.path} ${r.auth}`)).toEqual(PINNED);
-    // Every route is served by the handler, a stream or an MCP endpoint, and nothing else is.
+    // Every route is served by the handler, a stream, an MCP endpoint or a tunnel, and nothing else is.
     for (const route of SCOPE) {
       const key = routeKey(route);
-      const served = [HANDLED.has(key), STREAM_ROUTES.has(key), isMcpRoute(key)];
+      const served = [
+        HANDLED.has(key),
+        STREAM_ROUTES.has(key),
+        isMcpRoute(key),
+        TUNNEL_ROUTES.has(key),
+        UPGRADE_ROUTES.has(key),
+      ];
       expect([key, served.filter(Boolean).length]).toEqual([key, 1]);
     }
     // Each route the handler serves has its own answer, not the one of a path it does not know.
@@ -516,11 +655,19 @@ describe("jegn the node's /v1 API", () => {
     }
     for (const route of SCOPE) {
       const path: string = route.path;
+      // The tokens of MCP clients are made in the window (a paired device is the person): those paths and no others.
+      if (MCP_ACCESS_ROUTES.has(routeKey(route))) {
+        expect(route.auth).toBe("device");
+        continue;
+      }
       expect(path).not.toMatch(/device|token|pairing|registry|revoke|logout/);
-      if (path.includes("pair")) expect(`${route.method} ${path}`).toBe("POST /v1/pair");
-      // A path that changes the projects of this machine is one of the person's commands, answered locally only.
+      // Redeeming a code, and a code made by a paired device for another one (TASK-PSBC): nothing else pairs.
+      if (path.includes("pair")) {
+        expect(["POST /v1/pair", "POST /v1/pair/code"]).toContain(`${route.method} ${path}`);
+      }
+      // A path that changes the projects of this machine is one of the person's commands.
       if (route.method !== "GET" && (path === "/v1/projects" || path === "/v1/projects/{id}")) {
-        expect(LOCAL_ONLY_ROUTES.has(routeKey(route))).toBe(true);
+        expect(ADMIN_ROUTES.has(routeKey(route))).toBe(true);
       }
     }
     // Another version of the API is named as such; every answer says which one this is.
@@ -589,6 +736,20 @@ describe("jegn the node's /v1 API", () => {
     expect(inboxLink({ project: "api", kind: "task_approval", key: "T-1" })).toBe("#/task/T-1");
   });
 
+  test("jegn_a_node_whose_projects_are_all_broken_opens_none", () => {
+    const broken = [
+      { id: "shop", state: "error" as const, reason: "settings.yaml: version 2" },
+      { id: "old", state: "missing" as const },
+    ];
+    // pickProject still names one; the page opens none of them (each shows its reason from the left column).
+    expect(pickProject(broken, "shop")).toBe("shop");
+    expect(projectToOpen(broken, "shop")).toBeUndefined();
+    expect(projectToOpen(broken, undefined)).toBeUndefined();
+    // One project served beside them: that one opens, whatever was remembered.
+    const mixed = [...broken, { id: "web", state: "idle" as const }];
+    expect(projectToOpen(mixed, "shop")).toBe("web");
+  });
+
   test("jegn_turn_on_is_announced: the page shows node_serving apart, not as waiting", () => {
     const serving = {
       project: "web",
@@ -643,13 +804,19 @@ describe("jegn the node's /v1 API", () => {
 
 const silent = { out: () => undefined, err: () => undefined, interactive: false };
 
-async function node(projects: FakeProject[], mcp: boolean, views?: () => NodeProjectView[]) {
+async function node(
+  projects: FakeProject[],
+  mcp: boolean,
+  views?: () => NodeProjectView[],
+  managerMcp?: NodeWebOptions["managerMcp"],
+) {
   const web = await startNodeWeb(silent, {
     source: sourceOf(projects, views),
     base: dir,
     host: "127.0.0.1",
     port: 0,
     mcp,
+    ...(managerMcp === undefined ? {} : { managerMcp }),
     pollMs: 30,
     keepAliveMs: 60_000,
     assets: ASSETS,
@@ -660,22 +827,16 @@ async function node(projects: FakeProject[], mcp: boolean, views?: () => NodePro
   return { web, cookie: `${COOKIE}=${credential}`, tokens: new TokenStore(join(dir, "web")) };
 }
 
-/** A fake manager server of a project: who it serves, and the runs of that project only. */
-const fakeMcp =
-  (project: string, runs: string[], slow?: Promise<void>) =>
-  async (token: McpToken): Promise<McpServer> => {
+/** A fake manager server of the node: what its token allows, and a slow call when asked. */
+const fakeNodeMcp = (slow?: Promise<void>): NonNullable<NodeWebOptions["managerMcp"]> => ({
+  catalog: async () => ({ tools: [{ name: "whoami", right: "see" }], connectors: [] }),
+  serverFor: async (token: ManagerNodeToken): Promise<McpServer> => {
+    const everything = token.snapshot.rights === "all";
     const server = new McpServer({ name: "kodel", version: "test" });
     server.registerTool("whoami", { description: "who" }, async () => ({
-      content: [{ type: "text", text: `${project} ${token.readOnly ? "read-only" : "manager"}` }],
+      content: [{ type: "text", text: everything ? "everything" : "limited" }],
     }));
-    server.registerTool(
-      "run",
-      { description: "a run", inputSchema: { run_id: z.string() } },
-      async ({ run_id }) => ({
-        content: [{ type: "text", text: runs.includes(run_id) ? `found ${run_id}` : "not found" }],
-      }),
-    );
-    if (!token.readOnly) {
+    if (everything) {
       server.registerTool("act", { description: "acts" }, async () => ({
         content: [{ type: "text", text: "acted" }],
       }));
@@ -687,7 +848,8 @@ const fakeMcp =
       });
     }
     return server;
-  };
+  },
+});
 
 const connect = async (url: string, token: string) => {
   const client = new Client({ name: "test", version: "1" });
@@ -755,91 +917,431 @@ async function readUntil(
   return { text, ended: false };
 }
 
+describe("rwsp where a run works, over the node's /v1 API", () => {
+  const RUN = "r_0my3abcde_k2p9";
+  const PLACE: WorkspacePlace = {
+    id: `run:${RUN}`,
+    kind: "run",
+    machine: { kind: "worktree", host: "kodel-box", user: "kodel", os: "linux 6.8" },
+    root: `/home/kodel/.kodel/projects/a/work/${RUN}-${A_SECRET}`,
+    repos: [
+      {
+        name: "shop",
+        path: "",
+        branch: "kodel/GH-12",
+        head: "9c04e7b",
+        base: { ref: "main", commit: "3a9f1c2" },
+        ahead: 3,
+        behind: 0,
+        uncommitted: 2,
+        changes: { files: 3, added: 48, removed: 6 },
+      },
+    ],
+    task: "GH-12",
+    state: "waiting",
+    capabilities: { files: "read", git: true, terminal: false },
+  };
+  const known = (id: string) => {
+    const ref = parseWorkspaceId(id);
+    if (ref.kind !== "run" || ref.runId !== RUN) {
+      throw new KodelError("UNKNOWN_WORKSPACE", `there is no workspace ${id} in this project`);
+    }
+  };
+  const withWorkspace = async (asked: string[]) => ({
+    ...(await wordyApi("a", "words")),
+    workspaces: {
+      place: async (id: string) => {
+        asked.push(id);
+        known(id);
+        return PLACE;
+      },
+      tree: async (id: string, dir: string) => {
+        asked.push(`tree ${id} ${dir}`);
+        known(id);
+        return {
+          path: dir,
+          entries: [{ name: `notes-${A_SECRET}.md`, kind: "file" as const, change: "?" as const }],
+          truncated: false,
+          hidden: 1,
+          ignored: 0,
+        };
+      },
+      view: async (id: string, input: { path: string; sha?: string }) => {
+        asked.push(`view ${id} ${input.path} ${input.sha ?? ""}`);
+        known(id);
+        if (input.path === ".env") throw new KodelError("PATH_REFUSED", ".env is not read here");
+        if (input.path === "logo.png") return { kind: "binary" as const, bytes: 10 };
+        return {
+          kind: "text" as const,
+          text: `--- a/${input.path}\n+++ b/${input.path}\n@@ -1,1 +1,1 @@\n-old\n+${A_SECRET}\n`,
+          truncated: false,
+        };
+      },
+      changes: async (id: string) => {
+        known(id);
+        return { against: "3a9f1c2", files: [], truncated: false };
+      },
+      log: async (id: string, page: { skip: number; limit: number }) => {
+        asked.push(`log ${id} ${page.skip} ${page.limit}`);
+        known(id);
+        return { commits: [], more: false };
+      },
+      show: async (id: string, sha: string) => {
+        known(id);
+        throw new KodelError("INVALID_ARGUMENTS", `"${sha}" is not a commit`);
+      },
+    },
+  });
+
+  test("rwsp_a_paired_device_reads_where_a_run_works_redacted", async () => {
+    const asked: string[] = [];
+    const { handler, cookie } = await paired([
+      { id: "a", api: await withWorkspace(asked), redact: ruleA },
+    ]);
+    const answer = await handler.handle(
+      request("GET", at("a", `/workspaces/run%3A${RUN}`), { cookie }),
+    );
+    expect(answer.status).toBe(200);
+    const body = bodyOf(answer) as { ok: boolean; workspace: WorkspacePlace };
+    expect(asked).toEqual([`run:${RUN}`]);
+    expect(body.workspace.repos[0]?.branch).toBe("kodel/GH-12");
+    expect(body.workspace.machine.host).toBe("kodel-box");
+    // The folder's name went through the project's rules, as every answer does.
+    expect(body.workspace.root).toContain("[A]");
+    expect(String(answer.body)).not.toContain(A_SECRET);
+  });
+
+  test("tws_a_paired_device_reads_adds_and_takes_out_repositories_and_the_node_audits_it", async () => {
+    let repos = [{ name: "shop", default_branch: "main", primary: true }] as {
+      name: string;
+      clone_url?: string;
+      default_branch: string;
+      primary: boolean;
+    }[];
+    const api = {
+      ...(await wordyApi("a", "words")),
+      repositories: {
+        list: async () => repos,
+        add: async (r: { name: string; clone_url: string; default_branch: string }) => {
+          if (repos.some((x) => x.name === r.name)) {
+            throw new KodelError(
+              "INVALID_ARGUMENTS",
+              `the project has a repository "${r.name}" already`,
+            );
+          }
+          repos = [...repos, { ...r, primary: false }];
+          return repos;
+        },
+        update: async (name: string, change: { lazy?: boolean; add?: "ask" | "agent" }) => {
+          repos = repos.map((r) => (r.name === name ? { ...r, ...change } : r));
+          return repos;
+        },
+        remove: async (name: string) => {
+          repos = repos.filter((r) => r.name !== name);
+          return repos;
+        },
+      },
+    };
+    const { handler, cookie, audit } = await paired([{ id: "a", api, redact: ruleA }]);
+    const body = {
+      name: "lib",
+      clone_url: `https://example.com/${A_SECRET}/lib.git`,
+      default_branch: "main",
+    };
+    const added = await handler.handle(request("POST", at("a", "/repositories"), { cookie, body }));
+    expect(added.status).toBe(200);
+    expect(String(added.body)).not.toContain(A_SECRET);
+    const again = await handler.handle(request("POST", at("a", "/repositories"), { cookie, body }));
+    expect(again.status).toBe(400);
+    expect(String(again.body)).toContain("already");
+    const unknownKey = await handler.handle(
+      request("POST", at("a", "/repositories"), {
+        cookie,
+        body: { name: "x", clone_url: "u", default_branch: "main", primary: true },
+      }),
+    );
+    expect(unknownKey.status).toBe(400);
+    const listed = await handler.handle(request("GET", at("a", "/repositories"), { cookie }));
+    expect((bodyOf(listed).repositories as { name: string }[]).map((r) => r.name)).toEqual([
+      "shop",
+      "lib",
+    ]);
+    const changed = await handler.handle(
+      request("POST", at("a", "/repositories/lib"), {
+        cookie,
+        body: { lazy: true, add: "agent" },
+      }),
+    );
+    expect(changed.status).toBe(200);
+    expect(
+      (bodyOf(changed).repositories as { name: string; lazy?: boolean; add?: string }[]).find(
+        (r) => r.name === "lib",
+      ),
+    ).toMatchObject({ lazy: true, add: "agent" });
+    const badChange = await handler.handle(
+      request("POST", at("a", "/repositories/lib"), { cookie, body: { add: "anyone" } }),
+    );
+    expect(badChange.status).toBe(400);
+    const removed = await handler.handle(
+      request("DELETE", at("a", "/repositories/lib"), { cookie }),
+    );
+    expect(removed.status).toBe(200);
+    const lines = audit.map((a) => a.line).join("\n");
+    expect(lines).toContain("changed the repository lib (lazy true, add agent)");
+    expect(lines).toContain("added the repository lib");
+    expect(lines).not.toContain(A_SECRET);
+    expect(lines).toContain("took the repository lib out of the project");
+    expect((await handler.handle(request("GET", at("a", "/repositories"), {}))).status).toBe(401);
+  });
+
+  test("tws_a_paired_device_lists_and_removes_workspaces_and_the_node_audits_it", async () => {
+    const ID = "3f2a9c1e-5b7d-4e2a-9c1e-5b7d4e2a9c1e";
+    const removed: string[] = [];
+    const api = {
+      ...(await wordyApi("a", "words")),
+      workspaces: {
+        ...(await withWorkspace([])).workspaces,
+        list: async () => [
+          {
+            id: ID,
+            status: "ready" as const,
+            path: `/x/${A_SECRET}/wt`,
+            owner: "run:r_0my3k2abc_7f1q",
+            created_at: "2026-12-08T10:00:00.000Z",
+            last_activity_at: "2026-12-08T10:00:00.000Z",
+            in_use_by: ["run:r_0my3k2abc_7f1q"],
+          },
+        ],
+        remove: async (id: string, options: { force?: boolean; deleteBranch?: boolean }) => {
+          if (options.force !== true) {
+            return { ok: false as const, code: "in_use" as const, message: `${id} is in use` };
+          }
+          removed.push(`${id} ${options.deleteBranch === true ? "branch" : "keep"}`);
+          return { ok: true as const };
+        },
+      },
+    };
+    const { handler, cookie, audit } = await paired([{ id: "a", api, redact: ruleA }]);
+    const listed = await handler.handle(request("GET", at("a", "/workspaces"), { cookie }));
+    expect(listed.status).toBe(200);
+    expect(String(listed.body)).not.toContain(A_SECRET);
+    expect((bodyOf(listed).workspaces as { id: string }[])[0]?.id).toBe(ID);
+    const busy = await handler.handle(
+      request("DELETE", at("a", `/workspaces/ws%3A${ID}`), { cookie }),
+    );
+    expect(busy.status).toBe(409);
+    expect(bodyOf(busy).code).toBe("in_use");
+    const bad = await handler.handle(
+      request("DELETE", at("a", "/workspaces/run%3Ar_0my3k2abc_7f1q"), { cookie }),
+    );
+    expect(bad.status).toBe(400);
+    const done = await handler.handle(
+      request("DELETE", at("a", `/workspaces/ws%3A${ID}?force=1&delete_branch=1`), { cookie }),
+    );
+    expect(done.status).toBe(200);
+    expect(removed).toEqual([`${ID} branch`]);
+    const lines = audit.map((a) => a.line).join("\n");
+    expect(lines).toContain(`tried to remove workspace ${ID}: refused (in_use)`);
+    expect(lines).toContain(`removed workspace ${ID} (force) with its branch`);
+    // Without a cookie nothing is listed.
+    const anonymous = await handler.handle(request("GET", at("a", "/workspaces"), {}));
+    expect(anonymous.status).toBe(401);
+  });
+
+  test("rwsp_an_unknown_or_malformed_workspace_is_refused_by_its_code", async () => {
+    const { handler, cookie } = await paired([
+      { id: "a", api: await withWorkspace([]), redact: ruleA },
+    ]);
+    const unknown = await handler.handle(
+      request("GET", at("a", "/workspaces/run%3Ar_0gone0000_0000"), { cookie }),
+    );
+    expect(unknown.status).toBe(404);
+    expect(bodyOf(unknown).code).toBe("unknown_workspace");
+    const malformed = await handler.handle(
+      request("GET", at("a", "/workspaces/..%2Fetc"), { cookie }),
+    );
+    expect(malformed.status).toBe(400);
+    expect(bodyOf(malformed).code).toBe("bad_request");
+  });
+
+  test("rwsp_a_device_reads_a_folder_a_file_and_the_log_through_the_projects_rules", async () => {
+    const asked: string[] = [];
+    const { handler, cookie } = await paired([
+      { id: "a", api: await withWorkspace(asked), redact: ruleA },
+    ]);
+    const get = (rest: string) =>
+      handler.handle(request("GET", at("a", `/workspaces/run%3A${RUN}${rest}`), { cookie }));
+    const tree = await get("/tree?path=docs");
+    expect(tree.status).toBe(200);
+    expect(String(tree.body)).toContain("[A]");
+    expect(String(tree.body)).not.toContain(A_SECRET);
+    const view = await get("/view?path=a.ts&sha=9c04e7b");
+    expect(view.status).toBe(200);
+    const diff = (bodyOf(view) as { diff: { kind: string; rows: { segs: { text: string }[] }[] } })
+      .diff;
+    expect(diff.kind).toBe("rows");
+    expect(diff.rows.map((row) => row.segs.map((g) => g.text).join("")).join("\n")).toContain(
+      "[A]",
+    );
+    expect(String(view.body)).not.toContain(A_SECRET);
+    const binary = bodyOf(await get("/view?path=logo.png")) as { diff: { kind: string } };
+    expect(binary.diff.kind).toBe("error");
+    expect((await get("/view")).status).toBe(400);
+    const refused = await get("/view?path=.env");
+    expect(refused.status).toBe(403);
+    expect(bodyOf(refused).code).toBe("path_refused");
+    expect((await get("/log?skip=30&limit=30")).status).toBe(200);
+    expect((await get("/log?skip=-1")).status).toBe(400);
+    expect((await get("/changes")).status).toBe(200);
+    const commit = await get("/commits/HEAD~1");
+    expect(commit.status).toBe(400);
+    expect(asked).toEqual([
+      `tree run:${RUN} docs`,
+      `view run:${RUN} a.ts 9c04e7b`,
+      `view run:${RUN} logo.png `,
+      `view run:${RUN} .env `,
+      `log run:${RUN} 30 30`,
+    ]);
+  });
+
+  test("rwsp_no_device_no_place_and_a_node_without_working_copies_says_so", async () => {
+    const { handler, cookie } = await paired([
+      { id: "a", api: await withWorkspace([]), redact: ruleA },
+      { id: "b", api: await wordyApi("b", "words"), redact: ruleB },
+    ]);
+    const stranger = await handler.handle(request("GET", at("a", `/workspaces/run%3A${RUN}`)));
+    expect(stranger.status).toBe(401);
+    const none = await handler.handle(
+      request("GET", at("b", `/workspaces/run%3A${RUN}`), { cookie }),
+    );
+    expect(none.status).toBe(404);
+  });
+});
+
 describe("jegn the node's web server on a socket", () => {
   portTest(
-    "jegn_mcp_http_is_opt_in_and_the_nodes",
+    "mcpa_mcp_access_is_one_endpoint_the_person_switches",
     async () => {
-      // Without --mcp there is no endpoint, a token or not.
-      const off = await node([{ id: "a", api: await wordyApi("a", "x") }], false);
-      try {
-        const { token } = await off.tokens.add({ name: "laptop", readOnly: false });
-        for (const path of ["/v1/projects/a/mcp", "/mcp"]) {
-          expect(
-            (await post(`${off.web.url}${path}`, { authorization: `Bearer ${token}` })).status,
-          ).toBe(404);
-        }
-      } finally {
-        await off.web.close(100);
-      }
-      const two = await node(
-        [
-          { id: "a", api: await wordyApi("a", "x"), mcp: fakeMcp("a", ["r_a"]) },
-          { id: "b", api: await wordyApi("b", "y"), mcp: fakeMcp("b", ["r_b"]) },
-        ],
-        true,
+      const n = await node(
+        [{ id: "a", api: await wordyApi("a", "x") }],
+        false,
+        undefined,
+        fakeNodeMcp(),
       );
       try {
-        const full = (await two.tokens.add({ name: "laptop", readOnly: false })).token;
-        const reader = (await two.tokens.add({ name: "phone", readOnly: true })).token;
-        const base = two.web.url;
-        // The token is checked before the project is looked for.
-        expect((await post(`${base}/v1/projects/nope/mcp`, {})).status).toBe(401);
+        const full = (await n.tokens.add({ name: "laptop", rights: "all", projects: "all" })).token;
+        const reader = (await n.tokens.add({ name: "phone", rights: ["see"], projects: "all" }))
+          .token;
+        const base = n.web.url;
+        const endpoint = `${base}/v1/node/mcp`;
+        // Off (no --mcp, never switched): not found, a token or not.
+        expect((await post(endpoint, { authorization: `Bearer ${full}` })).status).toBe(404);
+        // The person switches it on from the window.
+        const on = await fetch(`${base}/v1/node/mcp-access`, {
+          method: "POST",
+          headers: { cookie: n.cookie, "content-type": "application/json", origin: base },
+          body: JSON.stringify({ enabled: true }),
+        });
+        expect(on.status).toBe(200);
         expect(
-          (await post(`${base}/v1/projects/nope/mcp`, { authorization: `Bearer ${full}` })).status,
-        ).toBe(404);
-        // Two projects: `/mcp` names none of them.
-        expect((await post(`${base}/mcp`, { authorization: `Bearer ${full}` })).status).toBe(404);
-        const a = await connect(`${base}/v1/projects/a/mcp`, full);
-        expect((await a.listTools()).tools.map((t) => t.name).sort()).toEqual([
-          "act",
-          "run",
-          "whoami",
-        ]);
-        expect(textOf(await a.callTool({ name: "whoami", arguments: {} }))).toBe("a manager");
-        expect(textOf(await a.callTool({ name: "run", arguments: { run_id: "r_a" } }))).toBe(
-          "found r_a",
-        );
-        // A session at A knows no run of B.
-        expect(textOf(await a.callTool({ name: "run", arguments: { run_id: "r_b" } }))).toBe(
-          "not found",
-        );
-        await a.close();
-        const ro = await connect(`${base}/v1/projects/b/mcp`, reader);
-        expect((await ro.listTools()).tools.map((t) => t.name).sort()).toEqual(["run", "whoami"]);
-        expect(textOf(await ro.callTool({ name: "whoami", arguments: {} }))).toBe("b read-only");
-        await ro.close();
-        // A page of another site is refused before anything.
+          ((await on.json()) as { access: { enabled: boolean; url: string } }).access,
+        ).toMatchObject({
+          enabled: true,
+          url: endpoint,
+        });
+        // A token is needed, and a page of another site is refused.
+        expect((await post(endpoint, {})).status).toBe(401);
         expect(
           (
-            await post(`${base}/v1/projects/a/mcp`, {
+            await post(endpoint, {
               authorization: `Bearer ${full}`,
               origin: "https://evil.example",
             })
           ).status,
         ).toBe(403);
-        // The node's paths for a person do not take a token.
-        expect(
-          (await fetch(`${base}/v1/projects`, { headers: { authorization: `Bearer ${full}` } }))
-            .status,
-        ).toBe(401);
+        const a = await connect(endpoint, full);
+        expect((await a.listTools()).tools.map((t) => t.name).sort()).toEqual(["act", "whoami"]);
+        expect(textOf(await a.callTool({ name: "whoami", arguments: {} }))).toBe("everything");
+        await a.close();
+        const ro = await connect(endpoint, reader);
+        expect((await ro.listTools()).tools.map((t) => t.name)).toEqual(["whoami"]);
+        await ro.close();
+        // The addresses of a project are gone.
+        for (const path of ["/v1/projects/a/mcp", "/mcp"]) {
+          expect((await post(`${base}${path}`, { authorization: `Bearer ${full}` })).status).toBe(
+            404,
+          );
+        }
+        // A token opens nothing of a person's: neither the pages nor its own tokens.
+        for (const path of ["/v1/projects", "/v1/node/mcp-access"]) {
+          expect(
+            (await fetch(`${base}${path}`, { headers: { authorization: `Bearer ${full}` } }))
+              .status,
+          ).toBe(401);
+        }
+        // Off again: the endpoint is gone at the next call.
+        await fetch(`${base}/v1/node/mcp-access`, {
+          method: "POST",
+          headers: { cookie: n.cookie, "content-type": "application/json", origin: base },
+          body: JSON.stringify({ enabled: false }),
+        });
+        expect((await post(endpoint, { authorization: `Bearer ${full}` })).status).toBe(404);
       } finally {
-        await two.web.close(100);
-      }
-      const one = await node(
-        [{ id: "a", api: await wordyApi("a", "x"), mcp: fakeMcp("a", ["r_a"]) }],
-        true,
-      );
-      try {
-        const full = (await one.tokens.add({ name: "laptop", readOnly: false })).token;
-        const client = await connect(`${one.web.url}/mcp`, full);
-        expect(textOf(await client.callTool({ name: "whoami", arguments: {} }))).toBe("a manager");
-        await client.close();
-      } finally {
-        await one.web.close(100);
+        await n.web.close(100);
       }
     },
     30_000,
   );
+
+  portTest("mcpa_the_window_makes_changes_and_revokes_tokens", async () => {
+    const n = await node(
+      [{ id: "a", api: await wordyApi("a", "x") }],
+      true,
+      undefined,
+      fakeNodeMcp(),
+    );
+    try {
+      const base = n.web.url;
+      const call = (method: string, path: string, body?: unknown) =>
+        fetch(`${base}${path}`, {
+          method,
+          headers: { cookie: n.cookie, "content-type": "application/json", origin: base },
+          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        });
+      const made = await call("POST", "/v1/node/mcp-tokens", {
+        name: "MacBook",
+        rights: "all",
+        projects: "all",
+      });
+      expect(made.status).toBe(200);
+      const { token, info } = (await made.json()) as { token: string; info: { id: string } };
+      expect(token.startsWith("kodel_")).toBe(true);
+      // The secret is shown once: the list has the token, never its secret.
+      const view = await (await call("GET", "/v1/node/mcp-access")).text();
+      expect(view).toContain(info.id);
+      expect(view).not.toContain(token);
+      expect(view).toContain("See runs and tasks");
+      // A group that does not exist is refused, and nothing changes.
+      expect(
+        (await call("POST", `/v1/node/mcp-tokens/${info.id}`, { rights: ["root"] })).status,
+      ).toBe(400);
+      const changed = await call("POST", `/v1/node/mcp-tokens/${info.id}`, {
+        rights: ["tasks"],
+        projects: ["a"],
+      });
+      expect(((await changed.json()) as { info: unknown }).info).toMatchObject({
+        rights: ["tasks"],
+        projects: ["a"],
+      });
+      expect((await call("DELETE", `/v1/node/mcp-tokens/${info.id}`)).status).toBe(200);
+      expect((await call("DELETE", `/v1/node/mcp-tokens/${info.id}`)).status).toBe(404);
+      expect((await post(`${base}/v1/node/mcp`, { authorization: `Bearer ${token}` })).status).toBe(
+        401,
+      );
+    } finally {
+      await n.web.close(100);
+    }
+  });
 
   portTest("jegn_unregistered_project_is_not_served (retire)", async () => {
     let closed = 0;
@@ -859,10 +1361,8 @@ describe("jegn the node's web server on a socket", () => {
           },
         }) as unknown as AgentStream,
     };
-    const n = await node([{ id: "a", api, mcp: fakeMcp("a", ["r_1"]) }], true);
+    const n = await node([{ id: "a", api }], false);
     try {
-      const full = (await n.tokens.add({ name: "laptop", readOnly: false })).token;
-      const client = await connect(`${n.web.url}/v1/projects/a/mcp`, full);
       const stream = await fetch(`${n.web.url}${at("a", "/runs/r_1/agent/events")}`, {
         headers: { cookie: n.cookie },
       });
@@ -870,13 +1370,9 @@ describe("jegn the node's web server on a socket", () => {
         "event: agent",
       );
       await n.web.retireProject("a", 200);
-      // The project's stream ends, and its session takes no call: the client connects again.
+      // The project's stream ends.
       expect((await readUntil(stream, () => false, 3_000)).ended).toBe(true);
       expect(closed).toBe(1);
-      await expect(client.callTool({ name: "whoami", arguments: {} })).rejects.toThrow();
-      const again = await connect(`${n.web.url}/v1/projects/a/mcp`, full);
-      expect(textOf(await again.callTool({ name: "whoami", arguments: {} }))).toBe("a manager");
-      await again.close();
     } finally {
       await n.web.close(100);
     }
@@ -925,17 +1421,11 @@ describe("jegn the node's web server on a socket", () => {
           ? new Promise((r) => setTimeout(() => r({ kind: "running" } as GateDetail), 150))
           : new Promise(() => undefined),
     };
-    const n = await node([{ id: "a", api, mcp: fakeMcp("a", [], slow) }], true);
-    const full = (await n.tokens.add({ name: "laptop", readOnly: false })).token;
-    // A rebuilt project: the call in flight is answered, then its sessions end.
-    const client = await connect(`${n.web.url}/v1/projects/a/mcp`, full);
+    const n = await node([{ id: "a", api }], true, undefined, fakeNodeMcp(slow));
+    const full = (await n.tokens.add({ name: "laptop", rights: "all", projects: "all" })).token;
+    // An MCP call in flight is answered before the stop ends its session.
+    const client = await connect(`${n.web.url}/v1/node/mcp`, full);
     const call = client.callTool({ name: "slow", arguments: {} });
-    await new Promise((r) => setTimeout(r, 50));
-    const retired = n.web.retireProject("a", 2_000);
-    setTimeout(release, 100);
-    expect(textOf(await call)).toBe("slow done");
-    await retired;
-    await expect(client.callTool({ name: "whoami", arguments: {} })).rejects.toThrow();
 
     // A stop: the same, for the page's calls and its streams.
     const events = await fetch(`${n.web.url}/v1/events`, { headers: { cookie: n.cookie } });
@@ -946,8 +1436,10 @@ describe("jegn the node's web server on a socket", () => {
     const hung = fetch(`${n.web.url}${at("a", "/runs/r_hang")}`, { headers: { cookie: n.cookie } });
     await new Promise((r) => setTimeout(r, 50));
     const started = Date.now();
+    setTimeout(release, 100);
     await n.web.close(400);
     expect(Date.now() - started).toBeLessThan(3_000);
+    expect(textOf(await call)).toBe("slow done");
     expect((await answered).status).toBe(200);
     const cut = await hung;
     expect(cut.status).toBe(503);
@@ -993,13 +1485,13 @@ describe("jegn the node's web server on a socket", () => {
         await writeFile(join(root, ".gitignore"), ".kodel/runs\n.kodel/worktrees\n");
         git("add", "-A");
         git("commit", "-q", "-m", "initial");
-        const h = new LocalPipelineHost({ root, heartbeatMs: 0 });
-        const run = (await h.start({ pipeline: "one", task: "t", restart: false })).run as LocalRun;
-        await run.completeStep("write", 1);
-        await run.waitForRest(5_000);
         const state = join(dir, "state");
         const full = (
-          await new TokenStore(join(state, "web")).add({ name: "laptop", readOnly: false })
+          await new TokenStore(join(state, "web")).add({
+            name: "laptop",
+            rights: "all",
+            projects: "all",
+          })
         ).token;
         expect(
           await runCli(["--root", root, "project", "add"], {
@@ -1012,6 +1504,16 @@ describe("jegn the node's web server on a socket", () => {
             confirm: async () => true,
           }),
         ).toBe(0);
+        // A registered project keeps its runs in its folder under the state base.
+        const h = new LocalPipelineHost({
+          root,
+          storeRoot: join(state, "projects", "project"),
+          heartbeatMs: 0,
+          environment: { KODEL_STATE_DIR: state },
+        });
+        const run = (await h.start({ pipeline: "one", task: "t", restart: false })).run as LocalRun;
+        await run.completeStep("write", 1);
+        await run.waitForRest(5_000);
         const main = join(import.meta.dir, "..", "src", "main.ts");
         const env = Object.fromEntries(
           Object.entries(process.env).filter(([k]) => !k.startsWith("KODEL_")),
@@ -1034,7 +1536,7 @@ describe("jegn the node's web server on a socket", () => {
         const base = await new Promise<string>((resolve, reject) => {
           const timer = setTimeout(() => reject(new Error(`no address: ${out}`)), 20_000);
           const look = setInterval(() => {
-            const m = /MCP \(manager tools\): (\S+)\/v1\/projects\/<id>\/mcp/.exec(out);
+            const m = /MCP \(the node's manager\): (\S+)\/v1\/node\/mcp/.exec(out);
             if (m?.[1]) {
               clearTimeout(timer);
               clearInterval(look);
@@ -1053,13 +1555,16 @@ describe("jegn the node's web server on a socket", () => {
           return { action: "decline" };
         });
         await client.connect(
-          new StreamableHTTPClientTransport(new URL(`${base}/v1/projects/project/mcp`), {
+          new StreamableHTTPClientTransport(new URL(`${base}/v1/node/mcp`), {
             requestInit: { headers: { authorization: `Bearer ${full}` } },
           }),
         );
         const tools = (await client.listTools()).tools.map((t) => t.name);
         expect(tools).toContain("manager_inbox");
-        const inbox = await client.callTool({ name: "manager_inbox", arguments: {} });
+        const inbox = await client.callTool({
+          name: "manager_inbox",
+          arguments: { project: "project" },
+        });
         expect(JSON.stringify(inbox.content)).toContain(run.runId);
         await client.close();
         expect(asked).toEqual([]);

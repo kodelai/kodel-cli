@@ -9,7 +9,7 @@ import type { JournalRecord, RunState } from "../run";
 import type { RecordVersion } from "../version";
 
 /** What a pipeline file can use that a format's own parser reads. */
-export type PipelineFeature = "join" | "engine" | "model" | "attachment";
+export type PipelineFeature = "join" | "engine" | "model" | "attachment" | "code" | "agent_check";
 
 /**
  * What a format can hold and which behaviours it keeps. The engine asks these, never the number.
@@ -46,6 +46,10 @@ export interface FormatCapabilities {
   origin: boolean;
   /** The event that says an agent stopped the run's agent through a manager (`agent_stopped`). Format 1 never wrote it. */
   agentStops: boolean;
+  /** A run marked to stop after its step (`stopAfterStep`, a `stop` pause, `stop_marked`). Format 1 has no place for it. */
+  stopAfterStep: boolean;
+  /** The event that says a manager ran a command in the run's worktree (`manager_command`, TASK-WSPC). Format 1 never wrote it. */
+  managerCommands: boolean;
   /** The event that says a version of an attachment was stored (`attachment_written`, T-45). */
   attachments: boolean;
   /** The pipeline features a snapshot of this format can use. */

@@ -80,12 +80,13 @@ afterEach(() => {
 });
 
 const sessionRecord = (id: string, mode: "pipes" | "pty"): SessionRecord => ({
-  v: 1,
+  v: 2,
   id,
   mode,
   spec: { argv: ["sleep", "60"], cwd: root, mode, envNames: [] },
   started: Date.now(),
   root,
+  epoch: 1,
 });
 
 /** A session folder as a holder would have left it, without a holder. */
@@ -102,7 +103,7 @@ const forge = (
   if (status) {
     replaceRecord(
       join(dir, "status.json"),
-      encodeRecord("status", { v: 1, by: "holder", since: Date.now(), ...status }),
+      encodeRecord("status", { v: 2, by: "holder", since: Date.now(), ...status }),
     );
   }
   return dir;
@@ -362,7 +363,10 @@ describe("pipes adapter, terminal sessions without a terminal", () => {
     const spec = stored.spec as Record<string, unknown>;
     expect("size" in spec).toBe(false);
     expect("env" in spec).toBe(false);
-    expect(JSON.stringify(stored)).not.toContain("132");
+    // Nowhere in the record: looked for by its keys, not by the number, which a start time or a machine id can hold.
+    const text = JSON.stringify(stored);
+    expect(text).not.toContain('"cols"');
+    expect(text).not.toContain('"rows"');
     expect(spec.envNames).toEqual(["SECRET"]);
   });
 
@@ -519,7 +523,7 @@ describe("attach through the adapter", () => {
       replaceRecord(
         join(sessionDirOf(other.place, ID), "status.json"),
         encodeRecord("status", {
-          v: 1,
+          v: 2,
           by: "holder",
           since: 1,
           state: "running",
@@ -581,7 +585,7 @@ describe("attach through the adapter", () => {
       replaceRecord(
         join(sessionDirOf(adapter.place, ID), "status.json"),
         encodeRecord("status", {
-          v: 1,
+          v: 2,
           by: "holder",
           since: 1,
           state: "running",

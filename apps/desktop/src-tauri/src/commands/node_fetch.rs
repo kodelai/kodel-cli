@@ -1,6 +1,7 @@
-//! `node_fetch`: one call of the window to its node, over the node's unix socket (`src/node/`). Only a path of
-//! the allow-list goes out (`node::routes`), with only the headers `/v1` reads; the answer comes back as the node
-//! gave it (a 401 or a 404 included), status, headers and body, without `Set-Cookie`. A stream is not read
+//! `node_fetch`: one call of the window to a node: this machine's over its unix socket, or a remote one over HTTPS
+//! with the app's credential there (`src/node/`). Only a path of the allow-list goes out (`node::routes`; to a
+//! remote node not the person's local commands), with only the headers `/v1` reads; the answer comes back as the
+//! node gave it (a 401 or a 404 included), status, headers and body, without `Set-Cookie`. A stream is not read
 //! here but by `node_stream_open`.
 
 use std::time::Duration;
@@ -20,6 +21,8 @@ pub const MAX_TIMEOUT: Duration = Duration::from_secs(120);
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FetchRequest {
+    /// The node: `local` (or none) for this machine's, else the id of a remote node (`nodes_list`).
+    pub node: Option<String>,
     pub method: String,
     /// The path with its query: `/v1/projects/etude/runs/r_1/diff?path=a.ts`.
     pub path: String,
@@ -37,7 +40,8 @@ pub struct FetchAnswer {
     pub body: String,
 }
 
-/// The allow-list's verdict on a request, for the kind of reading the command does.
+/// The allow-list's verdict on a request, for the kind of reading the command does; the same for every node
+/// (TASK-PSBC: a paired device has the rights of the node's socket).
 pub fn allowed(method: &str, path: &str, kind: Kind) -> Result<(), CommandError> {
     let shown: String = path.chars().take(120).collect();
     let refused = |why: String| CommandError::new(NODE_PATH_REFUSED, why);
@@ -46,6 +50,7 @@ pub fn allowed(method: &str, path: &str, kind: Kind) -> Result<(), CommandError>
         Ok(_) | Err(Refusal::WrongKind(_)) => Err(refused(match kind {
             Kind::Json => format!("{method} {shown:?} is a stream: open it with node_stream_open"),
             Kind::Stream => format!("{method} {shown:?} is not a stream: call it with node_fetch"),
+            Kind::Tunnel => format!("the window may not open {method} {shown:?}"),
         })),
         Err(Refusal::NotAllowed) => Err(refused(format!(
             "the window may not ask the node for {method} {shown:?}"
@@ -68,11 +73,11 @@ pub async fn node_fetch(
     node: State<'_, Node>,
     request: FetchRequest,
 ) -> Result<FetchAnswer, CommandError> {
+    let target = node.target(request.node.as_deref()).await?;
     allowed(&request.method, &request.path, Kind::Json)?;
-    let socket = node.socket()?;
     let within = timeout_of(request.timeout_ms);
-    let (head, body) = client::fetch(
-        socket,
+    let (head, body) = client::fetch_from(
+        &target,
         client::Outgoing {
             method: &request.method,
             target: &request.path,

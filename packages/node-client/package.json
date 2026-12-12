@@ -4,9 +4,12 @@
   "license": "Apache-2.0",
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./contract-check": "./src/contract-check.ts"
   },
   "dependencies": {
-    "@kodel-ai/pipeline-core": "workspace:*"
+    "@kodel-ai/pipeline-core": "workspace:*",
+    "@kodel-ai/run-feed": "workspace:*",
+    "zod": "^3.24.0"
   }
 }

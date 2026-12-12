@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { parse } from "yaml";
 import { KodelError } from "../src";
 import {
+  autostartOf,
   decodeNodeRecord,
   defaultProjectId,
   emptyRegistry,
@@ -135,48 +136,66 @@ const refusal = (text: string): string => {
   throw new Error("not refused");
 };
 
+const U1 = "0190a1b2-c3d4-7e5f-8a6b-000000000001";
+const U2 = "0190a1b2-c3d4-7e5f-8a6b-000000000002";
+
 describe("jegn the registry of the node", () => {
   test("jegn_registry_refuses_bad_files_and_duplicates", () => {
     const good = parseRegistry(
       parse(
-        "version: 1\nprojects:\n  - id: etude\n    path: /home/me/code/etude\n    serve: true\n  - id: my-app\n    path: C:\\code\\my-app\n",
+        "version: 3\nprojects:\n  - id: etude\n    uuid: 0190a1b2-c3d4-7e5f-8a6b-000000000001\n    path: /home/me/code/etude\n    serve: true\n  - id: my-app\n    uuid: 0190a1b2-c3d4-7e5f-8a6b-000000000002\n    path: C:\\code\\my-app\n",
       ),
     );
     expect(good.projects).toEqual([
-      { id: "etude", path: "/home/me/code/etude", serve: true },
-      { id: "my-app", path: "C:\\code\\my-app", serve: false },
+      // `serve: true` of a registry written before the node's autostart: passed over.
+      { id: "etude", uuid: U1, path: "/home/me/code/etude" },
+      { id: "my-app", uuid: U2, path: "C:\\code\\my-app" },
     ]);
     expect(parseRegistry(parse(registryText(good)))).toEqual(good);
     expect(registryText(good)).not.toContain("serve: false");
     expect(parseRegistry(parse(""))).toEqual(emptyRegistry());
-    expect(parseRegistry(parse("version: 1\n"))).toEqual(emptyRegistry());
+    expect(parseRegistry(parse("version: 3\n"))).toEqual(emptyRegistry());
 
-    expect(refusal("version: 3\nprojects: []\n")).toContain(
-      "version 3: written by a newer kodel, upgrade kodel",
+    expect(refusal("version: 4\nprojects: []\n")).toContain(
+      "version 4: written by a newer kodel, upgrade kodel",
     );
+    // a file of an older version is not read: it has no uuids
+    expect(refusal("version: 2\nprojects: []\n")).toContain("reads version 3 only");
     expect(refusal("projects: []\n")).toContain("version");
     expect(refusal('version: "one"\n')).toContain("version");
-    expect(refusal("version: 1\nprojects:\n  - id: a\n    path: /a\n    serv: true\n")).toContain(
-      "projects[0].serv: unknown key",
-    );
-    expect(refusal("version: 1\nowner: me\n")).toContain("owner: unknown key");
     expect(
-      refusal("version: 1\nprojects:\n  - id: a\n    path: /a\n    serve: yes-please\n"),
-    ).toContain("projects[0].serve");
-    expect(refusal("version: 1\nprojects:\n  - id: a\n    path: code/a\n")).toContain(
-      "projects[0].path: must be an absolute path",
-    );
-    expect(refusal("version: 1\nprojects:\n  - id: A_b\n    path: /a\n")).toContain(
-      "projects[0].id",
-    );
+      refusal(
+        "version: 3\nprojects:\n  - id: a\n    uuid: 0190a1b2-c3d4-7e5f-8a6b-000000000003\n    path: /a\n    serv: true\n",
+      ),
+    ).toContain("projects[0].serv: unknown key");
+    expect(refusal("version: 3\nowner: me\n")).toContain("owner: unknown key");
     expect(
-      refusal("version: 1\nprojects:\n  - id: a\n    path: /a\n  - id: a\n    path: /b\n"),
+      refusal(
+        "version: 3\nprojects:\n  - id: a\n    uuid: 0190a1b2-c3d4-7e5f-8a6b-000000000004\n    path: /a\n    paused: yes-please\n",
+      ),
+    ).toContain("projects[0].paused");
+    expect(
+      refusal(
+        "version: 3\nprojects:\n  - id: a\n    uuid: 0190a1b2-c3d4-7e5f-8a6b-000000000005\n    path: code/a\n",
+      ),
+    ).toContain("projects[0].path: must be an absolute path");
+    expect(
+      refusal(
+        "version: 3\nprojects:\n  - id: A_b\n    uuid: 0190a1b2-c3d4-7e5f-8a6b-000000000006\n    path: /a\n",
+      ),
+    ).toContain("projects[0].id");
+    expect(
+      refusal(
+        "version: 3\nprojects:\n  - id: a\n    uuid: 0190a1b2-c3d4-7e5f-8a6b-000000000007\n    path: /a\n  - id: a\n    uuid: 0190a1b2-c3d4-7e5f-8a6b-000000000008\n    path: /b\n",
+      ),
     ).toContain('projects[1].id: "a" is already the id of projects[0]');
     expect(
-      refusal("version: 1\nprojects:\n  - id: a\n    path: /a\n  - id: b\n    path: /a\n"),
+      refusal(
+        "version: 3\nprojects:\n  - id: a\n    uuid: 0190a1b2-c3d4-7e5f-8a6b-000000000009\n    path: /a\n  - id: b\n    uuid: 0190a1b2-c3d4-7e5f-8a6b-00000000000a\n    path: /a\n",
+      ),
     ).toContain("projects[1].path: /a is already registered as projects[0]");
     expect(() =>
-      registryText({ version: 1, projects: [{ id: "-x", path: "/x", serve: false }] }),
+      registryText({ version: 3, projects: [{ id: "-x", uuid: U1, path: "/x" }] }),
     ).toThrow();
 
     expect(defaultProjectId("KodelAI")).toBe("kodelai");
@@ -191,33 +210,22 @@ describe("jegn the registry of the node", () => {
 });
 
 describe("jegn the manager block of the registry (stage 4)", () => {
-  const block =
-    "manager:\n  engines:\n    claude: { model: opus }\n    opencode: { model: anthropic/claude-sonnet-5-5 }\n";
-  const projects = "projects:\n  - id: a\n    path: /a\n";
+  const block = "manager:\n  connectors:\n    echo: { tools: [echo] }\n";
+  const projects =
+    "projects:\n  - id: a\n    uuid: 0190a1b2-c3d4-7e5f-8a6b-00000000000b\n    path: /a\n";
 
   test("jegn_registry_manager_block_is_read_and_a_fault_switches_off_only_the_managers", () => {
-    const ok = parseRegistry(parse(`version: 2\n${block}${projects}`));
-    expect(ok.manager).toEqual({
-      engines: { claude: { model: "opus" }, opencode: { model: "anthropic/claude-sonnet-5-5" } },
-    });
+    const ok = parseRegistry(parse(`version: 3\n${block}${projects}`));
+    expect(ok.manager).toEqual({ connectors: { echo: { tools: ["echo"] } } });
     expect(ok.managerProblem).toBeUndefined();
-    // version 1 without a block is as it was
-    expect(parseRegistry(parse(`version: 1\n${projects}`)).manager).toBeUndefined();
+    expect(parseRegistry(parse(`version: 3\n${projects}`)).manager).toBeUndefined();
     const bad: [string, string][] = [
-      [`version: 1\n${block}${projects}`, "version: 2"],
+      // the model is chosen per conversation now: the old key is named, with what to do
       [
-        `version: 2\nmanager:\n  engines:\n    claude: { mdl: x }\n${projects}`,
-        "manager.engines.claude",
+        `version: 3\nmanager:\n  engines:\n    claude: { model: opus }\n${projects}`,
+        "manager.engines: no longer read; remove it",
       ],
-      [
-        `version: 2\nmanager:\n  engines:\n    claude: { model: "-x" }\n${projects}`,
-        "manager.engines.claude.model",
-      ],
-      [
-        `version: 2\nmanager:\n  engines:\n    Claude: { model: x }\n${projects}`,
-        "manager.engines",
-      ],
-      [`version: 2\nmanager:\n  extra: 1\n${projects}`, "manager"],
+      [`version: 3\nmanager:\n  extra: 1\n${projects}`, "manager"],
     ];
     for (const [text, needle] of bad) {
       const read = parseRegistry(parse(text));
@@ -230,26 +238,22 @@ describe("jegn the manager block of the registry (stage 4)", () => {
       expect(read.managerProblem, text).toContain(needle);
     }
     // a fault outside the block still refuses the file
-    expect(refusal(`version: 2\n${block}owner: me\n${projects}`)).toContain("owner: unknown key");
+    expect(refusal(`version: 3\n${block}owner: me\n${projects}`)).toContain("owner: unknown key");
   });
 
-  test("jegn_registry_write_keeps_the_block_word_for_word_and_the_version_as_read", () => {
-    const text = `version: 2\nmanager:\n  engines:\n    claude: { model: "-bad" }\n${projects}`;
+  test("jegn_registry_write_keeps_the_block_word_for_word", () => {
+    const text = `version: 3\nmanager:\n  engines:\n    claude: { model: "-bad" }\n${projects}`;
     const read = parseRegistry(parse(text));
     expect(read.managerProblem).toBeDefined();
     const written = registryText({
       ...read,
-      projects: [...read.projects, { id: "b", path: "/b", serve: false }],
+      projects: [...read.projects, { id: "b", uuid: U2, path: "/b" }],
     });
     const again = parseRegistry(parse(written));
-    expect(again.version).toBe(2);
+    expect(again.version).toBe(3);
     expect(again.managerRaw).toEqual(read.managerRaw);
     expect(again.projects.map((p) => p.id)).toEqual(["a", "b"]);
-    // a file at version 1 stays 1, and a new registry is version 1
-    expect(
-      parseRegistry(parse(registryText(parseRegistry(parse(`version: 1\n${projects}`))))).version,
-    ).toBe(1);
-    expect(registryText(emptyRegistry())).toContain("version: 1");
+    expect(registryText(emptyRegistry())).toContain("version: 3");
   });
 
   test("jegn_node_record_registry_field_is_optional_and_read_by_an_older_decode", () => {
@@ -263,5 +267,35 @@ describe("jegn the manager block of the registry (stage 4)", () => {
       record: RECORD,
     });
     expect(JSON.parse(encodeNodeRecord(RECORD)).registry).toBeUndefined();
+  });
+});
+
+describe("zdxq the node's autostart in the registry", () => {
+  test("zdxq_autostart_is_on_by_default_and_pauses_are_kept", () => {
+    const plain = parseRegistry(
+      parse(`version: 3\nprojects:\n  - id: a\n    uuid: ${U1}\n    path: /a\n`),
+    );
+    expect(autostartOf(plain)).toBe(true);
+    const text = registryText({
+      version: 3,
+      autostart: false,
+      paused: { by: "laptop", at: 5 },
+      projects: [
+        { id: "a", uuid: U1, path: "/a", paused: { by: "terminal", at: 7 }, resumed_at: 3 },
+      ],
+    });
+    const read = parseRegistry(parse(text));
+    expect(autostartOf(read)).toBe(false);
+    expect(read.paused).toEqual({ by: "laptop", at: 5 });
+    expect(read.projects[0]).toEqual({
+      id: "a",
+      uuid: U1,
+      path: "/a",
+      paused: { by: "terminal", at: 7 },
+      resumed_at: 3,
+    });
+    expect(() =>
+      parseRegistry(parse("version: 3\npaused: { by: laptop }\nprojects: []\n")),
+    ).toThrow("paused.at");
   });
 });

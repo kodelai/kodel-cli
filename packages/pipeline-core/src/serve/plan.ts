@@ -11,7 +11,9 @@ import type { RunStatus } from "../run";
 import { order, startPolicy, workerPolicy } from "../schedule/queue";
 import { rank } from "../schedule/rank";
 import { type Readiness, readinessWords, ready } from "../schedule/ready";
+import { autostartAdmits, defaultAutostart, type SourceAutostart } from "../task-autostart";
 import { type DependencyRef, TASK_LIMITS, type TaskState } from "../tasks";
+import { type AdmissionPoint, personApproval } from "./points";
 import {
   type DecisionInfo,
   type DecisionMark,
@@ -25,6 +27,8 @@ import {
 export type ServeApproval = "required" | "any";
 
 export interface ServeMatch {
+  /** The task sources (`tasks.sources` names) whose tasks the rule takes; every source without it. */
+  source?: string[];
   status?: string[];
   priority?: string[];
   parent?: string;
@@ -39,22 +43,70 @@ export interface ServeStartRule {
   match: ServeMatch;
 }
 
-export interface ServeRules {
-  enabled: boolean;
-  max_workers: number;
-  max_runs: number;
+/**
+ * The project's `serve` block: by which rules the node starts its tasks. Whether it starts any now is the node's
+ * (its `autostart` setting and the pauses of the queue, `ServeInput.hold`), not the repository's.
+ */
+export interface ServeConfig {
   stalled_after_s: number;
-  /** Empty: the daemon starts nothing and only resumes and watches. */
+  /** Empty: the daemon starts nothing on its own and only resumes and watches. */
   start: ServeStartRule[];
+  /**
+   * Set when the config writes no `start`: why no rule was made. The node makes the rules from the project's
+   * pipelines (`withDefaultRules`); absent with rules, and for a written `start: []` (it starts nothing by choice).
+   */
+  no_rule?: string;
 }
+
+/** What `no_rule` says before the node has looked at the pipelines. */
+export const NO_START_RULE = "no serve.start rule in .kodel/config.yaml";
+
+/**
+ * The rules of a block that writes no `start`: a project with one pipeline starts its ready tasks with it (the
+ * person's approval required, `todo` only); with several the person must say which starts a task, and nothing does.
+ */
+export function withDefaultRules(serve: ServeConfig, pipelines: readonly string[]): ServeConfig {
+  if (serve.no_rule === undefined) return serve;
+  const { no_rule: _none, ...rest } = serve;
+  const [only] = pipelines;
+  if (pipelines.length === 1 && only !== undefined) {
+    return { ...rest, start: [{ pipeline: only, match: { approval: "required" } }] };
+  }
+  return {
+    ...rest,
+    start: [],
+    no_rule:
+      pipelines.length === 0
+        ? "no pipeline loads, so no task can start"
+        : `${pipelines.length} pipelines and no serve.start rule: write in serve.start of .kodel/config.yaml which pipeline starts a task`,
+  };
+}
+
+/**
+ * The limits the host gives one cycle of a project. They are not the project's to set: the executor's `max_agents`
+ * and the project's settings at the host decide them (`docs/serve.md`, "The limits").
+ */
+export interface ServeLimits {
+  /** The most agents of the project at work after this cycle's starts and resumes. */
+  max_workers: number;
+  /** Open runs of the project that have an agent (`agents.max_runs` of its settings). */
+  max_runs: number;
+}
+
+/** What a plan is made by: the project's block with the host's limits. */
+export type ServeRules = ServeConfig & ServeLimits;
 
 export interface ServeTaskView {
   key: string;
+  /** The task source the task is in; absent where the tracker port does not say (one source). */
+  source?: string;
   title: string;
   status: string;
   state: TaskState;
   priority?: string;
   parent?: string;
+  /** The tracker's labels of the task; what its source's `autostart` condition reads. */
+  labels?: string[];
   /** The text of the task's latest comment. */
   comment?: string;
   needs_approval?: boolean;
@@ -88,6 +140,10 @@ export interface ServeRunView {
   idleAtWait?: boolean;
   /** When an agent last called the engine for this run (served, claimed or completed a step), by the journal. */
   lastAgentAt?: number;
+  /** A step is open for the agent (the run's answer is a `node`); read with the journal of a live worker. */
+  agentStep?: boolean;
+  /** When the run last entered a step, by the journal (`stepEnteredAt`). */
+  enteredAt?: number;
   /** When the journal behind `marks` and `lastAgentAt` was read; absent when it was not read. */
   marksAt?: number;
 }
@@ -131,7 +187,26 @@ export interface ServeUnreadableRun {
 
 export interface ServeInput {
   now: number;
+  /**
+   * The project's `serve` block with the limits the host gives this cycle: `max_workers` is the most agents of the
+   * project at work after it (the executor's free places it was given, under the project's cap), `max_runs` the
+   * project's cap of open runs (`agents.max_runs` of its settings at the host).
+   */
   rules: ServeRules;
+  /** The admission point of the queue; the person's approval when absent. */
+  admission?: AdmissionPoint;
+  /**
+   * Why the node starts nothing in the project now, whatever its queue holds: its `autostart` setting is off, or a
+   * person paused the queue of the node or of the project. The queue is still worked out, for the board.
+   */
+  hold?: string;
+  /**
+   * The `autostart` of each task source by its name, as the node keeps it (`task-autostart.ts`): a task its source's
+   * policy does not take is not started and stays in the backlog. A source it does not name has the default of a
+   * source the person did not set (`defaultAutostart`: the local tracker's tasks start, another's do not); a task that
+   * names no source, and a port that gives no map, keep every task (one source, an older port).
+   */
+  autostart?: Readonly<Record<string, SourceAutostart>>;
   runs: ServeRunView[];
   memory: ServeMemory;
   unreadable: ServeUnreadableRun[];
@@ -393,6 +468,8 @@ interface AdmitInput {
   unreadable_open?: readonly string[];
   /** Tasks started earlier in this cycle. */
   started_now?: readonly string[];
+  /** The admission point of the queue; the person's approval when absent. */
+  admission?: AdmissionPoint;
 }
 
 /** The same rules for a start by hand, which only the person's or the manager's request starts (D-7). */
@@ -458,7 +535,7 @@ export function admitStart(
   if (task.started_runs > 0 || runs.some((r) => r.taskKey === task.key)) {
     return { ok: false, why: "has_run" };
   }
-  if (task.needs_approval === true && input.approval !== "any") {
+  if (!(input.admission ?? personApproval).admits(task, input.approval)) {
     return { ok: false, why: "not_approved" };
   }
   const links = ready({
@@ -488,8 +565,15 @@ export function admitStart(
 export function matchesRule(
   task: ServeTaskView,
   match: Omit<ServeMatch, "approval"> & { approval?: ServeApproval },
+  admission: AdmissionPoint = personApproval,
 ): boolean {
-  if (task.needs_approval === true && match.approval !== "any") return false;
+  if (!admission.admits(task, match.approval)) return false;
+  if (
+    match.source !== undefined &&
+    (task.source === undefined || !match.source.includes(task.source))
+  ) {
+    return false;
+  }
   if (match.status !== undefined && !match.status.includes(task.status)) return false;
   if (
     match.priority !== undefined &&
@@ -501,12 +585,24 @@ export function matchesRule(
   return true;
 }
 
+/** The autostart of the source of a task: the node's for it, the default for a source it did not name. */
+export const autostartOf = (
+  autostart: Readonly<Record<string, SourceAutostart>> | undefined,
+  task: Pick<ServeTaskView, "source">,
+): SourceAutostart | undefined =>
+  autostart === undefined || task.source === undefined
+    ? undefined
+    : Object.hasOwn(autostart, task.source)
+      ? autostart[task.source]
+      : defaultAutostart(task.source);
+
 /** The first rule whose match fits the task: it decides whether and with which pipeline the task starts. */
 export function ruleFor(
   task: ServeTaskView,
   start: readonly ServeStartRule[],
+  admission: AdmissionPoint = personApproval,
 ): ServeStartRule | undefined {
-  return start.find((rule) => matchesRule(task, rule.match));
+  return start.find((rule) => matchesRule(task, rule.match, admission));
 }
 
 /** Log lines printed once: a mark is remembered until the condition is gone. */
@@ -759,7 +855,7 @@ export function planServe(input: ServeInput): ServePlan {
       (memory.mine.includes(u.runId) && !memory.logged.includes(`ended:launch:${u.runId}`)),
   );
   const paused = memory.dead_in_a_row >= DEAD_IN_A_ROW;
-  const pausedDetail = `${memory.dead_in_a_row} workers in a row ended outside a wait; kodel daemon starts nothing more in this project until kodel project serve off, then on`;
+  const pausedDetail = `${memory.dead_in_a_row} workers in a row ended outside a wait; the node starts nothing more in this project until a person resumes its queue (Start on the board, or kodel project resume)`;
   if (paused) {
     lines.once("paused", { problem: "paused", detail: pausedDetail });
   } else {
@@ -855,7 +951,7 @@ export function planServe(input: ServeInput): ServePlan {
         lines.once(`resume_failed:${run.runId}:${verdict.seq}`, {
           problem: "resume_failed",
           runId: run.runId,
-          detail: `not resumed after ${START_ATTEMPTS} attempts: ${tried.reason}; continue the run with any agent, or turn the node's serve off for this project (kodel project serve off) and resume it in the TUI`,
+          detail: `not resumed after ${START_ATTEMPTS} attempts: ${tried.reason}; continue the run with any agent, or resume the project's queue (Start on the board, or kodel project resume), which lifts it`,
         });
         continue;
       }
@@ -886,7 +982,7 @@ export function planServe(input: ServeInput): ServePlan {
   const resumes: ServeAction[] = [];
   const waitingResumes: string[] = [...retrying];
   for (const { entry: r } of workerQueue) {
-    if (rules.enabled && workers < rules.max_workers) {
+    if (workers < rules.max_workers) {
       resumes.push({ kind: "resume", runId: r.run.runId, seq: r.seq, sessionId: r.sessionId });
       workers += 1;
     } else {
@@ -901,6 +997,8 @@ export function planServe(input: ServeInput): ServePlan {
   const startQueue: { key: string; reason: string }[] = [];
   const blockedTasks: { key: string; reason: string }[] = [];
   const starting = rules.start.length > 0;
+  // A person's pause, the node's setting or dead workers: the queue is worked out, nothing of it starts.
+  const stopped = paused || input.hold !== undefined;
   const incomplete =
     starting && input.tasks !== undefined && input.environment.ok && !input.tasks.complete;
   const problem = !input.environment.ok
@@ -927,13 +1025,15 @@ export function planServe(input: ServeInput): ServePlan {
       rule: ServeStartRule;
     }[] = [];
     for (const task of input.tasks.list) {
-      const rule = ruleFor(task, rules.start);
+      if (!autostartAdmits(autostartOf(input.autostart, task), task)) continue;
+      const rule = ruleFor(task, rules.start, input.admission);
       if (rule === undefined) continue;
       const admission = admitStart({
         task,
         runs,
         unreadable: input.unreadable,
         approval: rule.match.approval,
+        ...(input.admission === undefined ? {} : { admission: input.admission }),
         ...(input.unreadable_open === undefined ? {} : { unreadable_open: input.unreadable_open }),
       });
       if (admission.ok) {
@@ -957,7 +1057,7 @@ export function planServe(input: ServeInput): ServePlan {
       const attempt = memory.attempts[task.key];
       if (attempt !== undefined && attempt.count >= START_ATTEMPTS) {
         // The attempts stay until the comment is written (the daemon clears them then).
-        if (rules.enabled && attempt.given_up !== true) {
+        if (attempt.given_up !== true) {
           giveUps.push({
             kind: "give_up",
             taskKey: task.key,
@@ -984,8 +1084,7 @@ export function planServe(input: ServeInput): ServePlan {
         continue;
       }
       const room =
-        rules.enabled &&
-        !paused &&
+        !stopped &&
         waitingResumes.length === 0 &&
         heldRuns.length < rules.max_runs &&
         workers < rules.max_workers;
@@ -1007,20 +1106,16 @@ export function planServe(input: ServeInput): ServePlan {
         queued.push(task.key);
       }
     }
-    const queuedValue =
-      rules.enabled && !paused && queued.length > 0 ? queued.join(",") : undefined;
+    const queuedValue = !stopped && queued.length > 0 ? queued.join(",") : undefined;
     lines.onChange("queued", queuedValue, {
       problem: "queued",
       detail: `waiting for a place: ${queued.join(", ")}`,
     });
   }
 
-  // Off: the daemon is idle and acts on nothing; the rest is what `--status` shows.
   return {
-    actions: rules.enabled
-      ? [...notes, ...finishes, ...resumes, ...giveUps, ...starts, ...lines.actions]
-      : [],
-    memory: rules.enabled ? memory : structuredClone(input.memory),
+    actions: [...notes, ...finishes, ...resumes, ...giveUps, ...starts, ...lines.actions],
+    memory,
     counts: {
       workers: before.workers,
       alive:
@@ -1037,11 +1132,13 @@ export function planServe(input: ServeInput): ServePlan {
       .map((r) => r.runId),
     ...(!starting
       ? {}
-      : problem !== undefined
-        ? { blocked: problem }
-        : paused
-          ? { blocked: pausedDetail }
-          : {}),
+      : input.hold !== undefined
+        ? { blocked: input.hold }
+        : problem !== undefined
+          ? { blocked: problem }
+          : paused
+            ? { blocked: pausedDetail }
+            : {}),
     queues: {
       starts: startQueue,
       workers: workerQueue.map(({ entry, reason }) => ({ runId: entry.runId, reason })),

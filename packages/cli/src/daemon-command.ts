@@ -5,24 +5,30 @@
  * on); the exit codes are the ones a service manager reads (75: start me again, 78: do not).
  */
 import { stat } from "node:fs/promises";
-import { join } from "node:path";
 import {
   acquireNodeRecord,
   acquireServeRecord,
-  configStamp,
   type NodePlace,
   type NodeRecordHandle,
   NodeRecordRefused,
   nodePlace,
   nodeSocketPlace,
   probeSocket,
+  projectStamp,
   readNodeRecord,
   readRegistry,
   type SocketConnect,
   servePlace,
+  sweepSandbox,
+  syncRoots,
 } from "@kodel-ai/local";
-import { redactText } from "@kodel-ai/pipeline-core";
-import { REGISTRY_READ_VERSION, type RegistryEntry } from "@kodel-ai/pipeline-core/node";
+import { type HostQueue, redactText } from "@kodel-ai/pipeline-core";
+import {
+  autostartOf,
+  maxAgentsOf,
+  REGISTRY_READ_VERSION,
+  type RegistryEntry,
+} from "@kodel-ai/pipeline-core/node";
 import {
   createNodeDaemon,
   NODE_DRAIN_MS,
@@ -92,6 +98,8 @@ export interface RunNodeInput {
   signal?: AbortSignal;
   /** For tests: the loop's timing. */
   cycleMs?: number;
+  /** The host's queue of the node's executor: told the executor's `max_agents` at each read of the registry. */
+  queue?: { queue: HostQueue; setMaxAgents(max: number): void };
 }
 
 /** Runs the node until a signal (0), a new build on disk (75) or a refusal at the start (78). */
@@ -101,7 +109,11 @@ export async function runNode(input: RunNodeInput): Promise<number> {
   // fixed by a restart.
   let entries: RegistryEntry[];
   try {
-    entries = (await readRegistry(input.base)).projects;
+    const registry = await readRegistry(input.base);
+    entries = registry.projects;
+    input.queue?.setMaxAgents(maxAgentsOf(registry));
+    // The line copy the hook and the commands find the projects by: a registry written before it had none.
+    await syncRoots(input.base);
   } catch (error) {
     input.err(`kodel: ${plain(error instanceof Error ? error.message : String(error))}\n`);
     return NODE_EXIT_REFUSED;
@@ -196,13 +208,26 @@ export async function runNode(input: RunNodeInput): Promise<number> {
       now: Date.now,
       sleep: sleepFor,
       ...(input.cycleMs === undefined ? {} : { cycleMs: input.cycleMs }),
-      readRegistry: async () => (await readRegistry(input.base)).projects,
+      readRegistry: async () => {
+        const registry = await readRegistry(input.base);
+        // The executor's limit is read with the registry: an edit applies at the next look.
+        input.queue?.setMaxAgents(maxAgentsOf(registry));
+        return {
+          projects: registry.projects,
+          autostart: autostartOf(registry),
+          ...(registry.paused === undefined ? {} : { paused: registry.paused }),
+        };
+      },
+      ...(input.queue === undefined ? {} : { queue: input.queue.queue }),
+      // What the agents' sandbox left behind when a holder or the node died (TASK-M4CA).
+      ...(input.platform === "win32" ? {} : { sweepSandbox: () => sweepSandbox(input.base) }),
       exists: (path) =>
         stat(path).then(
           (info) => info.isDirectory(),
           () => false,
         ),
-      stamp: (entry) => configStamp(join(entry.path, ".kodel")),
+      // The person's settings of the project (its tasks) are kept apart from its config: a change of either opens it again.
+      stamp: (entry) => projectStamp(entry.path, input.base),
       open: (entry) => input.open(entry, (line) => log(`${entry.id}: ${line}`)),
       acquireServe: (entry) =>
         acquireServeRecord(servePlace({ base: input.base, root: entry.path }), {
@@ -287,6 +312,13 @@ export async function printNodeStatus(input: NodeStatusInput): Promise<void> {
   if (registry?.managerProblem !== undefined) {
     input.out(`manager sessions are off: ${plain(registry.managerProblem)}\n`);
   }
+  if (registry !== undefined && !autostartOf(registry)) {
+    input.out("autostart: off (autostart: false in projects.yaml); no task starts on its own\n");
+  } else if (registry?.paused !== undefined) {
+    input.out(
+      `autostart: the node's queue is paused by ${plain(registry.paused.by)} since ${iso(registry.paused.at)}: kodel project resume --node\n`,
+    );
+  }
   const live = read?.kind === "record" && read.alive ? read.record : undefined;
   const shown =
     input.project === undefined ? entries : entries.filter((e) => e.id === input.project);
@@ -302,7 +334,7 @@ export async function printNodeStatus(input: NodeStatusInput): Promise<void> {
   input.out(`${"ID".padEnd(width)}  STATE    PATH\n`);
   for (const entry of shown) {
     const seen = live?.projects.find((p) => p.id === entry.id);
-    const state = seen?.state ?? (entry.serve ? "-" : "off");
+    const state = seen?.state ?? "-";
     input.out(`${plain(entry.id).padEnd(width)}  ${state.padEnd(7)}  ${plain(entry.path)}\n`);
     if (seen?.serving_since !== undefined) {
       input.out(`${" ".repeat(width)}  serving since ${iso(seen.serving_since)}\n`);
@@ -315,8 +347,10 @@ export async function printNodeStatus(input: NodeStatusInput): Promise<void> {
     if (seen?.detail !== undefined) {
       input.out(`${" ".repeat(width)}  ${plain(redactText(seen.detail))}\n`);
     }
-    if (!entry.serve && live !== undefined) {
-      input.out(`${" ".repeat(width)}  serve off: kodel project serve on, in the project\n`);
+    if (entry.paused !== undefined) {
+      input.out(
+        `${" ".repeat(width)}  queue paused by ${plain(entry.paused.by)} since ${iso(entry.paused.at)}: kodel project resume, in the project\n`,
+      );
     }
   }
   if (input.project !== undefined && input.printProject !== undefined && shown[0] !== undefined) {

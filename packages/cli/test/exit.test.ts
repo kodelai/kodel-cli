@@ -10,15 +10,15 @@ const exitModule = pathToFileURL(join(import.meta.dir, "../src/exit.ts")).href;
 /** Well past the 64 KiB a pipe takes before Node has to queue the rest. */
 const SIZE = 1024 * 1024;
 
-function child(exit: string): { length: number; status: number | null } {
+function child(exit: string, size = SIZE): { length: number; status: number | null } {
   const script = `
     import { exitWhenFlushed } from ${JSON.stringify(exitModule)};
-    process.stdout.write("x".repeat(${SIZE}));
+    process.stdout.write("x".repeat(${size}));
     ${exit}
   `;
   const run = spawnSync("node", ["--input-type=module", "--no-warnings", "-e", script], {
     encoding: "utf8",
-    maxBuffer: 4 * SIZE,
+    maxBuffer: 4 * size,
   });
   return { length: run.stdout.length, status: run.status };
 }
@@ -28,7 +28,9 @@ test("output past 64 KiB on a pipe arrives whole when the CLI exits", () => {
 });
 
 test("a bare process.exit drops what is still queued: why the CLI waits", () => {
-  expect(child("process.exit(0);").length).toBeLessThan(SIZE);
+  // More than a reader can take in before the exit, even a quick one: a mebibyte sometimes all arrived on CI.
+  const size = 16 * SIZE;
+  expect(child("process.exit(0);", size).length).toBeLessThan(size);
 });
 
 test("a reader that went away does not keep the CLI from exiting", () => {

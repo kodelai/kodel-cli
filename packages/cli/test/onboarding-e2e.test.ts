@@ -1,7 +1,7 @@
 /**
  * The desktop's onboarding against a real node (TC-25): `kodel daemon run` as a process, an empty folder, and the
- * six calls over the node's unix socket with no cookie: check, add, the project shows up, its tasks answer "off",
- * the tracker is turned on, the tasks answer, a worker and a manager session open, serve goes on and off, the
+ * calls over the node's unix socket with no cookie: check, add, the project shows up, its tasks answer (always on),
+ * its settings are read and changed, the tasks answer, a worker and a manager session open, its queue is paused and resumed, the
  * project is removed. Skipped with its reason where a socket or a port cannot be bound or where this test runs
  * inside a kodel agent session; `KODEL_REQUIRE_NODE=1` (the CI job) makes a skip a failure.
  */
@@ -123,7 +123,7 @@ describe("onboard the desktop's first steps against a real node", () => {
       const folder = join(outside, "app");
       mkdirSync(folder);
       const tokens = new TokenStore(join(stateDir, "web"));
-      const { token } = await tokens.add({ name: "laptop", readOnly: false });
+      const { token } = await tokens.add({ name: "laptop", rights: "all", projects: "all" });
       const env = { ...withoutEngine(process.env), KODEL_STATE_DIR: stateDir };
       child = spawn("bun", [main, "daemon", "run", "--mcp", "--port", "0", "--host", "127.0.0.1"], {
         env,
@@ -139,7 +139,7 @@ describe("onboard the desktop's first steps against a real node", () => {
       let base = "";
       await until("the node's address and socket", () => {
         socket = /local sign-in: (\S+)/.exec(out)?.[1] ?? "";
-        base = /MCP \(manager tools\): (\S+)\/v1\/projects\/<id>\/mcp/.exec(out)?.[1] ?? "";
+        base = /MCP \(the node's manager\): (\S+)\/v1\/node\/mcp/.exec(out)?.[1] ?? "";
         return socket !== "" && base !== "" && existsSync(socket);
       });
 
@@ -154,39 +154,33 @@ describe("onboard the desktop's first steps against a real node", () => {
       const check = checked.json.check as Record<string, unknown>;
       expect(check.git).toBe(false);
       expect(check.kodel).toBe(false);
-      expect(check.init).toEqual({ git: true, kodel: true, storage: "home" });
+      expect(check.init).toEqual({ git: true, kodel: true });
       expect(existsSync(join(folder, ".git"))).toBe(false);
       expect(existsSync(join(folder, ".kodel"))).toBe(false);
 
       const added = await call(socket, "POST", "/v1/projects", { path: folder });
       expect(added.status).toBe(200);
       expect((added.json.project as { id: string }).id).toBe("app");
+      // The add answers once the node has opened the project: it is served from this answer on.
+      expect(added.json.status).toBe("served");
       expect(existsSync(join(folder, ".git"))).toBe(true);
-      expect(existsSync(join(folder, ".kodel", "config.yaml"))).toBe(true);
+      // The project's config lives in its folder under the state base, not in the checkout.
+      expect(existsSync(join(stateDir, "projects", "app", "config.yaml"))).toBe(true);
 
-      // The node looks within its cycle: the project is listed, with no pipelines, and its tasks are off.
-      await until("the project is listed", async () => {
-        const listed = await call(socket, "GET", "/v1/projects");
-        const projects = (listed.json.projects ?? []) as { id: string; state: string }[];
-        const mine = projects.find((p) => p.id === "app");
-        return mine !== undefined && mine.state !== "error";
-      });
-      // The entry is listed before the project is open, and no second event says when it is: the pages answer
-      // `unknown_project` until then, so the client asks again.
-      let off = await call(socket, "GET", "/v1/projects/app/tasks");
-      await until("the project's pages answer", async () => {
-        off = await call(socket, "GET", "/v1/projects/app/tasks");
-        return off.json.code !== "unknown_project";
-      });
+      // The project is listed, with no pipelines, and its pages answer at once; its tasks are on (TASK-SCVH).
+      const listed = await call(socket, "GET", "/v1/projects");
+      const projects = (listed.json.projects ?? []) as { id: string; state: string }[];
+      expect(projects.find((p) => p.id === "app")?.state).not.toBe("error");
+      const off = await call(socket, "GET", "/v1/projects/app/tasks");
       expect([off.status, (off.json.tasks as { status?: string } | undefined)?.status]).toEqual([
         200,
-        "off",
+        "ready",
       ]);
 
-      // A manager session opens on the new project (its MCP endpoint takes the token).
+      // A manager session opens on the node (its MCP endpoint takes the token) and sees the new project.
       const manager = new Client({ name: "test", version: "1" });
       await manager.connect(
-        new StreamableHTTPClientTransport(new URL(`${base}/v1/projects/app/mcp`), {
+        new StreamableHTTPClientTransport(new URL(`${base}/v1/node/mcp`), {
           requestInit: { headers: { authorization: `Bearer ${token}` } },
         }),
       );
@@ -207,27 +201,52 @@ describe("onboard the desktop's first steps against a real node", () => {
       expect((await worker.listTools()).tools.map((t) => t.name)).toContain("pipeline_next_step");
       await worker.close();
 
-      // The second step of the onboarding: the tracker is turned on; the node rebuilds the project at its next look.
-      const set = await call(socket, "POST", "/v1/projects/app/settings", { tasks: true });
-      expect([set.status, set.json.settings]).toEqual([200, { tasks: true }]);
+      // The second step of the onboarding: the person's settings of the project, kept by the node (TASK-SCVH); the
+      // node opens the project again at its next look.
+      const read = await call(socket, "GET", "/v1/projects/app/settings");
+      expect([read.status, read.json.settings]).toEqual([
+        200,
+        {
+          tasks: {
+            store: "home",
+            sources: [
+              { kind: "local", name: "local", options: {}, create: "agent", transition: "agent" },
+            ],
+            default_create: "local",
+          },
+          agents: { max_runs: 1, max_parallel: 8 },
+          pipelines: { store: "home", chosen: false },
+          sync: { enabled: false, interval_s: 60 },
+        },
+      ]);
+      const set = await call(socket, "POST", "/v1/projects/app/settings", {
+        tasks: { store: "project" },
+      });
+      expect([set.status, (set.json.settings as { tasks: { store: string } }).tasks.store]).toEqual(
+        [200, "project"],
+      );
       await until("the tasks answer", async () => {
         const tasks = await call(socket, "GET", "/v1/projects/app/tasks");
         return (tasks.json.tasks as { status?: string } | undefined)?.status === "ready";
       });
 
-      const on = await call(socket, "POST", "/v1/projects/app/serve", { on: true });
-      expect(on.status).toBe(200);
-      const down = await call(socket, "POST", "/v1/projects/app/serve", { on: false });
-      expect(down.status).toBe(200);
+      // The person pauses the project's queue and starts it again (TASK-ZDXQ).
+      const paused = await call(socket, "POST", "/v1/projects/app/autostart", { paused: true });
+      expect(paused.status).toBe(200);
+      const resumed = await call(socket, "POST", "/v1/projects/app/autostart", { paused: false });
+      expect(resumed.status).toBe(200);
 
       const removed = await call(socket, "DELETE", "/v1/projects/app");
       expect(removed.status).toBe(200);
-      await until("the project is gone", async () => {
-        const listed = await call(socket, "GET", "/v1/projects");
-        return !((listed.json.projects ?? []) as { id: string }[]).some((p) => p.id === "app");
-      });
-      // The files stay.
-      expect(existsSync(join(folder, ".kodel", "config.yaml"))).toBe(true);
+      // The remove answers once the node no longer serves the project.
+      expect(removed.json.status).toBe("gone");
+      const after = await call(socket, "GET", "/v1/projects");
+      expect(((after.json.projects ?? []) as { id: string }[]).some((p) => p.id === "app")).toBe(
+        false,
+      );
+      // The files stay: the checkout, and the project's folder under the state base.
+      expect(existsSync(join(folder, ".git"))).toBe(true);
+      expect(existsSync(join(stateDir, "projects", "app", "config.yaml"))).toBe(true);
     },
     120_000,
   );

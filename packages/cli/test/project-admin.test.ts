@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import {
-  chmod,
   lstat,
   mkdir,
   mkdtemp,
@@ -11,23 +11,23 @@ import {
   rm,
   stat,
   symlink,
-  utimes,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { addProject, loadConfig, type ProjectConfig, readRegistry } from "@kodel-ai/local";
-import type { RegistryEntry } from "@kodel-ai/pipeline-core/node";
-import type { BasicConfigOptions } from "../src/init/basic";
+import { addProject, readProjectIdentity, readRegistry } from "@kodel-ai/local";
 import {
   type AdminFs,
   type AdminOptions,
+  agentsAtWorkOf,
+  cloneFailure,
+  cloneFolderName,
   createNodeAdmin,
+  envCredentialHelper,
   type GitRun,
   gitEnvironment,
   gitRunner,
-  SETTINGS_TEMP_PREFIX,
-  warningsOf,
+  repositoryUrlProblem,
 } from "../src/node/project-admin";
 
 let tmp: string;
@@ -57,77 +57,11 @@ const commit = (cwd: string) =>
 const PIPELINE =
   "name: one\nnodes:\n  - slug: write\n    kind: agent\n    prompt: write it\nedges: []\n";
 
-let basics = 0;
-
-/** The basic config as a stand-in for STEP-3's writer: the same exclusive create, a fixed `project_id`. */
-async function fakeBasic(root: string, options: BasicConfigOptions): Promise<{ created: boolean }> {
-  await mkdir(join(root, ".kodel"), { recursive: true });
-  basics += 1;
-  const storage =
-    options.storage === "home"
-      ? `storage: home\nproject_id: test-id-${String(basics).padStart(4, "0")}\n`
-      : "";
-  try {
-    await writeFile(
-      join(root, ".kodel", "config.yaml"),
-      `version: 1\n${storage}tasks:\n  enabled: ${options.tasks}\n`,
-      { flag: "wx" },
-    );
-    return { created: true };
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "EEXIST") return { created: false };
-    throw error;
-  }
-}
-
-let defaults: ProjectConfig;
-beforeEach(async () => {
-  defaults = await loadConfig(join(tmp, "no-config"));
-});
-
-/** A stand-in for STEP-11's parser: the defaults with the switches these tests look at. */
-const fakeParse = (text: string): ProjectConfig => ({
-  ...defaults,
-  tasks: { ...defaults.tasks, enabled: /enabled: true/.test(text.split("tasks:")[1] ?? "") },
-  decisions: {
-    ...defaults.decisions,
-    agent: { ...defaults.decisions.agent, start_task: /start_task: true/.test(text) },
-  },
-  serve: {
-    ...defaults.serve,
-    enabled: /serve:\n {2}enabled: true/.test(text),
-    start: /approval: any/.test(text)
-      ? [{ pipeline: "one", match: { approval: "any" } }]
-      : defaults.serve.start,
-  },
-});
-
-/** A stand-in for STEP-11's edit: the value after `tasks:` only, or `tasks` added at the end. */
-function fakeEdit(bytes: Uint8Array, on: boolean) {
-  const text = Buffer.from(bytes).toString("utf8");
-  if (text.includes("&")) return { ok: false as const, reason: "an anchor in tasks" };
-  let next: string;
-  const at = text.match(/^tasks:\n {2}enabled: (true|false)/m);
-  if (at !== null) next = text.replace(/^(tasks:\n {2}enabled: )(true|false)/m, `$1${on}`);
-  else if (!on) next = text;
-  else next = `${text}tasks:\n  enabled: true\n`;
-  const changed = next !== text;
-  return {
-    ok: true as const,
-    bytes: changed ? Buffer.from(next) : bytes,
-    changed,
-    config: fakeParse(next),
-  };
-}
-
 const admin = (extra: Partial<AdminOptions> = {}) =>
   createNodeAdmin({
     base,
     home,
     environment: {},
-    writeBasicConfig: fakeBasic,
-    parseConfig: fakeParse,
-    editTasksEnabled: fakeEdit,
     ...extra,
   });
 
@@ -162,9 +96,9 @@ async function project(name: string, config = "version: 1\n"): Promise<string> {
 }
 
 describe("check", () => {
-  test("onboard_check_reports_git_kodel_tasks_pipelines_and_what_add_will_do", async () => {
+  test("onboard_check_reports_git_kodel_pipelines_and_what_add_will_do", async () => {
     const a = admin();
-    const configured = await project("configured", "version: 1\ntasks:\n  enabled: true\n");
+    const configured = await project("configured", "version: 1\n");
     git(configured, "init", "-q");
     await mkdir(join(configured, ".kodel", "pipelines"));
     await writeFile(join(configured, ".kodel", "pipelines", "one.yaml"), PIPELINE);
@@ -180,7 +114,6 @@ describe("check", () => {
         root: configured,
         git: true,
         kodel: true,
-        tasks: true,
         pipelines: ["one", "two"],
         init: { git: false, kodel: false },
       },
@@ -196,7 +129,7 @@ describe("check", () => {
         git: false,
         kodel: false,
         pipelines: [],
-        init: { git: true, kodel: true, storage: "home" },
+        init: { git: true, kodel: true },
       },
     });
 
@@ -204,7 +137,7 @@ describe("check", () => {
     await mkdir(bare);
     git(bare, "init", "-q");
     expect((await a.check(bare)).ok && (await a.check(bare))).toMatchObject({
-      check: { git: true, kodel: false, init: { git: false, kodel: true, storage: "home" } },
+      check: { git: true, kodel: false, init: { git: false, kodel: true } },
     });
 
     const inner = join(bare, "packages", "app");
@@ -213,11 +146,6 @@ describe("check", () => {
     expect(answer).toMatchObject({
       ok: true,
       check: { root: inner, git: true, repo_root: bare, init: { git: false, kodel: true } },
-    });
-
-    const off = await project("off", "version: 1\ntasks:\n  enabled: false\n");
-    expect(await a.check(off)).toMatchObject({
-      check: { tasks: false, init: { git: true, kodel: false } },
     });
   });
 
@@ -258,7 +186,11 @@ describe("check", () => {
 
     const cases: [string, RegExp][] = [
       ["relative/path", /not absolute/],
-      ["~/code", /starts with ~/],
+      // `~` is the node's home folder: `~/code` is read as such, `~other` is not.
+      ["~other/code", /starts with ~ and a name/],
+      ["~/code", /no folder/],
+      ["~", /home folder/],
+      ["~/.kodel", /keeps its own state/],
       [join(work, "nope"), /no folder/],
       [file, /a file, not a folder/],
       [`${work}/a\u0007b`, /control character/],
@@ -390,32 +322,41 @@ describe("add", () => {
       ok: true,
       project: {
         id: "new-app",
+        uuid: expect.any(String),
         state: "off",
         reason: "the node has not looked at it yet",
-        serve: false,
       },
       init: { git: true, kodel: true },
     });
     expect((await lstat(join(empty, ".git"))).isDirectory()).toBe(true);
-    expect(await readFile(join(empty, ".kodel", "config.yaml"), "utf8")).toContain(
-      "enabled: false",
+    // The config is the node's: nothing but the repository is written in the folder.
+    expect(await readdir(empty)).toEqual([".git"]);
+    expect(await readFile(join(base, "projects", "new-app", "config.yaml"), "utf8")).toBe(
+      "version: 1\n",
     );
-    expect((await readdir(empty)).sort()).toEqual([".git", ".kodel"]);
-    expect(await readdir(join(empty, ".kodel"))).toEqual(["config.yaml"]);
     expect(() => git(empty, "rev-parse", "HEAD")).toThrow();
     expect((await readRegistry(base)).projects).toEqual([
-      { id: "new-app", path: empty, serve: false },
+      { id: "new-app", uuid: expect.any(String), path: empty },
     ]);
   });
 
-  test("onboard_add_with_the_real_basic_config_writes_what_init_writes (needs STEP-3)", async () => {
-    const empty = join(work, "real-basic");
-    await mkdir(empty);
-    const answer = await createNodeAdmin({ base, home, environment: {} }).add({ path: empty });
-    expect(answer).toMatchObject({ ok: true, init: { git: true, kodel: true } });
-    const text = await readFile(join(empty, ".kodel", "config.yaml"), "utf8");
-    expect(text).toContain("storage: home\nproject_id: ");
-    expect(text).toMatch(/enabled: false/);
+  test("node_config_add_takes_in_the_checkouts_config_without_the_place_keys", async () => {
+    const configured = await project(
+      "kept-app",
+      "version: 1\nstorage: home\nproject_id: kept-0001\n# mine\n",
+    );
+    git(configured, "init", "-q");
+    const before = await tree(configured);
+    expect(
+      await createNodeAdmin({ base, home, environment: {} }).add({ path: configured }),
+    ).toMatchObject({
+      ok: true,
+      init: { git: false, kodel: false },
+    });
+    expect(await tree(configured)).toEqual(before);
+    expect(await readFile(join(base, "projects", "kept-app", "config.yaml"), "utf8")).toBe(
+      "version: 1\n# mine\n",
+    );
   });
 
   test("onboard_add_writes_only_what_is_missing", async () => {
@@ -470,10 +411,6 @@ describe("add", () => {
     await mkdir(fresh);
     const nested = await project("nested");
     await mkdir(join(nested, "inner"));
-    const shared = await project("shared", "version: 1\nstorage: home\nproject_id: shared-0001\n");
-    git(shared, "init", "-q");
-    await addProject(base, { root: shared, id: "shared" });
-    const clone = await project("clone", "version: 1\nstorage: home\nproject_id: shared-0001\n");
 
     const missingGit: GitRun = async () => ({ kind: "missing" });
     const hungGit: GitRun = async () => ({ kind: "timeout" });
@@ -487,8 +424,8 @@ describe("add", () => {
       ["path", { path: join(work, "nope") }, 422, "path_not_usable"],
       ["no path", {} as { path: string }, 400, "bad_request"],
       [
-        "serve not boolean",
-        { path: fresh, serve: "yes" as unknown as boolean },
+        "a key the API does not take",
+        { path: fresh, serve: true } as unknown as { path: string },
         400,
         "bad_request",
       ],
@@ -498,7 +435,6 @@ describe("add", () => {
       ["not the root", { path: join(nested, "inner") }, 422, "not_project_root"],
       ["git missing", { path: fresh }, 422, "git_missing", { git: missingGit }],
       ["git hangs", { path: fresh }, 422, "git_unusable", { git: hungGit }],
-      ["same history", { path: clone }, 409, "same_history"],
     ];
     for (const [name, input, status, code, extra] of cases) {
       const before = await tree(work);
@@ -566,9 +502,9 @@ describe("add", () => {
     const answer = await admin().add({ path: odd });
     expect(answer).toMatchObject({ status: 422, code: "bad_id" });
     expect(!answer.ok && answer.message).toContain("give one with id");
-    expect(await admin().add({ path: three, serve: true })).toMatchObject({
+    expect(await admin().add({ path: three })).toMatchObject({
       ok: true,
-      project: { id: "three", serve: true },
+      project: { id: "three" },
     });
   });
 
@@ -587,21 +523,14 @@ describe("add", () => {
       if (arrived === 2) release();
       await both;
     };
-    let created = 0;
-    const basic: AdminOptions["writeBasicConfig"] = async (root, options) => {
-      const made = await fakeBasic(root, options);
-      if (made.created) created += 1;
-      return made;
-    };
     const [a, b] = await Promise.all([
-      admin({ afterChecks: hold, writeBasicConfig: basic }).add({ path: folder }),
-      admin({ afterChecks: hold, writeBasicConfig: basic }).add({ path: `${spelled}/` }),
+      admin({ afterChecks: hold }).add({ path: folder }),
+      admin({ afterChecks: hold }).add({ path: `${spelled}/` }),
     ]);
     const codes = [a, b].map((r) => (r.ok ? "ok" : r.code)).sort();
     expect(codes).toEqual(["already_registered", "ok"]);
     expect((await readRegistry(base)).projects).toHaveLength(1);
-    expect(await readdir(join(folder, ".kodel"))).toEqual(["config.yaml"]);
-    expect(created).toBe(1);
+    expect(await readdir(join(base, "projects", "shared"))).toContain("config.yaml");
   });
 
   test("onboard_add_that_cannot_prepare_registers_nothing_and_a_retry_finishes", async () => {
@@ -629,38 +558,15 @@ describe("add", () => {
     await writeFile(join(base, "projects.yaml.lock"), "1");
     const busy = await admin().add({ path: folder });
     expect(busy).toMatchObject({ ok: false, status: 503, code: "registry_busy" });
-    const written = await readFile(join(folder, ".kodel", "config.yaml"), "utf8");
+    const config = join(base, "projects", "app", "config.yaml");
+    const written = await readFile(config, "utf8");
     await rm(join(base, "projects.yaml.lock"));
     expect(await admin().add({ path: folder })).toMatchObject({
       ok: true,
       init: { git: false, kodel: false },
     });
-    expect(await readFile(join(folder, ".kodel", "config.yaml"), "utf8")).toBe(written);
+    expect(await readFile(config, "utf8")).toBe(written);
   }, 15_000);
-
-  test("onboard_add_keeps_history_found_in_dot_kodel_visible", async () => {
-    for (const history of ["runs", "sessions.jsonl", "proposals", "tasks"]) {
-      const folder = join(work, `h-${history.replace(".", "-")}`);
-      await mkdir(join(folder, ".kodel"), { recursive: true });
-      if (history.endsWith(".jsonl")) await writeFile(join(folder, ".kodel", history), "{}\n");
-      else await mkdir(join(folder, ".kodel", history));
-      expect(await admin().check(folder)).toMatchObject({
-        check: { kodel: false, init: { kodel: true, storage: "project" } },
-      });
-      let asked: BasicConfigOptions | undefined;
-      const answer = await admin({
-        writeBasicConfig: (root, options) => {
-          asked = options;
-          return fakeBasic(root, options);
-        },
-      }).add({ path: folder });
-      expect(answer).toMatchObject({ ok: true, init: { kodel: true } });
-      expect(asked).toEqual({ tasks: false, storage: "project" });
-      const text = await readFile(join(folder, ".kodel", "config.yaml"), "utf8");
-      expect(text).not.toContain("storage");
-      expect(text).not.toContain("project_id");
-    }
-  });
 
   test("onboard_add_never_writes_through_a_link_and_never_replaces_a_config", async () => {
     const folder = join(work, "dangling");
@@ -674,23 +580,19 @@ describe("add", () => {
     await expect(stat(outside)).rejects.toThrow();
     expect(await registryText()).toBe("");
 
-    // The config that appeared between the check and the write is the one `same_history` reads.
-    const first = await project("first", "version: 1\nstorage: home\nproject_id: twin-0001\n");
-    await addProject(base, { root: first, id: "first" });
+    // A config already in the project's folder on the node is never replaced.
     const second = join(work, "second");
     await mkdir(second);
     git(second, "init", "-q");
-    const answer = await admin({
-      afterChecks: async (root) => {
-        await mkdir(join(root, ".kodel"));
-        await writeFile(
-          join(root, ".kodel", "config.yaml"),
-          "version: 1\nstorage: home\nproject_id: twin-0001\n",
-        );
-      },
-    }).add({ path: second });
-    expect(answer).toMatchObject({ ok: false, status: 409, code: "same_history" });
-    expect(await readFile(join(second, ".kodel", "config.yaml"), "utf8")).toContain("twin-0001");
+    await mkdir(join(base, "projects", "second"), { recursive: true });
+    await writeFile(join(base, "projects", "second", "config.yaml"), "version: 1\n# theirs\n");
+    expect(await admin().add({ path: second })).toMatchObject({
+      ok: true,
+      init: { git: false, kodel: false },
+    });
+    expect(await readFile(join(base, "projects", "second", "config.yaml"), "utf8")).toBe(
+      "version: 1\n# theirs\n",
+    );
   });
 
   test("onboard_git_is_a_repository_not_one_or_unusable", async () => {
@@ -754,7 +656,7 @@ describe("add", () => {
 /** The real git runner of the module, for spies around it. */
 const gitOf = (): GitRun => gitRunner(process.env);
 
-describe("remove and serve", () => {
+describe("remove", () => {
   test("onboard_remove_works_by_the_registry_and_leaves_files", async () => {
     const root = await project("app");
     git(root, "init", "-q");
@@ -779,51 +681,199 @@ describe("remove and serve", () => {
     expect(!unknown.ok && unknown.message).not.toContain("<id>");
   });
 
-  test("onboard_serve_toggle_writes_the_registry_like_the_command", async () => {
-    const root = await project("app");
-    await addProject(base, { root, id: "app" });
-    let clock = 1_000;
-    const realNow = Date.now;
-    Date.now = () => clock;
-    try {
-      expect(await admin().serve("app", true)).toMatchObject({
-        ok: true,
-        project: { id: "app", serve: true },
-      });
-      const first = (await readRegistry(base)).projects[0];
-      expect(first).toMatchObject({ serve: true, serve_on_at: 1_000 });
-      expect(await admin().serve("app", false)).toMatchObject({
-        ok: true,
-        project: { serve: false },
-      });
-      expect((await readRegistry(base)).projects[0]?.serve_on_at).toBeUndefined();
-      clock = 2_000;
-      await admin().serve("app", true);
-      expect((await readRegistry(base)).projects[0]).toMatchObject({
-        serve: true,
-        serve_on_at: 2_000,
-      });
-    } finally {
-      Date.now = realNow;
-    }
-    expect(await admin().serve("nope", true)).toMatchObject({
-      status: 404,
-      code: "unknown_project",
-    });
-  });
-
   test("onboard_registry_that_cannot_be_read_is_refused_with_503", async () => {
     await writeFile(join(base, "projects.yaml"), "version: [\n");
     const a = admin();
     expect(await a.has("x")).toMatchObject({ status: 503, code: "registry_unreadable" });
     expect(await a.remove("x")).toMatchObject({ status: 503, code: "registry_unreadable" });
-    expect(await a.serve("x", true)).toMatchObject({ status: 503, code: "registry_unreadable" });
-    expect(await a.settings("x", { tasks: true })).toMatchObject({ code: "registry_unreadable" });
+    expect(await a.settings("x")).toMatchObject({ code: "registry_unreadable" });
+    expect(await a.setSettings("x", { tasks: { store: "project" } })).toMatchObject({
+      code: "registry_unreadable",
+    });
     const empty = join(work, "e");
     await mkdir(empty);
     expect(await a.add({ path: empty })).toMatchObject({ code: "registry_unreadable" });
     const answer = await a.check(empty);
     expect(!answer.ok && answer.message).not.toContain(base);
+  });
+});
+
+describe("remove with the files", () => {
+  const none = async () => ({ names: [], unreadable: 0 });
+  const exists = (path: string) =>
+    lstat(path).then(
+      () => true,
+      () => false,
+    );
+  /** A registry written by hand: paths `addProject` would not take (the root, the home folder, a link). */
+  const registryOf = async (entries: [string, string][], at = base) => {
+    const lines = entries.map(
+      ([id, path], i) =>
+        `  - id: ${id}\n    uuid: 00000000-0000-7000-8000-${String(i + 1).padStart(12, "0")}\n    path: ${path}\n`,
+    );
+    await mkdir(at, { recursive: true });
+    await writeFile(join(at, "projects.yaml"), `version: 3\nprojects:\n${lines.join("")}`);
+  };
+  const checkout = async (name: string) => {
+    const root = join(work, name);
+    await mkdir(root, { recursive: true });
+    git(root, "init", "-q");
+    return root;
+  };
+
+  test("rmfiles_deletes_the_folder_and_the_worktrees_of_its_runs_outside_it", async () => {
+    const root = await project("app");
+    git(root, "init", "-q");
+    commit(root);
+    const outside = join(tmp, "worktrees");
+    git(root, "worktree", "add", "-q", "-b", "kodel/r_1", join(outside, "r_1"));
+    git(root, "worktree", "add", "-q", "-b", "kodel/kx-w1", join(outside, "kx-w1"));
+    git(root, "worktree", "add", "-q", "-b", "kodel/r_2", join(root, ".kodel", "worktrees", "r_2"));
+    // The person's own worktree, and one on a kodel branch in a folder of another name: not the node's to delete.
+    git(root, "worktree", "add", "-q", "-b", "feature", join(outside, "feature"));
+    git(root, "worktree", "add", "-q", "-b", "kodel/r_3", join(outside, "mine"));
+    await addProject(base, { root, id: "app" });
+    const a = admin({ agentsAtWork: none });
+    const planned = await a.planDelete("app");
+    expect(planned).toEqual({
+      ok: true,
+      plan: { id: "app", root, worktrees: [join(outside, "kx-w1"), join(outside, "r_1")] },
+    });
+    // A plan deletes nothing, and leaves the project registered.
+    expect(await exists(join(outside, "r_1"))).toBe(true);
+    expect(await a.has("app")).toEqual({ ok: true, known: true });
+    if (!planned.ok) return;
+    expect(await a.remove("app")).toEqual({ ok: true });
+    expect(await a.deleteFiles(planned.plan)).toEqual({
+      ok: true,
+      deleted: [join(outside, "kx-w1"), join(outside, "r_1"), root],
+    });
+    expect(await exists(root)).toBe(false);
+    expect(await exists(join(outside, "r_1"))).toBe(false);
+    expect(await exists(join(outside, "kx-w1"))).toBe(false);
+    expect(await exists(join(outside, "feature"))).toBe(true);
+    expect(await exists(join(outside, "mine"))).toBe(true);
+    // The node's own state, the settings of the project with it, stays.
+    expect(await exists(join(base, "projects.yaml"))).toBe(true);
+  });
+
+  test("rmfiles_a_linked_worktree_project_deletes_only_its_own_folder", async () => {
+    const main = await project("main");
+    git(main, "init", "-q");
+    commit(main);
+    const linked = join(work, "linked");
+    git(main, "worktree", "add", "-q", "-b", "side", linked);
+    git(main, "worktree", "add", "-q", "-b", "kodel/r_9", join(tmp, "r_9"));
+    await registryOf([["linked", linked]]);
+    const planned = await admin({ agentsAtWork: none }).planDelete("linked");
+    expect(planned).toEqual({ ok: true, plan: { id: "linked", root: linked, worktrees: [] } });
+  });
+
+  test("rmfiles_each_guard_refuses_and_deletes_nothing", async () => {
+    await mkdir(join(home, ".git"));
+    await checkout("real");
+    await symlink(join(work, "real"), join(work, "link"));
+    await mkdir(join(work, "nogit"));
+    await checkout("outer");
+    await checkout("outer/inner");
+    await checkout("../state/inside");
+    await registryOf([
+      ["root", "/"],
+      ["home", home],
+      ["above", tmp],
+      ["state", join(base, "inside")],
+      ["link", join(work, "link")],
+      ["nogit", join(work, "nogit")],
+      ["outer", join(work, "outer")],
+      ["inner", join(work, "outer", "inner")],
+      ["missing", join(work, "missing")],
+      ["under-link", join(work, "link", ".git")],
+    ]);
+    const before = await tree(tmp);
+    const registry = await registryText();
+    const a = admin({ agentsAtWork: none });
+    const refusals: Record<string, [number, string]> = {
+      root: [422, "path_protected"],
+      home: [422, "path_protected"],
+      above: [422, "path_protected"],
+      state: [422, "path_in_state_base"],
+      link: [422, "path_is_symlink"],
+      nogit: [422, "not_a_checkout"],
+      outer: [409, "holds_project"],
+      inner: [409, "holds_project"],
+      missing: [409, "folder_missing"],
+      "under-link": [422, "path_is_symlink"],
+    };
+    for (const [id, [status, code]] of Object.entries(refusals)) {
+      const answer = await a.planDelete(id);
+      expect([id, answer.ok ? "ok" : `${answer.status} ${answer.code}`]).toEqual([
+        id,
+        `${status} ${code}`,
+      ]);
+    }
+    expect(await a.planDelete("nope")).toMatchObject({ status: 404, code: "unknown_project" });
+    // The same guards hold at the delete itself, for a plan that no longer holds.
+    expect(await a.deleteFiles({ id: "gone", root: home, worktrees: [] })).toMatchObject({
+      ok: false,
+      code: "path_protected",
+    });
+    expect(await tree(tmp)).toEqual(before);
+    expect(await registryText()).toBe(registry);
+  });
+
+  test("rmfiles_a_folder_that_holds_the_state_base_is_never_deleted", async () => {
+    const root = await checkout("holds");
+    const inner = join(root, "node-state");
+    await registryOf([["holds", root]], inner);
+    const answer = await admin({ base: inner, agentsAtWork: none }).planDelete("holds");
+    expect(answer).toMatchObject({ ok: false, status: 422, code: "path_in_state_base" });
+  });
+
+  test("rmfiles_refuses_while_an_agent_of_the_project_is_at_work", async () => {
+    const root = await checkout("busy");
+    await registryOf([["busy", root]]);
+    const at = (found: { names: string[]; unreadable: number }) => async (given: string) => {
+      expect(given).toBe(root);
+      return found;
+    };
+    const busy = admin({ agentsAtWork: at({ names: ["kw-r_1", "kx-w2"], unreadable: 0 }) });
+    const answer = await busy.planDelete("busy");
+    expect(answer).toMatchObject({ ok: false, status: 409, code: "agents_at_work" });
+    expect(!answer.ok && answer.message).toContain("kw-r_1, kx-w2");
+    // An agent that started between the plan and the delete stops the delete too.
+    expect(await busy.remove("busy")).toEqual({ ok: true });
+    expect(await busy.deleteFiles({ id: "busy", root, worktrees: [] })).toMatchObject({
+      code: "agents_at_work",
+    });
+    // When the node cannot tell, it deletes nothing: no port, a port that fails, a record it cannot read.
+    for (const a of [
+      admin(),
+      admin({ agentsAtWork: () => Promise.reject(new Error("no")) }),
+      admin({ agentsAtWork: at({ names: [], unreadable: 1 }) }),
+    ]) {
+      expect(await a.deleteFiles({ id: "busy", root, worktrees: [] })).toMatchObject({
+        status: 409,
+        code: "agents_unknown",
+      });
+    }
+    expect(await exists(join(root, ".git"))).toBe(true);
+  });
+
+  test("rmfiles_agents_at_work_are_the_records_that_have_not_ended", () => {
+    const entry = (
+      id: string,
+      state: "running" | "starting" | "exited" | "killed",
+      extra: Record<string, unknown> = {},
+    ) => ({ id, name: `k-${id}`, status: { state, ...extra }, ...extra });
+    expect(
+      agentsAtWorkOf([
+        entry("a", "running"),
+        entry("b", "starting"),
+        entry("c", "exited"),
+        { ...entry("d", "exited"), status: { state: "exited", childAlive: true } },
+        { ...entry("e", "running"), problem: "CANNOT_READ" },
+      ] as Parameters<typeof agentsAtWorkOf>[0]),
+    ).toEqual({ names: ["k-a", "k-b", "k-d"], unreadable: 1 });
   });
 });
 
@@ -847,232 +897,232 @@ describe("engines", () => {
 });
 
 describe("settings", () => {
-  async function registered(config: string, serve = false): Promise<string> {
+  // TASK-SCVH: the person's settings of a project are kept by the node under its state base, never in the project.
+  const registered = async (config = "version: 1\n") => {
     const root = await project("app", config);
-    await addProject(base, { root, id: "app", serve });
+    await addProject(base, { root, id: "app" });
     return root;
-  }
-  const configFile = (root: string) => join(root, ".kodel", "config.yaml");
+  };
 
-  test("onboard_settings_takes_only_the_allow_list", async () => {
-    const root = await registered("version: 1\ntasks:\n  enabled: false\n");
-    const before = await readFile(configFile(root), "utf8");
-    const bad: unknown[] = [
+  test("task_scvh_settings_default_to_home_and_local_with_no_file", async () => {
+    await registered();
+    // the registration wrote the project's identity there; a read writes nothing more
+    const before = await tree(base);
+    const answer = await admin().settings("app");
+    expect(answer).toMatchObject({
+      ok: true,
+      settings: {
+        tasks: {
+          store: "home",
+          sources: [
+            { kind: "local", name: "local", options: {}, create: "agent", transition: "agent" },
+          ],
+          default_create: "local",
+        },
+      },
+      adapters: ["local"],
+    });
+    expect(answer.ok && answer.tasks_folder).toContain(join(base, "projects", "app"));
+    expect(await tree(base)).toEqual(before);
+  });
+
+  test("ph1ids_v1_projects_carry_uuid_and_repositories", async () => {
+    const root = await registered();
+    const [entry] = (await readRegistry(base)).projects;
+    expect(entry?.uuid).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+    );
+    // the settings under the state base hold the same uuid, the host's first epoch and the checkout as its one repository
+    const identity = await readProjectIdentity(root, { ...process.env, KODEL_STATE_DIR: base });
+    expect(identity).toMatchObject({
+      uuid: entry?.uuid,
+      epoch: 1,
+      repositories: [{ name: "app", primary: true }],
+    });
+    // the registry entry carries it too
+    expect(entry?.uuid).toBe(identity?.uuid);
+  });
+
+  test("task_scvh_settings_are_written_under_the_state_base_and_never_in_the_project", async () => {
+    const root = await registered();
+    const before = await tree(root);
+    const answer = await admin().setSettings("app", {
+      tasks: { store: "project", sources: [{ kind: "local", prefix: "APP" }] },
+    });
+    expect(answer).toMatchObject({
+      ok: true,
+      settings: {
+        tasks: {
+          store: "project",
+          sources: [
+            {
+              kind: "local",
+              name: "local",
+              prefix: "APP",
+              options: {},
+              create: "agent",
+              transition: "agent",
+            },
+          ],
+          default_create: "local",
+        },
+      },
+      tasks_folder: join(root, ".kodel", "tasks"),
+    });
+    expect(await tree(root)).toEqual(before);
+    expect(await readFile(join(root, ".kodel", "config.yaml"), "utf8")).toBe("version: 1\n");
+    const files = (await tree(join(base, "projects", "app"))).filter((p) =>
+      p.includes("settings.yaml:"),
+    );
+    expect(files).toHaveLength(1);
+    const back = await admin().settings("app");
+    expect(back).toMatchObject({ settings: { tasks: { store: "project" } } });
+    // Only the keys given change.
+    expect(await admin().setSettings("app", { tasks: { store: "home" } })).toMatchObject({
+      settings: { tasks: { store: "home", sources: [{ prefix: "APP" }] } },
+    });
+  });
+
+  test("yx58_a_save_of_the_settings_keeps_the_grants_of_connectors", async () => {
+    await registered();
+    const file = join(base, "projects", "app", "settings.yaml");
+    await writeFile(file, "version: 3\nconnectors:\n  github:\n    tools: [get_*]\n");
+    expect(await admin().setSettings("app", { tasks: { store: "project" } })).toMatchObject({
+      ok: true,
+    });
+    expect(await readFile(file, "utf8")).toContain("github:");
+  });
+
+  test("ph1exec_the_limits_of_a_projects_agents_are_set_at_the_host", async () => {
+    const root = await registered();
+    expect(await admin().settings("app")).toMatchObject({
+      settings: { agents: { max_runs: 1, max_parallel: 8 } },
+    });
+    // Only the keys given change, and a change of the tasks keeps the limits (and the other way round).
+    expect(await admin().setSettings("app", { agents: { max: 3, max_runs: 2 } })).toMatchObject({
+      ok: true,
+      settings: { agents: { max: 3, max_runs: 2, max_parallel: 8 } },
+    });
+    expect(await admin().setSettings("app", { tasks: { store: "project" } })).toMatchObject({
+      settings: { tasks: { store: "project" }, agents: { max: 3, max_runs: 2 } },
+    });
+    // `max: null` takes the cap away.
+    const cleared = await admin().setSettings("app", { agents: { max: null } });
+    expect(cleared.ok && cleared.settings.agents).toEqual({ max_runs: 2, max_parallel: 8 });
+    expect(cleared.ok && cleared.settings.tasks.store).toBe("project");
+    // Out of bounds, or a key the host does not keep: refused, nothing written.
+    for (const agents of [{ max: 0 }, { max_runs: 65 }, { max_workers: 2 }, {}]) {
+      expect(await admin().setSettings("app", { agents } as never)).toMatchObject({
+        ok: false,
+        code: "bad_request",
+      });
+    }
+    expect(await readFile(join(root, ".kodel", "config.yaml"), "utf8")).toBe("version: 1\n");
+  });
+
+  test("e2e_settings_a_patch_of_the_pipelines_alone_is_kept", async () => {
+    await registered();
+    // What the window sends when only the place of the pipelines changed.
+    const answer = await admin().setSettings("app", { pipelines: { store: "project" } });
+    expect(answer).toMatchObject({ ok: true, settings: { pipelines: { store: "project" } } });
+    expect(await admin().settings("app")).toMatchObject({
+      settings: { pipelines: { store: "project" } },
+    });
+  });
+
+  test("e2e_left_13_a_switch_of_the_place_brings_the_pipelines_over_at_the_persons_word", async () => {
+    const root = await registered();
+    const homeDir = join(base, "projects", "app", "pipelines");
+    await mkdir(homeDir, { recursive: true });
+    await writeFile(join(homeDir, "dev.yaml"), "version: 1\n# dev\n");
+    await writeFile(join(homeDir, "notes.txt"), "not a pipeline\n");
+    // Chosen on the machine first, then moved to the project with bring: the file is copied, the old one stays.
+    await admin().setSettings("app", { pipelines: { store: "home" } });
+    const answer = await admin().setSettings("app", {
+      pipelines: { store: "project", bring: true },
+    });
+    expect(answer).toMatchObject({
+      ok: true,
+      pipelines: { in_project: ["dev"], on_machine: ["dev"] },
+    });
+    expect(await readFile(join(root, ".kodel", "pipelines", "dev.yaml"), "utf8")).toBe(
+      "version: 1\n# dev\n",
+    );
+    expect(existsSync(join(root, ".kodel", "pipelines", "notes.txt"))).toBe(false);
+    // Back to the machine, whose folder has its own: nothing is written over.
+    await writeFile(join(root, ".kodel", "pipelines", "dev.yaml"), "version: 1\n# changed\n");
+    await admin().setSettings("app", { pipelines: { store: "home", bring: true } });
+    expect(await readFile(join(homeDir, "dev.yaml"), "utf8")).toBe("version: 1\n# dev\n");
+  });
+
+  test("e2e_left_13_a_switch_without_bring_moves_nothing", async () => {
+    const root = await registered();
+    const homeDir = join(base, "projects", "app", "pipelines");
+    await mkdir(homeDir, { recursive: true });
+    await writeFile(join(homeDir, "dev.yaml"), "version: 1\n");
+    await admin().setSettings("app", { pipelines: { store: "home" } });
+    await admin().setSettings("app", { pipelines: { store: "project" } });
+    expect(existsSync(join(root, ".kodel", "pipelines", "dev.yaml"))).toBe(false);
+  });
+
+  test("task_scvh_settings_of_a_project_of_the_node_live_in_its_folder", async () => {
+    await registered("version: 1\nstorage: home\nproject_id: app-k3f9a2x1\n");
+    await admin().setSettings("app", { tasks: { sources: [{ kind: "local", prefix: "APP" }] } });
+    const text = await readFile(join(base, "projects", "app", "settings.yaml"), "utf8");
+    expect(text).toContain("prefix: APP");
+    expect(text).toContain("version: 3");
+  });
+
+  test("task_scvh_settings_refuse_what_the_tracker_would_not_read_and_write_nothing", async () => {
+    await registered();
+    // the registration wrote the project's identity; a refused change writes nothing more
+    const before = await tree(base);
+    const a = admin();
+    for (const patch of [
+      { tasks: { sources: [{ kind: "trello", prefix: "TR" }] } },
+      { tasks: { sources: [{ kind: "local", prefix: "kdl" }] } },
+      { tasks: { sources: [{ kind: "local", options: { prefx: "KDL" } }] } },
+      { tasks: { default_create: "nowhere" } },
+    ]) {
+      expect({ patch, answer: await a.setSettings("app", patch) }).toMatchObject({
+        patch,
+        answer: { ok: false, status: 422, code: "settings_invalid" },
+      });
+    }
+    for (const patch of [
       {},
-      [],
-      null,
-      { tasks: null },
-      { tasks: 1 },
-      { tasks: "yes" },
+      { tasks: { store: "elsewhere" } },
+      { tasks: { enabled: true } },
       { decisions: {} },
       { storage: "project" },
-      { project_id: "x" },
-      { serve: {} },
-      { mcp: {} },
-      { engines: {} },
-      { tasks: true, serve: {} },
-      { "secret\u0007key": true },
-    ];
-    for (const patch of bad) {
-      const answer = await admin().settings("app", patch as { tasks: boolean });
-      expect({ patch, answer }).toMatchObject({
+      { tasks: true },
+    ]) {
+      expect({
         patch,
-        answer: { ok: false, status: 400, code: "bad_request" },
-      });
-      const message = answer.ok ? "" : answer.message;
-      for (const key of [
-        "decisions",
-        "storage",
-        "project_id",
-        "serve",
-        "mcp",
-        "engines",
-        "secret",
-      ]) {
-        expect(message).not.toContain(key);
-      }
-      expect(await readFile(configFile(root), "utf8")).toBe(before);
+        answer: await a.setSettings("app", patch as never),
+      }).toMatchObject({ patch, answer: { ok: false, status: 400, code: "bad_request" } });
     }
-    expect(await admin().settings("nope", { tasks: true })).toMatchObject({
+    expect(await tree(base)).toEqual(before);
+  });
+
+  test("task_scvh_settings_of_an_unknown_project_are_refused", async () => {
+    expect(await admin().settings("nope")).toMatchObject({ status: 404, code: "unknown_project" });
+    expect(await admin().setSettings("nope", { tasks: { store: "home" } })).toMatchObject({
       status: 404,
       code: "unknown_project",
     });
-    expect(await admin().settings("app", { tasks: true })).toEqual({
-      ok: true,
-      settings: { tasks: true },
-      warnings: [],
-    });
-    expect(await readFile(configFile(root), "utf8")).toBe("version: 1\ntasks:\n  enabled: true\n");
-    expect(await admin().settings("app", { tasks: false })).toEqual({
-      ok: true,
-      settings: { tasks: false },
-      warnings: [],
-    });
-    expect(await readFile(configFile(root), "utf8")).toBe(before);
   });
 
-  test("onboard_settings_writes_through_a_temp_file_and_never_touches_git", async () => {
-    const root = await registered("version: 1\ntasks:\n  enabled: false\n");
-    const file = configFile(root);
-    await chmod(file, 0o640);
-    let gitRuns = 0;
-    const spyGit: GitRun = async () => {
-      gitRuns += 1;
-      return { kind: "missing" };
-    };
-    const temps = async () =>
-      (await readdir(join(root, ".kodel"))).filter((n) => n.startsWith(SETTINGS_TEMP_PREFIX));
-
-    // A stale temp file is removed at the next edit; a fresh one (another edit's) is left.
-    const stale = join(root, ".kodel", `${SETTINGS_TEMP_PREFIX}1-old`);
-    const fresh = join(root, ".kodel", `${SETTINGS_TEMP_PREFIX}2-new`);
-    await writeFile(stale, "x");
-    await writeFile(fresh, "x");
-    const old = new Date(Date.now() - 2 * 60 * 60 * 1000);
-    await utimes(stale, old, old);
-    expect(await admin({ git: spyGit }).settings("app", { tasks: true })).toMatchObject({
-      ok: true,
-    });
-    expect((await stat(file)).mode & 0o777).toBe(0o640);
-    expect(await temps()).toEqual([`${SETTINGS_TEMP_PREFIX}2-new`]);
-    await rm(fresh);
-
-    // Changed between the second read and the rename (the hook) would be lost; changed before it is kept.
-    const theirs = "version: 1\n# theirs\ntasks:\n  enabled: false\n";
-    const raced = await admin({
-      fs: {
-        readFile: (() => {
-          let reads = 0;
-          return async (path: string) => {
-            reads += 1;
-            if (reads === 2) await writeFile(file, theirs);
-            return readFile(path);
-          };
-        })(),
-      },
-    }).settings("app", { tasks: false });
-    expect(raced).toMatchObject({ ok: false, status: 409, code: "settings_busy" });
-    expect(await readFile(file, "utf8")).toBe(theirs);
-    expect(await temps()).toEqual([]);
-
-    let hooked = 0;
-    expect(
-      await admin({
-        beforeRename: async () => {
-          hooked += 1;
-        },
-      }).settings("app", { tasks: true }),
-    ).toMatchObject({ ok: true });
-    expect(hooked).toBe(1);
-
-    for (const code of ["EPERM", "EBUSY"]) {
-      const before = await readFile(file, "utf8");
-      const answer = await admin({
-        fs: { rename: async () => Promise.reject(Object.assign(new Error(code), { code })) },
-      }).settings("app", { tasks: false });
-      expect(answer).toMatchObject({ ok: false, status: 409, code: "settings_busy" });
-      expect(await readFile(file, "utf8")).toBe(before);
-      expect(await temps()).toEqual([]);
-    }
-
-    // The same value writes nothing.
-    const writes: string[] = [];
-    const quiet = await admin({
-      fs: {
-        writeNew: async (path: string) => {
-          writes.push(path);
-        },
-      },
-    }).settings("app", { tasks: true });
-    expect(quiet).toMatchObject({ ok: true, settings: { tasks: true } });
-    expect(writes).toEqual([]);
-    expect(gitRuns).toBe(0);
-  });
-
-  test("onboard_settings_refuses_a_config_that_is_a_link_or_missing", async () => {
-    const root = await registered("version: 1\n");
-    const file = configFile(root);
-    const outside = join(tmp, "outside.yaml");
-    await writeFile(outside, "version: 1\n");
-    await rm(file);
-    await symlink(outside, file);
-    expect(await admin().settings("app", { tasks: true })).toMatchObject({
-      status: 422,
-      code: "config_unusable",
-    });
-    expect(await readFile(outside, "utf8")).toBe("version: 1\n");
-    await rm(file);
-    expect(await admin().settings("app", { tasks: true })).toMatchObject({
-      code: "config_unusable",
-    });
-    await mkdir(file);
-    expect(await admin().settings("app", { tasks: true })).toMatchObject({
-      code: "config_unusable",
-    });
-    await rm(join(root, ".kodel"), { recursive: true });
-    const real = join(tmp, "real-kodel");
-    await mkdir(real);
-    await writeFile(join(real, "config.yaml"), "version: 1\n");
-    await symlink(real, join(root, ".kodel"));
-    expect(await admin().settings("app", { tasks: true })).toMatchObject({
-      code: "config_unusable",
-    });
-    expect(await readFile(join(real, "config.yaml"), "utf8")).toBe("version: 1\n");
-    await rm(join(root, ".kodel"));
-    expect(await admin().settings("app", { tasks: true })).toMatchObject({
-      code: "config_unusable",
-    });
-
-    // A form the edit refuses is `config_unusable`, and nothing is written.
-    await rm(root, { recursive: true });
-    const anchored = await project("app", "version: 1\ntasks: &t\n  enabled: false\n");
-    expect(await admin().settings("app", { tasks: true })).toMatchObject({
-      status: 422,
-      code: "config_unusable",
-    });
-    expect(await readFile(configFile(anchored), "utf8")).toBe(
-      "version: 1\ntasks: &t\n  enabled: false\n",
+  test("task_scvh_a_settings_file_that_does_not_read_is_named", async () => {
+    await registered();
+    await admin().setSettings("app", { tasks: { store: "project" } });
+    await writeFile(
+      join(base, "projects", "app", "settings.yaml"),
+      "version: 3\ntasks:\n  enabled: true\n",
     );
-  });
-
-  test("onboard_settings_warns_about_dormant_settings_that_wake_up", async () => {
-    const entry = (serve: boolean): RegistryEntry => ({ id: "app", path: "/x", serve });
-    const config = (text: string) => fakeParse(text);
-    const manager = "version: 1\ndecisions:\n  agent:\n    start_task: true\n";
-    const serveAny =
-      "version: 1\nserve:\n  enabled: true\n  start:\n    - pipeline: one\n      match:\n        approval: any\n";
-    expect(warningsOf(config(manager), entry(false)).map((w) => w.code)).toEqual([
-      "manager_may_start_tasks",
-    ]);
-    expect(warningsOf(config(serveAny), entry(true)).map((w) => w.code)).toEqual([
-      "serve_may_start_tasks",
-    ]);
-    expect(warningsOf(config(serveAny), entry(false))).toEqual([]);
-    expect(
-      warningsOf(config(serveAny.replace("enabled: true", "enabled: false")), entry(true)),
-    ).toEqual([]);
-    expect(warningsOf(config("version: 1\n"), entry(true))).toEqual([]);
-
-    const root = await registered(`${manager}tasks:\n  enabled: false\n`, true);
-    const on = await admin().settings("app", { tasks: true });
-    expect(on.ok && on.warnings.map((w) => w.code)).toEqual(["manager_may_start_tasks"]);
-    const off = await admin().settings("app", { tasks: false });
-    expect(off).toMatchObject({ ok: true, warnings: [] });
-    expect(await readFile(configFile(root), "utf8")).toContain("enabled: false");
-  });
-
-  test("onboard_settings_edits_with_the_real_edit_and_parser (needs STEP-11)", async () => {
-    const root = await registered("version: 1\n# keep me\ntasks:\n  enabled: false\n");
-    const real = createNodeAdmin({ base, home, environment: {} });
-    expect(await real.settings("app", { tasks: true })).toEqual({
-      ok: true,
-      settings: { tasks: true },
-      warnings: [],
-    });
-    expect(await readFile(configFile(root), "utf8")).toBe(
-      "version: 1\n# keep me\ntasks:\n  enabled: true\n",
-    );
-    expect(await real.check(root)).toMatchObject({ check: { tasks: true } });
+    const answer = await admin().settings("app");
+    expect(answer).toMatchObject({ ok: false, status: 422, code: "settings_invalid" });
+    expect(!answer.ok && answer.message).toContain("tasks.enabled: unknown key");
   });
 });
 
@@ -1096,5 +1146,276 @@ describe("add of a linked worktree", () => {
     expect(added).toMatchObject({ ok: false, status: 422, code: "not_project_root" });
     expect(await readdir(linked)).not.toContain(".kodel");
     expect((await readRegistry(base)).projects).toEqual([]);
+  });
+});
+
+describe("clone", () => {
+  /** A git that "clones" by making the folder it names last, and keeps what it was given. */
+  const cloningGit =
+    (seen: { args: string[]; cwd: string; env?: Record<string, string> }[]): GitRun =>
+    async (args, cwd, _timeout, env) => {
+      seen.push({ args, cwd, ...(env === undefined ? {} : { env }) });
+      if (args.includes("clone")) await mkdir(join(cwd, args[args.length - 1] ?? "x"));
+      return { kind: "exit", code: 0, stdout: "", stderr: "" };
+    };
+
+  test("clone_takes_only_a_network_address_git_reads_as_one", () => {
+    for (const ok of [
+      "https://github.com/owner/repo",
+      "https://github.com/owner/repo.git",
+      "http://git.local/a/b",
+      "ssh://git@github.com/owner/repo.git",
+      "git://host/repo",
+      "git@github.com:owner/repo.git",
+    ]) {
+      expect([ok, repositoryUrlProblem(ok)]).toEqual([ok, undefined]);
+    }
+    for (const bad of [
+      "",
+      "-uhttps://x/y",
+      "ext::sh -c touch% /tmp/pwned",
+      "file:///etc",
+      "/Users/me/repo",
+      "../repo",
+      "https://github.com/owner/repo\nx",
+      "https://host",
+      "https://github.com/a b",
+      `https://h/${"x".repeat(3000)}`,
+    ]) {
+      expect([bad, repositoryUrlProblem(bad) === undefined]).toEqual([bad, false]);
+    }
+  });
+
+  test("sync_a_checkout_the_node_cloned_is_kept_up_to_date_a_folder_is_not", async () => {
+    // A git that "clones" by making a repository in the folder it names last; everything else is the real git.
+    const cloning: GitRun = async (args, cwd) => {
+      const folder = join(cwd, args[args.length - 1] ?? "x");
+      await mkdir(folder);
+      git(folder, "init", "-q");
+      commit(folder);
+      return { kind: "exit", code: 0, stdout: "", stderr: "" };
+    };
+    const cloned = await admin({ git: cloning }).clone({
+      url: "https://github.com/owner/repo.git",
+      path: work,
+    });
+    expect(cloned.ok).toBe(true);
+    const added = await admin().add({ path: join(work, "repo") });
+    expect(added.ok).toBe(true);
+    const id = added.ok ? added.project.id : "";
+    const settings = await admin().settings(id);
+    expect(settings.ok && settings.settings.sync).toEqual({ enabled: true, interval_s: 60 });
+
+    const folder = await project("mine");
+    const other = await admin().add({ path: folder });
+    const mine = await admin().settings(other.ok ? other.project.id : "");
+    expect(mine.ok && mine.settings.sync).toEqual({ enabled: false, interval_s: 60 });
+
+    // The person sets it either way, and the interval with it.
+    const set = await admin().setSettings(other.ok ? other.project.id : "", {
+      sync: { enabled: true, interval_s: 300 },
+    });
+    expect(set.ok && set.settings.sync).toEqual({ enabled: true, interval_s: 300 });
+    const tooOften = await admin().setSettings(other.ok ? other.project.id : "", {
+      sync: { interval_s: 1 },
+    });
+    expect(tooOften).toMatchObject({ ok: false, code: "bad_request" });
+  });
+
+  test("branch_the_person_sets_the_branch_work_starts_from", async () => {
+    const folder = await project("app");
+    git(folder, "init", "-q", "-b", "main");
+    commit(folder);
+    const added = await admin().add({ path: folder });
+    const id = added.ok ? added.project.id : "";
+    const file = join(base, "projects", id, "settings.yaml");
+    const name = /name: (\S+)/.exec(await readFile(file, "utf8"))?.[1] ?? "";
+    expect(await readFile(file, "utf8")).toContain("default_branch: main");
+    const set = await admin().setSettings(id, {
+      repositories: [{ name, default_branch: "alpha" }],
+    });
+    expect(set.ok).toBe(true);
+    expect(await readFile(file, "utf8")).toContain("default_branch: alpha");
+    expect(
+      await admin().setSettings(id, { repositories: [{ name: "nope", default_branch: "x" }] }),
+    ).toMatchObject({ ok: false, code: "settings_invalid" });
+    expect(
+      await admin().setSettings(id, { repositories: [{ name, default_branch: "-x" }] }),
+    ).toMatchObject({ ok: false, code: "settings_invalid" });
+  });
+
+  test("clone_names_the_folder_as_git_does", () => {
+    expect(cloneFolderName("https://github.com/owner/repo.git")).toBe("repo");
+    expect(cloneFolderName("git@github.com:owner/my-app.git")).toBe("my-app");
+    expect(cloneFolderName("https://github.com/owner/repo/")).toBe("repo");
+    expect(cloneFolderName("https://github.com/owner/.git")).toBeUndefined();
+  });
+
+  test("clone_runs_git_with_no_prompt_into_a_new_folder_and_registers_nothing", async () => {
+    const seen: { args: string[]; cwd: string; env?: Record<string, string> }[] = [];
+    const answer = await admin({ git: cloningGit(seen) }).clone({
+      url: "https://github.com/owner/repo.git",
+      path: work,
+    });
+    expect(answer).toEqual({
+      ok: true,
+      path: join(work, "repo"),
+      url: "https://github.com/owner/repo.git",
+    });
+    const call = seen.find((c) => c.args.includes("clone"));
+    expect(call?.cwd).toBe(work);
+    expect(call?.args.slice(-3)).toEqual(["--", "https://github.com/owner/repo.git", "repo"]);
+    expect(call?.args).toContain("protocol.ext.allow=never");
+    expect(call?.env).toMatchObject({
+      GIT_TERMINAL_PROMPT: "0",
+      GIT_SSH_COMMAND: "ssh -o BatchMode=yes",
+    });
+    expect(await registryText()).toBe("");
+    const named = await admin({ git: cloningGit(seen) }).clone({
+      url: "https://github.com/owner/repo.git",
+      path: work,
+      name: "other",
+    });
+    expect(named).toEqual({
+      ok: true,
+      path: join(work, "other"),
+      url: "https://github.com/owner/repo.git",
+    });
+  });
+
+  test("clone_refuses_before_git_runs", async () => {
+    await mkdir(join(work, "taken"));
+    await writeFile(join(work, "file"), "x");
+    const cases: [Record<string, unknown>, number, string][] = [
+      [{ url: "https://h/o/taken", path: work }, 409, "path_exists"],
+      [{ url: "file:///x/y", path: work }, 422, "bad_url"],
+      [{ url: "https://h/o/r", path: work, name: "../up" }, 422, "bad_name"],
+      [{ url: "https://h/o/r", path: "relative/dir" }, 422, "path_not_usable"],
+      [{ url: "https://h/o/r", path: join(work, "file", "below") }, 422, "path_not_usable"],
+      [{ url: "https://h/o/r", path: join(work, "file") }, 422, "path_not_usable"],
+      [{ url: "https://h/o/r", path: base }, 422, "path_not_usable"],
+      [{ url: "https://h/o/r" }, 400, "bad_request"],
+    ];
+    for (const [input, status, code] of cases) {
+      const seen: { args: string[]; cwd: string }[] = [];
+      const answer = await admin({ git: cloningGit(seen) }).clone(input as never);
+      expect([input, answer]).toMatchObject([input, { ok: false, status, code }]);
+      expect([input, seen]).toEqual([input, []]);
+    }
+  });
+
+  test("psbc_clone_gives_a_token_to_git_only_through_its_environment", async () => {
+    const seen: { args: string[]; cwd: string; env?: Record<string, string> }[] = [];
+    const token = "github_pat_ABCDEF0123456789";
+    const answer = await admin({ git: cloningGit(seen) }).clone({
+      url: "https://github.com/owner/private.git",
+      path: work,
+      token,
+    });
+    expect(answer).toEqual({
+      ok: true,
+      path: join(work, "private"),
+      url: "https://github.com/owner/private.git",
+      secret: "GITHUB_TOKEN",
+    });
+    const call = seen.find((c) => c.args.includes("clone"));
+    // The machine's helpers are set aside, ours reads the variable; the token is in no argument.
+    const helpers = (call?.args ?? []).filter((a) => a.startsWith("credential.helper="));
+    expect(helpers[0]).toBe("credential.helper=");
+    expect(helpers[1]).toBe(`credential.helper=${envCredentialHelper("KODEL_CLONE_TOKEN")}`);
+    expect(JSON.stringify(call?.args)).not.toContain(token);
+    expect(call?.env?.KODEL_CLONE_TOKEN).toBe(token);
+    // The checkout's config names the variable of the host's secret, never the token.
+    const config = seen.filter((c) => c.args[0] === "config");
+    expect(config.map((c) => c.args.at(-1))).toEqual(["", envCredentialHelper("GITHUB_TOKEN")]);
+    expect(JSON.stringify(config)).not.toContain(token);
+  });
+
+  test("psbc_clone_records_a_helper_that_names_the_agents_variable_never_its_value", async () => {
+    const seen: { args: string[]; cwd: string; env?: Record<string, string> }[] = [];
+    const token = "github_pat_ABCDEF0123456789";
+    const answer = await admin({ git: cloningGit(seen) }).clone({
+      url: "https://github.com/owner/private.git",
+      path: work,
+      token,
+      token_env: "GITHUB_TOKEN",
+    });
+    expect(answer.ok).toBe(true);
+    const config = seen.filter((c) => c.args[0] === "config");
+    expect(config.map((c) => c.args)).toEqual([
+      ["config", "--local", "--add", "credential.https://github.com.helper", ""],
+      [
+        "config",
+        "--local",
+        "--add",
+        "credential.https://github.com.helper",
+        envCredentialHelper("GITHUB_TOKEN"),
+      ],
+    ]);
+    expect(config.every((c) => c.cwd === join(work, "private"))).toBe(true);
+    expect(JSON.stringify(config)).not.toContain(token);
+  });
+
+  test("psbc_env_credential_helper_answers_get_from_the_variable_and_nothing_else", () => {
+    const helper = envCredentialHelper("GITHUB_TOKEN").slice(1);
+    // git runs a helper that starts with ! as a shell command, with the operation appended.
+    const run = (op: string, env: Record<string, string>) =>
+      spawnSync("sh", ["-c", `${helper} ${op}`], {
+        encoding: "utf8",
+        env: { PATH: process.env.PATH ?? "", ...env },
+      }).stdout;
+    expect(run("get", { GITHUB_TOKEN: "tok-123" })).toBe(
+      "username=x-access-token\npassword=tok-123\n",
+    );
+    // Empty or unset: git goes on as without the helper; `store` and `erase` keep nothing.
+    expect(run("get", {})).toBe("");
+    expect(run("store", { GITHUB_TOKEN: "tok-123" })).toBe("");
+    expect(run("erase", { GITHUB_TOKEN: "tok-123" })).toBe("");
+  });
+
+  test("psbc_clone_refuses_a_token_it_cannot_keep_out_of_the_address", async () => {
+    const cases: [Record<string, unknown>, string][] = [
+      [{ url: "git://h/o/r", path: work, token: "t" }, "only over https"],
+      [{ url: "http://h/o/r", path: work, token: "t" }, "only over https"],
+      [{ url: "https://u:p@h/o/r", path: work, token: "t" }, "its own field"],
+      [{ url: "https://h/o/r", path: work, token: "" }, "one word"],
+      [{ url: "https://h/o/r", path: work, token: "a b" }, "one word"],
+      [{ url: "https://h/o/r", path: work, token: "a\nb" }, "one word"],
+      [{ url: "https://h/o/r", path: work, token: "t", token_env: "lower" }, "GITHUB_TOKEN"],
+      [{ url: "https://h/o/r", path: work, token: "t", token_env: "KODEL_X" }, "GITHUB_TOKEN"],
+      [{ url: "https://h/o/r", path: work, token: "t", token_env: "GIT_ASKPASS" }, "GITHUB_TOKEN"],
+    ];
+    for (const [input, words] of cases) {
+      const seen: { args: string[]; cwd: string }[] = [];
+      const answer = await admin({ git: cloningGit(seen) }).clone(input as never);
+      expect([input, answer]).toMatchObject([input, { ok: false, status: 422, code: "bad_token" }]);
+      expect(answer.ok === false && answer.message).toContain(words);
+      expect(seen).toEqual([]);
+    }
+  });
+
+  test("clone_says_why_git_failed_in_its_own_words_never_the_address", async () => {
+    const secret = "https://user:ghp_SECRET123@github.com/o/r.git";
+    const failing =
+      (stderr: string): GitRun =>
+      async () => ({ kind: "exit", code: 128, stdout: "", stderr });
+    for (const [stderr, code] of [
+      [`fatal: Authentication failed for '${secret}'`, "clone_auth"],
+      ["git@github.com: Permission denied (publickey).", "clone_auth"],
+      [`fatal: repository '${secret}' not found`, "clone_not_found"],
+      ["fatal: unable to access 'x': Could not resolve host: github.com", "clone_unreachable"],
+      ["fatal: something else", "clone_failed"],
+    ] as const) {
+      const answer = await admin({ git: failing(stderr) }).clone({ url: secret, path: work });
+      expect([stderr, answer]).toMatchObject([stderr, { ok: false, status: 422, code }]);
+      expect(JSON.stringify(answer)).not.toContain("SECRET");
+      expect(cloneFailure(stderr).code).toBe(code);
+    }
+    const slow: GitRun = async () => ({ kind: "timeout" });
+    expect(await admin({ git: slow }).clone({ url: secret, path: work })).toMatchObject({
+      ok: false,
+      status: 504,
+      code: "clone_timeout",
+    });
   });
 });

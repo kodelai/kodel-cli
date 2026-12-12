@@ -8,18 +8,23 @@
  * `list()` is synchronous and asks the process table; starting and stopping go through the adapter.
  * Everything with a side effect is injected, so the tests run it with fakes.
  */
+
 import { execFile } from "node:child_process";
 import { access, constants, readFile } from "node:fs/promises";
 import { delimiter, join } from "node:path";
 import {
   type CommittedRuleEngines,
   DEFAULT_WORKER_ENGINE,
+  engineSignedIn,
+  engineStartEnv,
   ruleEngineProblem,
   type UnattendedEngines,
   type WorkerMechanism,
   type WorkerSettings,
+  workspaceSandboxSettings,
 } from "@kodel-ai/local";
 import type {
+  SandboxSettings,
   SessionAdapter,
   SessionListEntry,
   SessionState,
@@ -36,7 +41,7 @@ import {
   SessionError,
   stoppedByPerson,
 } from "@kodel-ai/pipeline-core";
-import { ENDED_BY_SIGNAL } from "@kodel-ai/pipeline-core/serve";
+import { ENDED_BY_SIGNAL, HOST_DRIVES_NOTE } from "@kodel-ai/pipeline-core/serve";
 import { stateLabel } from "./agent-commands";
 import {
   AGENT_PROFILES,
@@ -44,6 +49,7 @@ import {
   agentProfile,
   settingsFor,
   terminalRefusal,
+  versionOlder,
   workerEngines,
   workerMechanismOf,
   workerProgramOf,
@@ -52,9 +58,13 @@ import { DIGEST_LINES, DIGEST_TAIL_BYTES } from "./claude-stream";
 import { type Exec, type WorkerRecord, workerWatchArgv, workerWatchEnv } from "./claude-worker";
 import { plain } from "./plain";
 import { type PtyProbe, probePty } from "./pty-loader";
+import { sessionIdleStopMs } from "./session-idle";
 import {
+  type AskInput,
+  type ContinueSessionInput,
   type PreflightInput,
   type PreflightResult,
+  type RestartInput,
   type ResumeInput,
   type StartInput,
   type StartSessionInput,
@@ -147,6 +157,8 @@ export interface SessionLauncherDeps {
    * block), and then nothing is spawned: a worker whose server would not start has no kodel tool.
    */
   servedTools: readonly string[] | (() => Promise<readonly string[]>);
+  /** The connectors' tools of the project (`<connector>__<tool>`), approved and granted (TASK-YX58). */
+  connectorTools?: () => Promise<readonly string[]>;
   /** Finds a program on PATH. */
   which: (name: string) => Promise<string | undefined>;
   exec: Exec;
@@ -175,6 +187,29 @@ export interface SessionLauncherDeps {
   terminalSize?: () => { cols: number; rows: number } | undefined;
   /** Reads a text file, or nothing when it cannot be read: the agent's own files, for the trust probe. */
   readText?: (path: string) => Promise<string | undefined>;
+  /**
+   * The sandbox of the agents (TASK-M4CA): the registry's `executor.sandbox` with the mode in force, read at every
+   * start and resume. Without it nothing is sandboxed.
+   */
+  sandbox?: () => Promise<SandboxSettings>;
+}
+
+/** The worker's MCP server as the holder runs it (TASK-M4CA): the `kodel` entry of the config the profile built. */
+export function workerMcpServerOf(mcpConfig: string): {
+  argv: string[];
+  env: Record<string, string>;
+} {
+  const parsed = JSON.parse(mcpConfig) as {
+    mcpServers?: { kodel?: { command?: unknown; args?: unknown; env?: unknown } };
+  };
+  const server = parsed.mcpServers?.kodel;
+  if (server === undefined || typeof server.command !== "string" || !Array.isArray(server.args)) {
+    throw new Error("the kodel server of the agent is not given");
+  }
+  const env = isObject(server.env)
+    ? Object.fromEntries(Object.entries(server.env).map(([k, v]) => [k, String(v)]))
+    : {};
+  return { argv: [server.command, ...server.args.map(String)], env };
 }
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
@@ -193,6 +228,7 @@ function parseAgent(raw: unknown): SessionListEntry["agent"] {
     ...(typeof agent.session === "string" ? { session: agent.session } : {}),
     ...(source === undefined ? {} : { source }),
     ...(typeof agent.resumes === "string" ? { resumes: agent.resumes } : {}),
+    ...(agent.driver === "host" ? { driver: "host" as const } : {}),
   };
 }
 
@@ -261,6 +297,14 @@ interface NamedRecord {
   name: { runId: string; decisionSeq?: number };
 }
 
+/** Whether `a` is a later record of a run than `b`: by its decision, then, for one name, by when it started. */
+function newer(a: NamedRecord, b: NamedRecord): boolean {
+  const seq = (a.name.decisionSeq ?? -1) - (b.name.decisionSeq ?? -1);
+  if (seq !== 0) return seq > 0;
+  const at = startedOf(a.entry.id) - startedOf(b.entry.id);
+  return at !== 0 ? at > 0 : a.entry.id > b.entry.id;
+}
+
 /**
  * The id of the conversation of a run's worker. It is the one the launcher chose and the starter wrote
  * into the `agent` record: the newest record that has one names it. The argv of such a record is never
@@ -271,9 +315,7 @@ function conversationOf(
   records: readonly NamedRecord[],
   profile: AgentProfile,
 ): string | undefined {
-  const newestFirst = [...records].sort(
-    (a, b) => (b.name.decisionSeq ?? -1) - (a.name.decisionSeq ?? -1),
-  );
+  const newestFirst = [...records].sort((a, b) => (newer(a, b) ? -1 : newer(b, a) ? 1 : 0));
   for (const { entry } of newestFirst) {
     if (entry.agent?.engine === profile.name && entry.agent.session !== undefined) {
       return entry.agent.session;
@@ -310,13 +352,13 @@ export function workerStatusOf(
     }))
     .filter((r): r is NamedRecord => r.name !== undefined);
   if (records.length === 0) return undefined;
-  const resumed = records
-    .map((r) => r.name.decisionSeq)
-    .filter((seq): seq is number => seq !== undefined)
-    .sort((a, b) => a - b);
-  const latest = records.reduce((best, r) =>
-    (r.name.decisionSeq ?? -1) > (best.name.decisionSeq ?? -1) ? r : best,
-  );
+  const resumed = [
+    ...new Set(
+      records.map((r) => r.name.decisionSeq).filter((seq): seq is number => seq !== undefined),
+    ),
+  ].sort((a, b) => a - b);
+  // Of two records with one name (a restart takes over its name), the newer one is the latest.
+  const latest = records.reduce((best, r) => (newer(r, best) ? r : best));
   const { entry } = latest;
   // The conversation is the one of the engine the latest record names: a run keeps its engine.
   const engine = entry.agent?.engine;
@@ -360,6 +402,9 @@ export function workerStatusOf(
     // Only a terminal is written to while idle; an sdk session's output is the events of its turns.
     ...(terminal && own.idleWrites ? { idleWrites: true as const } : {}),
     ...(!unknown && entry.status.group === "unread" ? { groupUnread: true as const } : {}),
+    ...(!unknown && entry.mode === "sdk" && entry.agent?.driver === "host"
+      ? { hostDriven: true as const }
+      : {}),
   };
 }
 
@@ -397,14 +442,15 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
    * itself; a print worker ends at a wait, and an sdk worker's holder watches the run for it (`kodel wait` stays
    * denied to both, and their server offers no wait command).
    */
-  const partsOf = (p: AgentProfile, mechanism: WorkerMechanism) =>
+  const partsOf = (p: AgentProfile, mechanism: WorkerMechanism, srv: typeof server = server) =>
     mechanism === "terminal"
       ? {
-          mcpConfig: p.mcpConfig({ ...server, waitCommand: p.waitCommand(server) }),
+          mcpConfig: p.mcpConfig({ ...srv, waitCommand: p.waitCommand(srv) }),
           denied: p.denylist(deps.root, deps.stateBase, { terminal: true }),
         }
       : {
-          mcpConfig: p.mcpConfig(server),
+          // The person of an sdk agent decides its gates in the window, where the agent's words are shown.
+          mcpConfig: p.mcpConfig(mechanism === "sdk" ? { ...srv, decideInWindow: true } : srv),
           denied: p.denylist(deps.root, deps.stateBase),
         };
   /** The profile of an engine a record names: the launcher's own, or the table's entry; never another one. */
@@ -559,24 +605,57 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
     startedBy?: Started;
     /** The session that started this run's agent; a resume carries the previous record's. */
     parent?: string;
-    /** The prompt is a person's own message (a session started by hand). */
+    /** The prompt is a person's own message (a session started by hand, a question at a gate). */
     personFirst?: boolean;
+    /** What the feed shows of that first message, when the prompt wraps the person's words. */
+    personText?: string;
     worker?: SessionWorker;
+    /** The finished session whose name this one takes (a continued conversation). */
+    takeName?: string;
+    /** The host drives the run one step at a time (decision V13); taken by an sdk agent only. */
+    driver?: "host";
   }) => {
-    const { profile: p, mechanism, settings, allowed, conversation } = input;
+    const { profile: p, mechanism, settings, conversation } = input;
+    // The connectors' tools the project's server may serve (TASK-YX58): the server lists only those of the run's
+    // steps and checks every call; an engine with an allow list must still name them.
+    const connectorNames = (await deps.connectorTools?.().catch(() => [])) ?? [];
+    const allowed =
+      connectorNames.length === 0
+        ? input.allowed
+        : [...new Set([...input.allowed, ...p.allowlist(connectorNames)])];
     const refused = cannotRun(p, mechanism);
     if (refused !== undefined) throw new Error(refused);
     const terminal = mechanism === "terminal";
     const sdk = mechanism === "sdk";
+    // Only an sdk agent takes turns from the host; a terminal or print agent drives its run itself.
+    const hostDrives = sdk && input.runId !== undefined && input.driver === "host";
     const command = terminal ? settings?.terminal?.command : undefined;
-    const { mcpConfig, denied } = partsOf(p, mechanism);
+    // A session started by hand (no run) has the server of one: it knows the task it was started on (TS4).
+    const manual =
+      input.runId === undefined && input.personFirst === true
+        ? { ...(input.worker?.task === undefined ? {} : { task: input.worker.task }) }
+        : undefined;
+    // The run the agent works: its server serves and checks the connectors of that run's steps (TASK-YX58).
+    const runServer = input.runId === undefined ? server : { ...server, run: input.runId };
+    const { mcpConfig, denied } = hostDrives
+      ? {
+          ...partsOf(p, mechanism, runServer),
+          mcpConfig: p.mcpConfig({ ...runServer, hostDrives: true, decideInWindow: true }),
+        }
+      : manual !== undefined
+        ? {
+            ...partsOf(p, mechanism),
+            mcpConfig: p.mcpConfig({ ...server, manual, ...(sdk ? { decideInWindow: true } : {}) }),
+          }
+        : partsOf(p, mechanism, runServer);
+    const prompt = hostDrives ? `${input.prompt} ${HOST_DRIVES_NOTE}` : input.prompt;
     const id: string | undefined =
       "resume" in conversation ? conversation.resume : conversation.sessionId;
     const permissions = settings?.permissions ?? "dontAsk";
     const model = sdk ? settings?.model : undefined;
     const argv = p.workerArgv({
       mechanism,
-      prompt: input.prompt,
+      prompt,
       mcpConfig,
       allowed,
       denied,
@@ -592,58 +671,102 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
     });
     if (problem !== undefined) throw new Error(`the agent's command was not started: ${problem}`);
     // The environment of the moment: a PATH or an auth changed since the start is the resume's.
-    const env = p.env(deps.environment);
-    const started = await deps.adapter.start({
-      argv,
-      cwd: input.workdir,
-      name: input.name,
-      origin: "cli",
-      ...(input.parent === undefined ? {} : { parent: input.parent }),
-      ...(input.startedBy === undefined ? {} : { startedBy: input.startedBy }),
-      ...(input.worker === undefined ? {} : { worker: input.worker }),
-      // A worker that stays alive at a wait lives as long as its wait may last.
-      timeoutMs: terminal || sdk ? WORKER_TERMINAL_TIMEOUT_MS : WORKER_TIMEOUT_MS,
-      inheritEnv: false,
-      env,
-      ...(terminal
-        ? { mode: "pty" as const, size: deps.terminalSize?.() ?? { ...WORKER_TERMINAL_SIZE } }
-        : {}),
-      // An sdk worker gets its prompt over its input, from the holder, and the holder watches the run for it:
-      // neither the prompt nor the watcher is in the argv or in any file.
-      ...(sdk
-        ? {
-            mode: "sdk" as const,
-            sdk: {
-              engine: p.name,
-              permissions,
-              ...(model === undefined ? {} : { model }),
-              prompt: input.prompt,
-              ...(id === undefined
-                ? {}
-                : "resume" in conversation
-                  ? { resume: id }
-                  : { session: id }),
-              ...(input.personFirst === true ? { person_first: true } : {}),
-              // A session with no run watches nothing: no one is told of a decision.
-              ...(input.runId === undefined
-                ? {}
-                : {
-                    wake: {
-                      argv: workerWatchArgv(server, input.runId),
-                      env: workerWatchEnv(env, stateDir),
-                    },
-                  }),
-            },
-          }
-        : {}),
-      // The id is the launcher's choice and the starter writes it down: nothing the agent prints is read for it. An
-      // engine that names its conversation itself gets none: its holder writes the one it named (`source: observed`).
-      agent: {
-        engine: p.name,
-        ...(id === undefined ? {} : { session: id }),
-        ...("resumes" in conversation ? { resumes: conversation.resumes } : {}),
+    const nodeSandbox = deps.sandbox === undefined ? undefined : await deps.sandbox();
+    // A workspace the node made keeps the sandbox of its template (TASK-WS).
+    const sandbox =
+      nodeSandbox === undefined
+        ? undefined
+        : workspaceSandboxSettings(deps.stateBase, input.workdir, nodeSandbox);
+    const boxed = sandbox !== undefined && sandbox.mode !== "none";
+    if (boxed && !sdk) {
+      throw new Error(
+        `the agent's command was not started: the sandbox (executor.sandbox.mode: ${sandbox.mode}) runs sdk agents only, and this start asks for a ${mechanism} one; set the engine's worker to sdk, or the sandbox mode to none`,
+      );
+    }
+    // Under a sandbox the engine signs in with what the person gave it for the sandbox (`kodel agent login`), not
+    // with their own sign-in in the home folder it cannot read (TASK-M4CA).
+    const env = {
+      ...p.env(deps.environment),
+      ...(boxed ? engineStartEnv(deps.stateBase, p.name) : {}),
+    };
+    if (boxed && !engineSignedIn(deps.stateBase, p.name, env) && p.name !== "opencode") {
+      throw new Error(
+        `the agent's command was not started: ${p.name} is not signed in for the sandbox; run \`kodel agent login ${p.name}\` once on this machine`,
+      );
+    }
+    const started = await deps.adapter.start(
+      {
+        argv,
+        cwd: input.workdir,
+        name: input.name,
+        origin: "cli",
+        ...(input.parent === undefined ? {} : { parent: input.parent }),
+        ...(input.startedBy === undefined ? {} : { startedBy: input.startedBy }),
+        ...(input.worker === undefined ? {} : { worker: input.worker }),
+        // A worker that stays alive at a wait lives as long as its wait may last.
+        timeoutMs: terminal || sdk ? WORKER_TERMINAL_TIMEOUT_MS : WORKER_TIMEOUT_MS,
+        inheritEnv: false,
+        env,
+        ...(terminal
+          ? { mode: "pty" as const, size: deps.terminalSize?.() ?? { ...WORKER_TERMINAL_SIZE } }
+          : {}),
+        // An sdk worker gets its prompt over its input, from the holder, and the holder watches the run for it:
+        // neither the prompt nor the watcher is in the argv or in any file.
+        ...(sdk
+          ? {
+              mode: "sdk" as const,
+              sdk: {
+                engine: p.name,
+                permissions,
+                ...(model === undefined ? {} : { model }),
+                prompt,
+                ...(id === undefined
+                  ? {}
+                  : "resume" in conversation
+                    ? { resume: id }
+                    : { session: id }),
+                ...(input.personFirst === true ? { person_first: true } : {}),
+                ...(input.personText === undefined ? {} : { personText: input.personText }),
+                // kodel's server runs in the holder, outside the engine and its sandbox (TASK-M4CA).
+                mcp: workerMcpServerOf(mcpConfig),
+                // A session with no run waits for a person: idle, it frees its process, and a message continues it.
+                ...(input.runId === undefined
+                  ? { idle_stop_ms: sessionIdleStopMs(deps.environment) }
+                  : {}),
+                // A session with no run watches nothing: no one is told of a decision. Nor does one the host
+                // drives: the host gives it every step, the one after a decision too.
+                ...(input.runId === undefined || hostDrives
+                  ? {}
+                  : {
+                      wake: {
+                        argv: workerWatchArgv(server, input.runId),
+                        env: workerWatchEnv(env, stateDir),
+                      },
+                    }),
+              },
+            }
+          : {}),
+        ...(sdk && boxed
+          ? {
+              sandbox: {
+                settings: sandbox,
+                stateBase: deps.stateBase,
+                area: input.workdir,
+                ...(deps.environment.HOME ? { homeDir: deps.environment.HOME } : {}),
+              },
+            }
+          : {}),
+        // The id is the launcher's choice and the starter writes it down: nothing the agent prints is read for it. An
+        // engine that names its conversation itself gets none: its holder writes the one it named (`source: observed`).
+        agent: {
+          engine: p.name,
+          ...(id === undefined ? {} : { session: id }),
+          ...("resumes" in conversation ? { resumes: conversation.resumes } : {}),
+          ...(hostDrives ? { driver: "host" as const } : {}),
+        },
       },
-    });
+      input.takeName === undefined ? undefined : { takeName: input.takeName },
+    );
     return { name: input.name, id: started.id };
   };
 
@@ -671,6 +794,7 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
           : { sessionId: p.conversationId?.(deps.uuid()) ?? deps.uuid() },
       ...(input.startedBy === undefined ? {} : { startedBy: input.startedBy }),
       ...(input.parent === undefined ? {} : { parent: input.parent }),
+      ...(input.driver === undefined ? {} : { driver: input.driver }),
     });
   };
 
@@ -723,6 +847,109 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
       conversation: { resume: latest.sessionId, resumes: latest.id },
       // the link survives a resume by a person's decision: the manager is woken by this run still
       ...(latest.parent === undefined ? {} : { parent: latest.parent }),
+      // A run the host drove stays the host's to drive.
+      ...(latest.hostDriven === true || input.driver === "host" ? { driver: "host" as const } : {}),
+    });
+  };
+
+  const restart = async (input: RestartInput) => {
+    const names = await served();
+    // Read again by a caller that holds the start lock: one live agent a run.
+    const latest = (await statuses([input.runId])).get(input.runId);
+    if (latest === undefined) throw new Error("the run has no agent of kodel to start again");
+    if (latest.state === "unknown") throw new Error("the record of the run's agent cannot be read");
+    if (latest.childAlive === true) {
+      throw new Error(
+        `${latest.name}: its process still runs without a holder; stop it: kodel agent stop ${latest.id}`,
+      );
+    }
+    if (isLive(latest)) {
+      throw new SessionError("NAME_TAKEN", `the agent ${latest.name} of the run is alive`);
+    }
+    // The run keeps the engine its agent started with, and the mechanism it ran by, as a resume does.
+    const own = profileFor(latest.engine);
+    const allowed = own.allowlist(names);
+    const found = await settingsNow(own);
+    if (!found.ok) throw new Error(found.reason);
+    const [only, ...more] = own.mechanisms;
+    const mechanism: WorkerMechanism =
+      only !== undefined && more.length === 0
+        ? only
+        : latest.mode === "sdk"
+          ? "sdk"
+          : latest.terminal === true
+            ? "terminal"
+            : "print";
+    // A new conversation: the one that ended may never have begun (an engine that refused its flags), and the run
+    // itself says where it stands to an agent that calls pipeline_next_step.
+    return launch({
+      profile: own,
+      runId: input.runId,
+      name: latest.name,
+      takeName: latest.id,
+      workdir: input.workdir,
+      prompt: own.startPrompt(input.runId, input.title, input.workdir),
+      mechanism,
+      settings: found.settings,
+      allowed,
+      conversation:
+        own.namesConversation === true
+          ? {}
+          : { sessionId: own.conversationId?.(deps.uuid()) ?? deps.uuid() },
+      ...(input.startedBy === undefined ? {} : { startedBy: input.startedBy }),
+      ...(latest.parent === undefined ? {} : { parent: latest.parent }),
+      ...(latest.hostDriven === true ? { driver: "host" as const } : {}),
+    });
+  };
+
+  /**
+   * A person's question at a gate to the agent of a run whose session ended there (decision V13: the host drives it,
+   * and a session may end at a wait): its conversation continued under the name of its latest record, with the
+   * question as a person's first turn. A person's turn never ends a session, so the agent answers and stays at the
+   * gate, idle, as one that waits does: its watcher (when it has one) tells it of the decision, or the host gives it
+   * the next step. The same engine, an sdk session only.
+   */
+  const ask = async (input: AskInput) => {
+    const names = await served();
+    // Read again by a caller that holds the start lock: one live agent a run.
+    const latest = (await statuses([input.runId])).get(input.runId);
+    if (latest === undefined) throw new Error("the run has no agent of kodel");
+    if (latest.state === "unknown") throw new Error("the record of the run's agent cannot be read");
+    if (latest.childAlive === true) {
+      throw new Error(
+        `${latest.name}: its process still runs without a holder; stop it: kodel agent stop ${latest.id}`,
+      );
+    }
+    if (isLive(latest)) {
+      throw new SessionError("NAME_TAKEN", `the agent ${latest.name} of the run is alive`);
+    }
+    if (latest.mode !== "sdk") {
+      throw new Error(
+        `${latest.name} is not driven over its engine's protocol: it takes no question`,
+      );
+    }
+    if (latest.sessionId === undefined)
+      throw new Error("the id of the agent's conversation is not known");
+    const own = profileFor(latest.engine);
+    const allowed = own.allowlist(names);
+    const found = await settingsNow(own);
+    if (!found.ok) throw new Error(found.reason);
+    return launch({
+      profile: own,
+      runId: input.runId,
+      name: latest.name,
+      takeName: latest.id,
+      workdir: input.workdir,
+      prompt: input.text,
+      personFirst: true,
+      personText: input.shown,
+      mechanism: "sdk",
+      settings: found.settings,
+      allowed,
+      conversation: { resume: latest.sessionId, resumes: latest.id },
+      startedBy: { by: "person", via: input.via },
+      ...(latest.parent === undefined ? {} : { parent: latest.parent }),
+      ...(latest.hostDriven === true ? { driver: "host" as const } : {}),
     });
   };
 
@@ -766,9 +993,51 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
         p.namesConversation === true
           ? {}
           : { sessionId: p.conversationId?.(deps.uuid()) ?? deps.uuid() },
-      startedBy: { by: "person", via: "web" },
+      startedBy: input.startedBy ?? { by: "person", via: "web" },
+      ...(input.parent === undefined ? {} : { parent: input.parent }),
       personFirst: true,
       worker: input.worker,
+    });
+  };
+
+  /**
+   * A session started by hand, continued: a new session that takes the name of the one before and resumes the engine's
+   * conversation, with the person's message as its first turn. The engine is the one the session started with; its
+   * settings are the config's of this moment, held to sdk as a start is.
+   */
+  const continueSession = async (
+    input: ContinueSessionInput,
+  ): Promise<{ id: string; name: string }> => {
+    if (deps.platform === "win32") throw new Error("agents are not supported on Windows yet");
+    const p = profileFor(input.previous.engine);
+    const allowed = p.allowlist(await served());
+    const found = await settingsNow(p);
+    if (!found.ok) throw new Error(found.reason);
+    if (workerMechanismOf(found.settings) !== "sdk") {
+      throw new Error(`${p.name} is not set to worker: sdk in the engines block of the config`);
+    }
+    if (deps.rules.some((rule) => rule.replace !== undefined)) {
+      throw new Error("a project redaction rule cannot be given to a background agent");
+    }
+    const auth = await p.authProbe(deps.exec, deps.clock, deps.probeTimeoutMs);
+    if (auth.known && !auth.loggedIn) {
+      throw new Error(`${p.name} is not signed in (${p.auth.status}): run ${p.auth.login}`);
+    }
+    return launch({
+      profile: p,
+      name: workerSessionNameOf(input.wid),
+      workdir: input.workdir,
+      prompt: input.text,
+      mechanism: "sdk",
+      settings:
+        input.model === undefined ? found.settings : { ...found.settings, model: input.model },
+      allowed,
+      conversation: { resume: input.previous.conversation, resumes: input.previous.id },
+      startedBy: input.startedBy ?? { by: "person", via: "web" },
+      ...(input.parent === undefined ? {} : { parent: input.parent }),
+      personFirst: true,
+      worker: input.worker,
+      takeName: input.previous.id,
     });
   };
 
@@ -807,6 +1076,8 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
     if (!program.includes("/") && (await deps.which(program)) === undefined) {
       return refuse(`${program} was not found on PATH`);
     }
+    const tooOld = await sdkVersionProblem(profile, mechanism, program, deps.exec);
+    if (tooOld !== undefined) return refuse(tooOld);
     const auth = await profile.authProbe(deps.exec, deps.clock, deps.probeTimeoutMs);
     if (auth.known && !auth.loggedIn) {
       return refuse(
@@ -819,7 +1090,13 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
     if (deps.rules.some((rule) => rule.replace !== undefined)) {
       return refuse("a project redaction rule cannot be given to a background agent");
     }
-    if (input.pipelines === 0) return refuse("no pipeline loads");
+    if (input.pipelines === 0) {
+      return refuse(
+        input.pipelineProblem === undefined
+          ? "no pipeline loads"
+          : `no pipeline loads: ${input.pipelineProblem}`,
+      );
+    }
     const notes = found.note === undefined ? [] : [found.note];
     // Only a session in a terminal asks whether the folder is trusted, and nobody is there to answer.
     if (mechanism === "terminal" && input.worktreesDir !== undefined) {
@@ -844,7 +1121,19 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
       }
     }
     // The engines a person may choose among; the default one first, whatever this preflight asked about.
-    const engines = workerEngines(found.engines, { ...profiles, [defaultName]: defaultOwn });
+    const offered = workerEngines(found.engines, { ...profiles, [defaultName]: defaultOwn });
+    // Only the engines this machine has: the default one is checked above, the others are looked up here.
+    const engines: string[] = [];
+    for (const name of offered) {
+      const program = name === defaultName ? undefined : profiles[name]?.program;
+      if (
+        program === undefined ||
+        program.includes("/") ||
+        (await deps.which(program)) !== undefined
+      ) {
+        engines.push(name);
+      }
+    }
     return {
       ok: true,
       ...(notes.length === 0 ? {} : { note: notes.join("; ") }),
@@ -909,7 +1198,10 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
     preflight,
     start,
     resume,
+    restart,
+    ask,
     startSession,
+    continueSession,
     statuses,
     progress,
     async logs(runId, bytes) {
@@ -952,6 +1244,19 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
         throw new Error(`could not stop ${failed.join("; ")}`);
       }
     },
+    async turn(runId, text) {
+      // Read again, not from the cache: the turn goes to the record that is live now.
+      const latest = (await statuses([runId])).get(runId);
+      if (latest === undefined) throw new Error(`run ${runId} has no agent of kodel`);
+      if (latest.hostDriven !== true) {
+        throw new Error(`${latest.name} drives its run itself; the host gives it no turn`);
+      }
+      if (!isLive(latest)) return false;
+      if (deps.adapter.send === undefined)
+        throw new Error("this build cannot give an agent a turn");
+      const sent = await deps.adapter.send(latest.id, text, { host: true });
+      return sent.bytes > 0;
+    },
     async attachable(runId) {
       const latest = (await statuses([runId])).get(runId);
       if (latest === undefined) return { ok: false, reason: `run ${runId} has no agent of kodel` };
@@ -974,4 +1279,23 @@ export function createSessionWorkerLauncher(deps: SessionLauncherDeps): WorkerLa
       return answer.ok ? { ok: true, id: latest.id } : answer;
     },
   };
+}
+
+/**
+ * Why the engine is too old for a worker of `worker: sdk`, or nothing: its `--version` is older than the profile's
+ * `sdkMinVersion`. A version it does not print, or that cannot be read, lets the start go on.
+ */
+export async function sdkVersionProblem(
+  profile: AgentProfile,
+  mechanism: WorkerMechanism,
+  program: string,
+  exec: Exec,
+): Promise<string | undefined> {
+  const min = profile.sdkMinVersion;
+  if (mechanism !== "sdk" || min === undefined) return undefined;
+  const printed = await exec(program, ["--version"], { timeoutMs: 5_000 }).catch(() => undefined);
+  const version =
+    printed === undefined ? undefined : /\d+\.\d+(?:\.\d+)?/.exec(printed.stdout)?.[0];
+  if (version === undefined || versionOlder(version, min.version) !== true) return undefined;
+  return `${profile.name} ${version} is older than ${min.version}, which a background agent (worker: sdk) needs: run \`${min.update}\` on the node`;
 }

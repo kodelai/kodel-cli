@@ -117,6 +117,12 @@ Every place that asks a person to decide lists the attachments of the run apart 
 - the TUI: one line in the Report, and a second group under Code. A text opens as the diff from its version
   before, `[` and `]` step through the versions, and the header names the step that wrote each. An image
   shows type, size, the mark and the path of the stored file.
+- the window: an attachment opened from a waiting gate is shown against what the person saw at the gate before
+  (the diff route's `since=<node>:<attempt>`: from the version the run had when it reached that visit), so the
+  versions the steps wrote between two looks read as one change; on the first look, against this visit, where
+  nothing is marked. A visit the journal does not have falls back to the version before. Opened from a step, it is
+  that step's own change, from its version before
+  (`t45_gate_diff_counts_from_the_version_seen_at_the_gate_before`).
 
 The diff of two versions is made by git in a folder of its own, with no external diff, no text
 conversion, no hooks and no configuration but git's defaults (`t45_version_diff_is_hardened`); without

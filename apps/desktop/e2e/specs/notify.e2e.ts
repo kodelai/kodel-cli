@@ -4,10 +4,11 @@
 import { existsSync, readFileSync } from "node:fs";
 import { $, browser, expect } from "@wdio/globals";
 import { type FakeSession, fakeSessions, setFakeNode } from "../../test/fake-node.ts";
+import { reloadPage } from "../page.ts";
 
 const socket = () => process.env.KODEL_DESKTOP_NODE_SOCKET ?? "";
 
-const told = (): { title: string; body: string }[] => {
+const told = (): { title: string; body: string; target?: { node: string; run: string } }[] => {
   const log = process.env.KODEL_DESKTOP_E2E_NOTIFY_LOG ?? "";
   return existsSync(log)
     ? readFileSync(log, "utf8")
@@ -24,7 +25,7 @@ describe("notifications", () => {
 
   it("tells a new gate once, and not what waited when the window opened", async () => {
     const at = told().length;
-    await browser.refresh();
+    await reloadPage();
     await expect($("#node-state")).toHaveAttribute("data-state", "ready");
     await expect($("#ws-nodes [data-live='true']")).toBeExisting();
     await browser.pause(500);
@@ -48,11 +49,39 @@ describe("notifications", () => {
       timeoutMsg: "no notification was sent",
     });
     expect(told().slice(at)).toEqual([
-      { title: "Waits for your decision: Ship the release notes", body: "etude · review" },
+      {
+        title: "Waits for your decision: Ship the release notes",
+        body: "etude · review",
+        target: { node: "local", run: gate.id },
+      },
     ]);
     // The same wait sent again is not told again.
     await setFakeNode(socket(), { sessions: { etude: [gate] } });
     await browser.pause(1_000);
     expect(told().length).toBe(at + 1);
+    // The run fails: told once, with why.
+    const failed: FakeSession = {
+      id: gate.id,
+      title: gate.title,
+      pipeline: gate.pipeline,
+      status: "failed",
+      step: "build",
+      reason: "tests failed",
+      since: Date.now(),
+      steps: [],
+      log: [],
+    };
+    await setFakeNode(socket(), { sessions: { etude: [failed] } });
+    await browser.waitUntil(() => told().length > at + 1, {
+      timeout: 10_000,
+      timeoutMsg: "the failure was not told",
+    });
+    expect(told().slice(at + 1)).toEqual([
+      {
+        title: "Failed: Ship the release notes",
+        body: "etude · build\ntests failed",
+        target: { node: "local", run: gate.id },
+      },
+    ]);
   });
 });

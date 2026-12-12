@@ -1,5 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { renderContextOf, renderDeep, renderTemplate } from "../src";
+import {
+  decide,
+  nextStep,
+  parsePipeline,
+  renderContextOf,
+  renderDeep,
+  renderTemplate,
+} from "../src";
 
 const ctx = { task: "добавить лимит попыток" };
 
@@ -87,5 +94,94 @@ describe("the placeholders a run gives", () => {
   test("a run from before it had a slug reads as the name its task would have given", () => {
     const context = renderContextOf({ task: "Fix login", startedAt: Date.UTC(2026, 0, 2) });
     expect(context.run).toEqual({ slug: "fix-login", startDate: "2026-01-02" });
+  });
+});
+
+describe("{{task.key}}", () => {
+  test("bj8k_task_key_is_filled_with_the_key_of_the_runs_task", () => {
+    expect(
+      renderTemplate("git switch {{task.key}} && echo '{{ task.key }}: x'", {
+        task: "t",
+        taskKey: "MDA-123",
+      }),
+    ).toBe("git switch MDA-123 && echo 'MDA-123: x'");
+  });
+
+  test("bj8k_a_run_without_a_task_leaves_task_key_as_written", () => {
+    expect(renderTemplate("{{task.key}}", { task: "t" })).toBe("{{task.key}}");
+  });
+
+  test("bj8k_a_key_the_shell_could_read_as_code_is_never_filled", () => {
+    for (const taskKey of ["A;rm -rf ~", "$(id)", "A B", "`x`", "-flag", "a'b", ""]) {
+      expect(renderTemplate("{{task.key}}", { task: "t", taskKey })).toBe("{{task.key}}");
+    }
+  });
+
+  test("bj8k_renderContextOf_takes_the_key_from_the_run_state", () => {
+    const context = renderContextOf({ task: "t", taskKey: "TASK-AB12", startedAt: 0 });
+    expect(renderDeep({ command: "test {{task.key}}" }, context)).toEqual({
+      command: "test TASK-AB12",
+    });
+  });
+});
+
+describe("{{run.base_branch}}", () => {
+  test("base_branch_is_filled_from_the_run_state", () => {
+    const context = renderContextOf({ task: "t", startedAt: 0, baseBranch: "main-scenario" });
+    expect(
+      renderDeep(
+        {
+          command:
+            'gh pr create --base {{run.base_branch}} && git diff "origin/{{ run.base_branch }}"',
+        },
+        context,
+      ),
+    ).toEqual({
+      command: 'gh pr create --base main-scenario && git diff "origin/main-scenario"',
+    });
+  });
+
+  test("base_branch_without_one_stays_as_written", () => {
+    expect(
+      renderTemplate("{{run.base_branch}}", renderContextOf({ task: "t", startedAt: 0 })),
+    ).toBe("{{run.base_branch}}");
+  });
+
+  test("base_branch_the_shell_could_read_as_code_is_never_filled", () => {
+    for (const baseBranch of ["a;rm -rf ~", "$(id)", "a b", "-x", "a/../b", "`x`", ""]) {
+      expect(
+        renderTemplate(
+          "{{run.base_branch}}",
+          renderContextOf({ task: "t", startedAt: 0, baseBranch }),
+        ),
+      ).toBe("{{run.base_branch}}");
+    }
+  });
+});
+
+describe("the base branch of a run", () => {
+  test("base_branch_of_the_start_is_kept_journaled_and_filled_into_the_step", () => {
+    const spec = parsePipeline(
+      [
+        "name: demo",
+        "nodes:",
+        "  - slug: write",
+        "    kind: agent",
+        "    prompt: open the pull request into {{run.base_branch}}",
+      ].join("\n"),
+    );
+    const result = decide(
+      spec,
+      undefined,
+      { type: "start", runId: "r1", task: "t", specHash: "h", baseBranch: "main-scenario" },
+      0,
+    );
+    if (!result.ok) throw result.error;
+    expect(result.state.baseBranch).toBe("main-scenario");
+    expect(result.journal.find((r) => r.event === "run_started")?.base_branch).toBe(
+      "main-scenario",
+    );
+    const step = nextStep(spec, result.state, 0);
+    expect(JSON.stringify(step)).toContain("open the pull request into main-scenario");
   });
 });

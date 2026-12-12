@@ -1,5 +1,6 @@
 import "./setup-window.ts";
 import { afterEach, expect, test } from "bun:test";
+import { Channel } from "@tauri-apps/api/core";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import {
   type CliCommandStatus,
@@ -10,6 +11,7 @@ import {
   nodeConfig,
   nodeStart,
   notify,
+  notifyListen,
   traySetWaiting,
 } from "../src/bridge.ts";
 
@@ -115,6 +117,31 @@ test("notify sends the title and the body to the notify command", async () => {
   });
   await notify("Gate: review", "Run r1 waits for you");
   expect(calls).toEqual([["notify", { title: "Gate: review", body: "Run r1 waits for you" }]]);
+});
+
+test("notify sends the run a click on it opens", async () => {
+  const calls: [string, unknown][] = [];
+  mockIPC((cmd, args) => {
+    calls.push([cmd, args]);
+    return null;
+  });
+  await notify("Gate", "", { node: "local", run: "r1" });
+  expect(calls).toEqual([
+    ["notify", { title: "Gate", body: "", target: { node: "local", run: "r1" } }],
+  ]);
+});
+
+test("notifyListen hands the window's channel to notify_listen", async () => {
+  const calls: [string, unknown][] = [];
+  mockIPC((cmd, args) => {
+    calls.push([cmd, args]);
+    return null;
+  });
+  const channel = new Channel<{ node: string; run: string }>();
+  await notifyListen(channel);
+  expect(calls).toHaveLength(1);
+  expect(calls[0]?.[0]).toBe("notify_listen");
+  expect((calls[0]?.[1] as { channel?: unknown } | undefined)?.channel).toBe(channel);
 });
 
 test("a refused notification comes back as NOTIFY_INVALID", async () => {

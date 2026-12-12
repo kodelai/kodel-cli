@@ -8,11 +8,12 @@
 
 import { isStarted, type Started } from "./origin";
 import { ENGINE_PROFILE_NAME } from "./registry";
+import type { SandboxSettings } from "./sandbox";
 import type { AttachStream, ByeMessage, SdkWelcome } from "./session-frames";
 import { isTerminalSize } from "./session-frames";
-import type { SessionEvent } from "./sessions/events";
+import { EFFORTS, type Effort, type SessionEvent } from "./sessions/events";
 
-export const SESSION_FORMAT_VERSION = 1;
+export const SESSION_FORMAT_VERSION = 2;
 
 export const SESSION_ERROR_CODES = [
   "UNKNOWN",
@@ -74,6 +75,11 @@ export interface SessionAgent {
   engine: string;
   session?: string;
   resumes?: string;
+  /**
+   * `host`: the agent works a run the host drives one step at a time (decision V13): no watcher in its holder, and
+   * the host gives each step as a turn (`SessionAdapter.send` with `host`). Absent: the agent drives its run itself.
+   */
+  driver?: "host";
 }
 
 /** An engine's profile name, as the `engines` block spells it. */
@@ -86,7 +92,7 @@ export const agentProblem = (agent: unknown): string | undefined => {
   if (typeof agent !== "object" || agent === null || Array.isArray(agent)) {
     return "agent is not an object";
   }
-  const { engine, session, resumes, ...rest } = agent as Record<string, unknown>;
+  const { engine, session, resumes, driver, ...rest } = agent as Record<string, unknown>;
   const unknown = Object.keys(rest)[0];
   if (unknown !== undefined) return `agent.${unknown} is not known`;
   if (typeof engine !== "string" || !AGENT_ENGINE_PATTERN.test(engine)) {
@@ -101,6 +107,7 @@ export const agentProblem = (agent: unknown): string | undefined => {
   if (resumes !== undefined && (typeof resumes !== "string" || !isSessionId(resumes))) {
     return "agent.resumes is not a session id";
   }
+  if (driver !== undefined && driver !== "host") return "agent.driver is not host";
   return undefined;
 };
 
@@ -113,6 +120,8 @@ export interface SessionWorker {
   title: string;
   branch: string;
   shared: boolean;
+  /** `task` was given afterwards (TS5): who tied the session to it, and when. A continuation keeps it. */
+  linked?: { by: "person" | "agent"; at: number };
 }
 
 /** Why a `worker` is refused, or `undefined`. */
@@ -120,7 +129,7 @@ export const workerProblem = (worker: unknown): string | undefined => {
   if (typeof worker !== "object" || worker === null || Array.isArray(worker)) {
     return "worker is not an object";
   }
-  const { task, title, branch, shared, ...rest } = worker as Record<string, unknown>;
+  const { task, title, branch, shared, linked, ...rest } = worker as Record<string, unknown>;
   const unknown = Object.keys(rest)[0];
   if (unknown !== undefined) return `worker.${unknown} is not known`;
   if (task !== undefined && (typeof task !== "string" || task === "" || task.length > 100)) {
@@ -131,6 +140,21 @@ export const workerProblem = (worker: unknown): string | undefined => {
     return "worker.branch is not valid";
   }
   if (typeof shared !== "boolean") return "worker.shared is not a boolean";
+  if (linked !== undefined) {
+    const { by, at, ...more } = (linked ?? {}) as Record<string, unknown>;
+    if (
+      typeof linked !== "object" ||
+      linked === null ||
+      Object.keys(more).length > 0 ||
+      (by !== "person" && by !== "agent") ||
+      typeof at !== "number" ||
+      !Number.isInteger(at) ||
+      at < 0 ||
+      task === undefined
+    ) {
+      return "worker.linked is not valid";
+    }
+  }
   return undefined;
 };
 
@@ -146,6 +170,13 @@ export interface SessionSdk {
   engine: string;
   permissions: SdkPermissions;
   model?: string;
+  /** How hard it reasons; none: the engine's own default. */
+  effort?: Effort;
+  /**
+   * The engine may write nothing (a manager of the node): where it has a sandbox of its own, every turn runs in it
+   * read-only and without the network.
+   */
+  readOnly?: true;
   /** The text of the first turn. */
   prompt: string;
   /**
@@ -153,6 +184,11 @@ export interface SessionSdk {
    * the feed's `message.person` of that turn is this, not the prompt. Never stored beside the spec.
    */
   personText?: string;
+  /**
+   * Kodel's own words that come first in the prompt (the notes of a manager's cards gathered while it slept): the feed
+   * shows them as kodel's (`message.kodel`), before the person's. Never stored beside the spec.
+   */
+  kodelText?: string;
   /** A new conversation with this id (the starter chose it), or one to continue; neither for an engine that names its own. */
   session?: string;
   resume?: string;
@@ -175,7 +211,33 @@ export interface SessionSdk {
    * person's message and begins the turn as theirs. An input of the holder, never stored.
    */
   person_first?: boolean;
+  /**
+   * The holder ends the session when nothing has happened in it for this long after a turn (no message, no turn, and,
+   * for a manager, no agent it started that still works): the process is freed, and the next message continues the
+   * conversation in a new session (`resume`). The end is `exited` with code 0, and no stop record. Absent: never.
+   */
+  idle_stop_ms?: number;
+  /**
+   * The worker's MCP server, which the HOLDER runs outside the engine and serves to it over HTTP with a token of the
+   * session (TASK-M4CA): the engine never starts kodel's server itself. Absent: the engine's argv says what it starts.
+   */
+  mcp?: { argv: string[]; env: Record<string, string> };
 }
+
+/** The sandbox a session's engine runs in (TASK-M4CA). An input of the holder, never stored. */
+export interface SessionSandbox {
+  /** The person's settings with the mode in force (`KODEL_SANDBOX` already applied by the starter). */
+  settings: SandboxSettings;
+  /** The node's state base: closed to the engine, but for its private home and its engine's sign-in folder. */
+  stateBase: string;
+  /** The working copy the engine may write. */
+  area: string;
+  /** The person's home folder, closed to the engine; the holder's own `HOME` when absent. */
+  homeDir?: string;
+}
+
+/** The shortest and the longest `idle_stop_ms`: a minute, a week. */
+export const IDLE_STOP_LIMITS = { min: 60_000, max: 7 * 24 * 3_600_000 } as const;
 
 const sdkProblem = (sdk: unknown): string | undefined => {
   if (typeof sdk !== "object" || sdk === null || Array.isArray(sdk)) return "sdk is not an object";
@@ -183,12 +245,17 @@ const sdkProblem = (sdk: unknown): string | undefined => {
     engine,
     permissions,
     model,
+    effort,
+    readOnly,
     prompt,
     personText,
+    kodelText,
     session,
     resume,
     wake,
     person_first,
+    idle_stop_ms,
+    mcp,
     ...rest
   } = sdk as Record<string, unknown>;
   const unknown = Object.keys(rest)[0];
@@ -200,12 +267,28 @@ const sdkProblem = (sdk: unknown): string | undefined => {
   if (model !== undefined && (typeof model !== "string" || model === "" || model.length > 256)) {
     return "sdk.model is not valid";
   }
+  if (effort !== undefined && !(EFFORTS as readonly unknown[]).includes(effort)) {
+    return "sdk.effort is not valid";
+  }
+  if (readOnly !== undefined && readOnly !== true) return "sdk.readOnly is not valid";
   if (typeof prompt !== "string") return "sdk.prompt is not a string";
   if (personText !== undefined && typeof personText !== "string") {
     return "sdk.personText is not a string";
   }
+  if (kodelText !== undefined && typeof kodelText !== "string") {
+    return "sdk.kodelText is not a string";
+  }
   if (person_first !== undefined && typeof person_first !== "boolean") {
     return "sdk.person_first is not a boolean";
+  }
+  if (
+    idle_stop_ms !== undefined &&
+    (typeof idle_stop_ms !== "number" ||
+      !Number.isInteger(idle_stop_ms) ||
+      idle_stop_ms < IDLE_STOP_LIMITS.min ||
+      idle_stop_ms > IDLE_STOP_LIMITS.max)
+  ) {
+    return "sdk.idle_stop_ms is not a whole number of milliseconds between a minute and a week";
   }
   for (const [key, id] of [
     ["session", session],
@@ -217,6 +300,22 @@ const sdkProblem = (sdk: unknown): string | undefined => {
   }
   if (session !== undefined && resume !== undefined)
     return "give at most one of sdk.session or sdk.resume";
+  if (mcp !== undefined) {
+    const { argv, env } = (typeof mcp === "object" && mcp !== null ? mcp : {}) as {
+      argv?: unknown;
+      env?: unknown;
+    };
+    if (!Array.isArray(argv) || argv.length === 0 || argv.some((a) => typeof a !== "string")) {
+      return "sdk.mcp.argv is not valid";
+    }
+    if (
+      typeof env !== "object" ||
+      env === null ||
+      Object.entries(env).some(([k, v]) => !ENV_NAME.test(k) || typeof v !== "string")
+    ) {
+      return "sdk.mcp.env is not valid";
+    }
+  }
   if (wake !== undefined) {
     if (typeof wake !== "object" || wake === null) return "sdk.wake is not an object";
     const { argv, env, kind, name } = wake as {
@@ -269,6 +368,8 @@ export interface SessionSpec {
   worker?: SessionWorker;
   /** Only with `mode: sdk`, and needed by it. Never stored. */
   sdk?: SessionSdk;
+  /** The sandbox of the child (TASK-M4CA); only with `mode: sdk`. Never stored. */
+  sandbox?: SessionSandbox;
 }
 
 /** The longest timer a process can set (Node fires at once above it). */
@@ -327,6 +428,7 @@ export const validateSpec = (spec: SessionSpec): string | undefined => {
       return "sdk.engine is not agent.engine";
     }
   } else if (spec.sdk !== undefined) return "sdk needs mode sdk";
+  if (spec.sandbox !== undefined && spec.mode !== "sdk") return "a sandbox needs mode sdk";
   if (spec.size !== undefined) {
     if (spec.mode !== "pty") return "size needs mode pty";
     if (!isTerminalSize(spec.size)) return "size is not valid";
@@ -634,7 +736,11 @@ export interface SessionListEntry {
 
 export interface SessionAdapter {
   capabilities(): SessionCapabilities;
-  start(spec: SessionSpec): Promise<StartResult>;
+  /**
+   * `takeName`: the id of a finished session whose name the new one takes (a continued conversation); an adapter that
+   * cannot move a name refuses it.
+   */
+  start(spec: SessionSpec, options?: { takeName?: string }): Promise<StartResult>;
   status(id: string): Promise<SessionStatus>;
   /** Resolves when the session is terminal, or with `timedOut` at the bound. */
   wait(
@@ -650,7 +756,15 @@ export interface SessionAdapter {
   remove(id: string): Promise<void>;
   list(filter?: { name?: string }): Promise<SessionListEntry[]>;
   /** Only with `capabilities().send`. Returns the bytes written; promises nothing about a program that does not read. */
-  send?(id: string, text: string, opts?: { submit?: boolean }): Promise<{ bytes: number }>;
+  send?(
+    id: string,
+    text: string,
+    /**
+     * `host`: the host's turn to an sdk session it drives (decision V13): taken only when no turn runs and none
+     * waits, else `bytes: 0` and nothing is queued. It is begun as a turn of kodel's, not a person's.
+     */
+    opts?: { submit?: boolean; host?: boolean; shown?: string },
+  ): Promise<{ bytes: number }>;
   /**
    * Only with `capabilities().attach`. A byte stream that speaks the attach frames (`session-frames.ts`) with the
    * session's holder; `NOT_ATTACHABLE` when the session does not run, has no terminal or cannot be reached.
@@ -660,6 +774,16 @@ export interface SessionAdapter {
   attachable?(id: string): Promise<Attachable>;
   /** Only with `capabilities().sdk`, for an sdk session: ends the turn that runs (nothing when none does). */
   interrupt?(id: string): Promise<void>;
+  /**
+   * Only with `capabilities().sdk`, for an sdk session whose engine declares `setModel`: the model of the turns from the
+   * next one on (`MODEL_NAME`). The holder says it in the feed (`session.model`).
+   */
+  setModel?(id: string, model: string): Promise<void>;
+  /**
+   * Only with `capabilities().sdk`, for an sdk session whose engine declares `setEffort`: the effort of the turns from
+   * the next one on. The holder says it in the feed (`session.effort`).
+   */
+  setEffort?(id: string, effort: Effort): Promise<void>;
   /**
    * Only with `capabilities().sdk`: the live stream of an sdk session that runs, after `from` (the events the
    * feed kept, then the text an open stream has released so far, then each new event as it comes).
@@ -672,6 +796,11 @@ export interface SessionAdapter {
    * program of the engine joins it beside the holder (`NativeLaunch`); `NOT_ATTACHABLE` when the holder refuses.
    */
   nativeLaunch?(id: string): Promise<{ argv: string[]; env: Record<string, string> }>;
+  /**
+   * Ties a session started by hand with no task (its `worker` record) to a task afterwards (TS5): the record gets the
+   * key and who linked it. `NOT_FOUND` for a session without such a record; `UNSUPPORTED` for one tied to another task.
+   */
+  linkTask?(id: string, task: string, by: "person" | "agent"): Promise<SessionWorker>;
 }
 
 /** A reader of the live stream of an sdk session. */

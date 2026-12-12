@@ -16,6 +16,7 @@ import {
   type ServeRunView,
   type ServeUnreadableRun,
   type ServeWorkerView,
+  stepEnteredAt,
 } from "@kodel-ai/pipeline-core/serve";
 import type { RunSummary } from "../pipeline-host";
 import type { RunMeta } from "../store";
@@ -94,9 +95,11 @@ export function createRunGatherer(deps: {
     {
       at: number;
       waiting: boolean;
+      agentStep?: boolean;
       marks: ReturnType<typeof decisionOf>;
       noted: string[];
       lastAgentAt?: number;
+      enteredAt?: number;
     }
   >();
 
@@ -228,12 +231,18 @@ export function createRunGatherer(deps: {
         if (run === undefined) throw new KodelError("UNKNOWN_RUN", `there is no run "${runId}"`);
         const next = await run.inspect();
         const waiting = "waiting" in next;
+        const agentStep = "node" in next;
         const at = now();
         const kept = liveTerminal ? liveJournals.get(runId) : undefined;
         // The journal of a live worker's run is read at most once a minute, and when its answer changed
         // (a decision, a new wait); a worker that ended is read every cycle, as before.
         let read = kept;
-        if (kept === undefined || kept.waiting !== waiting || at - kept.at >= LIVE_JOURNAL_TTL_MS) {
+        if (
+          kept === undefined ||
+          kept.waiting !== waiting ||
+          kept.agentStep !== agentStep ||
+          at - kept.at >= LIVE_JOURNAL_TTL_MS
+        ) {
           if ((await run.integrityStatus()) === "modified") {
             throw new KodelError(
               "STATE_MODIFIED_EXTERNALLY",
@@ -242,13 +251,16 @@ export function createRunGatherer(deps: {
           }
           const journal = await run.journal();
           const lastAgentAt = lastAgentCallOf(journal);
+          const enteredAt = stepEnteredAt(journal);
           read = {
             at,
             waiting,
+            agentStep,
+            ...(enteredAt === undefined ? {} : { enteredAt }),
             marks: decisionOf(journal),
             noted: journal
               .filter((r) => r.event === "worker_note")
-              .map((r) => (typeof r.id === "string" ? r.id : String(r.worker))),
+              .map((r) => (typeof r.session_id === "string" ? r.session_id : String(r.worker))),
             ...(lastAgentAt === undefined ? {} : { lastAgentAt }),
           };
         }
@@ -262,6 +274,8 @@ export function createRunGatherer(deps: {
           marks: known.marks,
           noted: known.noted,
           ...(known.lastAgentAt === undefined ? {} : { lastAgentAt: known.lastAgentAt }),
+          ...(liveTerminal ? { agentStep } : {}),
+          ...(known.enteredAt === undefined ? {} : { enteredAt: known.enteredAt }),
           marksAt: known.at,
         });
       } catch (error) {

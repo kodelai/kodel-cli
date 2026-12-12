@@ -49,6 +49,8 @@ export interface HumanRun {
   gateResults(node: string): Promise<{ csv: string; count: number } | undefined>;
   /** The attachments the run keeps, on a host that keeps them (T-45). */
   gateAttachments?(node: string): Promise<GateAttachments>;
+  /** The commit the run's worktree is at; none without a repository or a commit. */
+  head?(): Promise<string | undefined>;
   decideHuman(
     node: string,
     decision: "approved" | "rejected",
@@ -56,6 +58,11 @@ export interface HumanRun {
     byAgent?: AgentDecision,
     /** The attachments the person was shown: compared under the run's lock with the write. */
     seen?: { attachments: string | undefined },
+    source?: undefined,
+    /** What an approval does with the comments recorded at the step; needed when there are some. */
+    comments?: "carry" | "drop",
+    /** The commit the run was at when the dialog was shown; an approval keeps it for a `merge` that names the step. */
+    head?: string,
   ): Promise<Decision>;
   /** `node`: which paused branch, when more than one is paused. */
   resume(node?: string): Promise<Decision & { warning?: string }>;
@@ -69,6 +76,14 @@ export interface HumanRun {
   }): Promise<Decision>;
   discardProposal(): Promise<boolean>;
   restoreFile(hash?: string): Promise<{ path: string; hash: string }>;
+  /** The answer to the open question of a step (TASK-F8Y4). */
+  answerQuestion(input: {
+    node: string;
+    question: string;
+    reply?: string;
+    answers: { question: string; option?: string; other?: string }[];
+    byAgent?: AgentDecision;
+  }): Promise<Decision>;
 }
 
 /**
@@ -445,6 +460,18 @@ function boundedComments(comments: { csv: string; count: number }): {
   };
 }
 
+/** The run's commit, or that it could not be read; a run whose host keeps no heads has none. */
+async function readRunHead(
+  run: HumanRun,
+): Promise<{ ok: true; head: string | undefined } | { ok: false }> {
+  if (!run.head) return { ok: true, head: undefined };
+  try {
+    return { ok: true, head: await run.head() };
+  } catch {
+    return { ok: false };
+  }
+}
+
 export async function blockingChange(run: HumanRun, state: RunState): Promise<boolean> {
   const found = await run.pendingChange(state).catch(() => undefined);
   return found?.info.blocking === true;
@@ -462,6 +489,7 @@ async function gateQuestion(
   const found = await run.changesSinceGate(node);
   const comments = await run.gateResults(node);
   const attachments = await run.gateAttachments?.(node);
+  const shownHead = await readRunHead(run);
   const unverified = found.kind === "unavailable";
   const properties: Schema["properties"] = {
     decision: {
@@ -477,6 +505,17 @@ async function gateQuestion(
         : "Reason (needed to reject)",
       maxLength: 2000,
     },
+    // An approval says what becomes of the comments: nothing chooses for the person.
+    ...(comments
+      ? {
+          comments: {
+            type: "string",
+            title: "When approving: the comments recorded at this step",
+            enum: ["carry", "drop"],
+            enumNames: ["Send them to the agent of the next step", "Delete them"],
+          },
+        }
+      : {}),
     ...(unverified
       ? {
           confirm_unverified: {
@@ -500,7 +539,7 @@ async function gateQuestion(
           gateChangesText(found),
           gateAttachmentsText(attachments, runId),
           comments
-            ? `${gateCommentsText(boundedComments(comments))}\n(The agent recorded these in your name: its wording.)`
+            ? `${gateCommentsText(boundedComments(comments), "either")}\n(The agent recorded these in your name: its wording.)`
             : undefined,
           NOT_THE_AGENT,
         ]
@@ -519,6 +558,14 @@ async function gateQuestion(
       }
       if (decision === "reject" && reason === "" && !comments) {
         return { retry: "a rejection needs a reason." };
+      }
+      const choice = content["comments"];
+      if (decision === "approve" && comments && choice !== "carry" && choice !== "drop") {
+        return { retry: "say what becomes of the comments: sent to the next step, or deleted." };
+      }
+      // What an approval carries on or deletes is what was shown.
+      if (decision === "approve" && (await run.gateResults(node))?.csv !== comments?.csv) {
+        return stale("the comments recorded at the step changed while the dialog was open");
       }
       const again = await run.state();
       if (
@@ -555,6 +602,17 @@ async function gateQuestion(
           return stale("an attachment was written while the dialog was open");
         }
       }
+      // An approval is of the commit the run was at when the dialog was shown, kept for a `merge` that names
+      // the step; without it the merge refuses. Fail closed when it cannot be read or moved.
+      let head: string | undefined;
+      if (decision === "approve") {
+        const now = await readRunHead(run);
+        if (!shownHead.ok || !now.ok) return stale("the run's commit could not be read");
+        if (now.head !== shownHead.head) {
+          return stale("the run's commit moved while the dialog was open");
+        }
+        head = now.head;
+      }
       const done = await run.decideHuman(
         node,
         decision === "approve" ? "approved" : "rejected",
@@ -564,6 +622,11 @@ async function gateQuestion(
         decision === "approve" && run.gateAttachments
           ? { attachments: attachments?.fingerprint }
           : undefined,
+        undefined,
+        decision === "approve" && comments && (choice === "carry" || choice === "drop")
+          ? choice
+          : undefined,
+        head,
       );
       if (!done.ok) return refusedBy(done);
       return {

@@ -886,12 +886,11 @@ describe("vakc kodel monitor over a real project", () => {
     mkdirSync(environment.HOME);
     // A task an agent made waits for approval; a run cannot be read; a session record lies in the
     // folder of this checkout (whatever the reader makes of it, it must leave it as it is).
-    writeFileSync(
-      join(dataDir, "config.yaml"),
-      "worktree:\n  mode: off\ntasks:\n  enabled: true\n",
-    );
-    const tasks = await openTaskService({ storeRoot: dataDir });
-    await tasks?.service.adapter.create(
+    writeFileSync(join(dataDir, "config.yaml"), "worktree:\n  mode: off\n");
+    const tasks = await openTaskService({ storeRoot: dataDir, env: environment });
+    const local = tasks.service.sources[0];
+    if (local === undefined) throw new Error("no local source");
+    await local.adapter.create(
       { title: "made by an agent", created_by: "agent" },
       { signal: new AbortController().signal },
     );
@@ -903,7 +902,7 @@ describe("vakc kodel monitor over a real project", () => {
     );
     const sessions = sessionPlace({ base: stateDir, root: states.root }).dir;
     cpSync(
-      resolve(import.meta.dir, "../../../fixtures/session-formats/v1/worker-print-before-t47"),
+      resolve(import.meta.dir, "../../../fixtures/session-formats/v2/worker-print-before-t47"),
       join(sessions, "a_0loyw3v28_0000"),
       { recursive: true },
     );
@@ -933,7 +932,6 @@ describe("vakc kodel monitor over a real project", () => {
     expect(once.code).toBe(0);
     const summary = once.m.lines().find((line) => line.startsWith("waiting ")) ?? "";
     expect(summary).toContain(`gate ${states.runs.gate} approve#1`);
-    expect(summary).toContain(`gate ${states.runs.v1} approve#1`);
     expect(summary).toContain(`unreadable ${broken} cannot_read`);
     expect(summary).toContain("task_approval ");
     expect(await snapshotAll(tmp)).toEqual(before);

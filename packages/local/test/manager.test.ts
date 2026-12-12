@@ -125,10 +125,6 @@ describe("5m9d the inbox", () => {
         command: expect.stringContaining(`kodel gate approve|reject ${states.runs.gate}`),
       }),
     ]);
-    // The open run of format 1 is read through its codec like any other.
-    expect(of("gate", states.runs.v1)).toEqual([
-      expect.objectContaining({ node_slug: "approve", attempt: 1 }),
-    ]);
     expect(of("paused", states.runs.paused)).toEqual([
       expect.objectContaining({
         node_slug: "test",
@@ -239,11 +235,6 @@ describe("5m9d the inbox", () => {
     // One marked row, never a failed answer.
     expect(rows(states.runs.orphan).every((row) => row.kind === "unreadable")).toBe(true);
     expect(rows(states.runs.orphan).length).toBeLessThanOrEqual(1);
-    // The readable run is still answered.
-    expect(rows(states.runs.v1)).toEqual([expect.objectContaining({ kind: "gate" })]);
-
-    // The format-1 run was not touched by any of it.
-    expect(JSON.parse(await readFile(runFile(states.runs.v1, "state.json"), "utf8")).v).toBe(1);
   }, 30_000);
 });
 
@@ -418,7 +409,6 @@ describe("vakc the watch and the inbox over real runs", () => {
     const kindsOf = (runId: string) =>
       (inbox.waiting as Loose[]).filter((i) => i.run_id === runId).map((i) => i.kind);
     expect(kindsOf(states.runs.gate)).toEqual(["gate"]);
-    expect(kindsOf(states.runs.v1)).toEqual(["gate"]);
     expect(kindsOf(states.runs.change)).toEqual(["unreadable"]);
     expect(kindsOf(states.runs.fork)).toEqual(["worker_gone"]);
     expect((inbox.waiting as Loose[]).map((i) => i.kind)).toContain("task_approval");
@@ -441,7 +431,6 @@ describe("vakc the watch and the inbox over real runs", () => {
     );
 
     expect(await snapshotAll(tmp)).toEqual(before);
-    expect(JSON.parse(await readFile(runFile(states.runs.v1, "state.json"), "utf8")).v).toBe(1);
   }, 60_000);
 });
 
@@ -482,10 +471,6 @@ describe("5m9d reading changes nothing", () => {
     // The orphaned work was not taken over, the claim not renewed, the format-1 run still format 1.
     const orphan = await (await host.open(states.runs.orphan))?.state();
     expect(orphan?.active[0]).toMatchObject({ node: "slow", phase: "engine", owner: "ghost:1" });
-    const v1 = JSON.parse(
-      await readFile(join(states.root, ".kodel", "runs", states.runs.v1, "state.json"), "utf8"),
-    );
-    expect(v1.v).toBe(1);
 
     // The run report names what the history knows, and the changes say why when they cannot be told.
     const report = await call(reads, "manager_run_report", { run_id: states.runs.gate });
@@ -544,7 +529,7 @@ describe("tne3n the inbox after a cancel", () => {
   test("tne3n_inbox_does_not_list_a_canceled_run_as_waiting", async () => {
     const host = states.reader({ runTaskLink: askLink });
     const reads = createManagerReads({ host, tasks });
-    const ids = [states.runs.gate, states.runs.paused, states.runs.change, states.runs.v1];
+    const ids = [states.runs.gate, states.runs.paused, states.runs.change];
     const before = (await call(reads, "manager_inbox")).waiting as Loose[];
     // Each of them waits for a person before the cancel.
     for (const id of ids) expect(before.some((i) => i.run_id === id)).toBe(true);

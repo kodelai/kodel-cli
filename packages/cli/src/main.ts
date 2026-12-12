@@ -1,6 +1,13 @@
 import { createInterface } from "node:readline/promises";
 import type { Choice } from "./init";
 
+// A kodel an agent runs (its MCP server, a hook) redacts the secrets the agent's project gave it (TASK-PSBC): the
+// node names them in KODEL_SECRET_NAMES, and the values are in this process's own environment.
+if (process.env.KODEL_SECRET_NAMES) {
+  const { setKnownSecrets } = await import("@kodel-ai/pipeline-core");
+  setKnownSecrets(process.env.KODEL_SECRET_NAMES.split(",").map((n) => process.env[n] ?? ""));
+}
+
 // `kodel hook` runs on every event of an agent: it must not wait for the rest of the CLI to load.
 if (process.argv[2] === "hook") {
   const { runHookEntry } = await import("./hook-main");
@@ -19,6 +26,8 @@ if (process.argv[2] === "hook") {
     await holderMain({
       loadPty: async () => (await import("./pty-loader")).loadPty(),
       engines: sdkEngineAdapters(),
+      // The worker's MCP server, served by the holder outside the engine's sandbox (TASK-M4CA).
+      mcpBridge: async (input) => (await import("./mcp-bridge")).startMcpBridge(input),
     }),
   );
 } else if (process.argv[2] === "ws-check") {
@@ -82,6 +91,15 @@ async function select(question: string, choices: Choice[]): Promise<string[]> {
   }
 }
 
+async function readLine(question: string): Promise<string> {
+  const lines = createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    return await lines.question(question);
+  } finally {
+    lines.close();
+  }
+}
+
 async function runKodel() {
   const { runCli } = await import("./cli");
   const { insideSessionOf, resolveBase } = await import("@kodel-ai/local");
@@ -100,6 +118,7 @@ async function runKodel() {
     outIsTerminal: process.stdout.isTTY === true,
     confirm,
     select,
+    readLine,
     environment: process.env,
     // Asked only by a person's command, so a read of the process table costs the other commands nothing.
     insideSession: () => {
@@ -114,6 +133,16 @@ async function runKodel() {
       for await (const chunk of process.stdin) chunks.push(chunk as Buffer);
       return Buffer.concat(chunks).toString("utf8");
     },
+    ...(process.stdin.isTTY === true
+      ? {
+          readSecretLine: async (question: string) =>
+            (await import("./secret-prompt")).readHiddenLine(
+              process.stdin,
+              process.stderr,
+              question,
+            ),
+        }
+      : {}),
   });
   // Not `process.exit(code)` at once: on a pipe that would drop the end of what the command wrote.
   const { exitWhenFlushed } = await import("./exit");

@@ -319,7 +319,9 @@ describe("t3bk2 the report with many copies", () => {
     const journal = [...first.journal];
     for (let i = 0; i < MAX_AGENT_LOG_TICKS; i++) {
       journal.push({
-        v: 2,
+        v: 3,
+        id: "00000000-0000-7000-8000-000000000000",
+        epoch: 1,
         seq: journal.length + 1,
         ts: 1_000 + i * 10_000,
         event: "agent_log_saved",
@@ -586,12 +588,19 @@ describe("t41 a consumer that has to know every event", () => {
     task_note: true,
     worker_note: true,
     agent_stopped: true,
+    manager_command: true,
+    repo_added: true,
+    repo_requested: true,
     engine_start_pending: true,
     engine_session_started: true,
     engine_session_joined: true,
     work_unknown: true,
     engine_start_abandoned: true,
     attachment_written: true,
+    stop_after_step: true,
+    task_linked: true,
+    question_asked: true,
+    question_answered: true,
   } satisfies Record<RunEvent["type"], true>;
 
   test("t41_the_event_that_names_a_session_is_in_the_table_of_the_consumer", () => {
