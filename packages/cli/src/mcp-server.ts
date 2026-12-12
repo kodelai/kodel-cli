@@ -128,6 +128,9 @@ export function serverToolSet(input: {
       ...(input.agentDecisions?.pipelineChange === true
         ? [{ name: "pipeline_accept_change", readOnly: false }]
         : []),
+      ...(input.agentDecisions?.answerQuestion === true
+        ? [{ name: "pipeline_answer_question", readOnly: false }]
+        : []),
       // NE3N: a manager's only; a server with no role serves both roles and must not get it.
       ...(input.agentDecisions?.cancelRun === true && input.role === "manager"
         ? [{ name: "manager_cancel_run", readOnly: false }]

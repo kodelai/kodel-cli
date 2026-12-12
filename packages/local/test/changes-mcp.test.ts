@@ -59,6 +59,7 @@ test("t36tw_no_new_agent_tool_or_argument_and_agent_answers_do_not_leak_patch_da
     // The tools: the same as before patches, with the arguments the agent could already give.
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual([
+      "pipeline_ask",
       "pipeline_complete_step",
       "pipeline_docs",
       "pipeline_feedback",
@@ -79,6 +80,8 @@ test("t36tw_no_new_agent_tool_or_argument_and_agent_answers_do_not_leak_patch_da
       "claim_token",
       "node_slug",
       "outcome",
+      "recheck",
+      "replies",
       "run_id",
       "summary",
     ]);
