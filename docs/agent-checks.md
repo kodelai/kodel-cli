@@ -162,13 +162,15 @@ characters). A reply to a finding the last round did not have, or two replies to
 From `min_rounds` on, the author may say the reviewer need not look again: `recheck: false` on
 `pipeline_complete_step`. This is offered only where the step's `rounds.can_stop` is `true`. Then:
 
-- every failing finding of the last round (the rows the author was shown) needs a reply, else the hand-in is
-  refused with `FINDINGS_UNANSWERED`, which lists the missing ones;
-- a check with `author_can_stop: false` refuses the stop with `RECHECK_NOT_ALLOWED`;
-- before every check of the node judged in rounds has run its `min_rounds`, `recheck: false` changes nothing:
-  the reviewer runs.
+- the stop ends the rounds of each check that has run its `min_rounds` (at least one) and lets the author stop;
+  every other check of the step runs as usual: one that has not run its minimum yet, and one with
+  `author_can_stop: false`;
+- every failing finding of the last round of a check the stop ends needs a reply, else the hand-in is refused
+  with `FINDINGS_UNANSWERED`, which lists the missing ones;
+- a stop that would end no check, because every check that has run its minimum has `author_can_stop: false`,
+  is refused with `RECHECK_NOT_ALLOWED`; one before any minimum changes nothing: the reviewer runs.
 
-A stop skips the reviewer for that hand-in, and the journal says so (`check_round` with
+A stop skips the reviewer of each check it ends for that hand-in, and the journal says so (`check_round` with
 `stopped_by_author: true`). The findings the author rejected go to the person at the gate (below).
 
 ### The rounds run out

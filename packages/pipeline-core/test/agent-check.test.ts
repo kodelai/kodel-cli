@@ -560,3 +560,48 @@ describe("TASK-F8Y4 the report of rounds and questions", () => {
     });
   });
 });
+
+describe("TASK-F8Y4 stopping the rounds of one check of several", () => {
+  test("key_author_stop_ends_only_the_checks_that_allow_it", () => {
+    // Found on a real run: a second reviewer with author_can_stop: false, which had not run yet, made the
+    // author's stop of the first one count for nothing, though the step said can_stop: true.
+    const second = `
+      - kind: agent
+        prompt: Review the docs.
+        author_can_stop: false
+        max_rounds: 2
+        columns:
+          severity: { enum: [blocker, minor] }
+          description: text
+        fail_when: { severity: [blocker] }`;
+    const spec = pipeline("", `\n        max_rounds: 3${second}`);
+    const replies = [
+      {
+        check: "impl/agent#1",
+        finding: "F-1",
+        status: "rejected" as const,
+        reason: "the task forbids it",
+      },
+      {
+        check: "impl/agent#1",
+        finding: "F-2",
+        status: "rejected" as const,
+        reason: "the task forbids it",
+      },
+    ];
+    const h = host(
+      spec,
+      (_round, attempt) => (attempt === 1 ? fail1 : pass),
+      (attempt) => (attempt === 2 ? { recheck: false, replies } : {}),
+    );
+    h.send(START);
+    expect(h.state.nodes.impl?.status).toBe("passed");
+    expect(
+      rounds(h.journal).map((j) => [j.check_id, j.round, j.stopped_by_author === true, j.passed]),
+    ).toEqual([
+      ["impl/agent#1", 1, false, false],
+      ["impl/agent#1", 1, true, undefined],
+      ["impl/agent#2", 1, false, true],
+    ]);
+  });
+});

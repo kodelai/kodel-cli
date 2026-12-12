@@ -2681,7 +2681,7 @@ class Machine {
           delete this.run(event.node).declared;
         }
         const replies = this.repliesOf(node, event);
-        if (event.recheck === false && this.authorStops(node)) visit.recheck = false;
+        if (event.recheck === false && this.authorStops(node).size > 0) visit.recheck = false;
         else delete visit.recheck;
         delete visit.answered;
         this.log("agent_completed", {
@@ -3664,33 +3664,32 @@ class Machine {
     });
   }
 
-  /** Whether the author's `recheck: false` may stop the rounds of every check that is judged in them. */
-  private authorStops(node: NodeSpec): boolean {
+  /**
+   * The checks whose rounds the author's `recheck: false` stops: each check judged in rounds that has run its
+   * `min_rounds` (at least one) and lets the author stop (`author_can_stop`), as `rounds.can_stop` told the
+   * author. The other checks of the step run as usual. A stop that would stop nothing, because every check that
+   * has run its minimum forbids it, is refused (`RECHECK_NOT_ALLOWED`); one before the minimum is ignored.
+   */
+  private authorStops(node: NodeSpec): Set<string> {
     const run = this.run(node.slug);
-    let any = false;
+    const stoppable = new Set<string>();
+    const forbidding: string[] = [];
     node.checks.forEach((check, i) => {
       const rounds = roundsOf(this.registry, check);
       if (rounds === undefined) return;
-      any = true;
       const id = checkIdOf(node, i) ?? `${node.slug}/${check.kind}#${i + 1}`;
       const done = run.checkRounds?.[id] ?? 0;
-      if (done < rounds.min) return;
-      if (!rounds.authorCanStop) {
-        throw fail(
-          "RECHECK_NOT_ALLOWED",
-          `the check ${id} does not let the author stop its rounds (author_can_stop: false); hand in without recheck`,
-        );
-      }
+      if (done === 0 || done < rounds.min) return;
+      if (rounds.authorCanStop) stoppable.add(id);
+      else forbidding.push(id);
     });
-    if (!any) return false;
-    // Before `min_rounds` the reviewer runs whatever the author says; the stop counts only once every
-    // check judged in rounds has run its minimum.
-    return node.checks.every((check, i) => {
-      const rounds = roundsOf(this.registry, check);
-      if (rounds === undefined) return true;
-      const id = checkIdOf(node, i) ?? `${node.slug}/${check.kind}#${i + 1}`;
-      return (run.checkRounds?.[id] ?? 0) >= rounds.min;
-    });
+    if (stoppable.size === 0 && forbidding.length > 0) {
+      throw fail(
+        "RECHECK_NOT_ALLOWED",
+        `the check ${forbidding.join(", ")} does not let the author stop its rounds (author_can_stop: false); hand in without recheck`,
+      );
+    }
+    return stoppable;
   }
 
   /**
@@ -3747,10 +3746,14 @@ class Machine {
         ...(reason.length === 0 ? {} : { reason: reason.slice(0, MAX_REPLY_REASON) }),
       });
     }
-    if (event.recheck === false && this.authorStopsQuietly(node)) {
-      const missing = Object.entries(open).flatMap(([check, ids]) =>
-        ids.filter((id) => !seen.has(`${check}\u0000${id}`)).map((id) => `${check} ${id}`),
-      );
+    const stopped = event.recheck === false ? this.authorStopsQuietly(node) : new Set<string>();
+    if (stopped.size > 0) {
+      // Only the findings of the checks the stop ends need a reply; another check runs again anyway.
+      const missing = Object.entries(open)
+        .filter(([check]) => stopped.has(check))
+        .flatMap(([check, ids]) =>
+          ids.filter((id) => !seen.has(`${check}\u0000${id}`)).map((id) => `${check} ${id}`),
+        );
       if (missing.length > 0) {
         throw new KodelError(
           "FINDINGS_UNANSWERED",
@@ -3762,12 +3765,12 @@ class Machine {
     return kept;
   }
 
-  /** `authorStops` without its refusal: whether a stop would count, for the check of the replies. */
-  private authorStopsQuietly(node: NodeSpec): boolean {
+  /** `authorStops` without its refusal: the checks a stop would end, for the check of the replies. */
+  private authorStopsQuietly(node: NodeSpec): Set<string> {
     try {
       return this.authorStops(node);
     } catch {
-      return false;
+      return new Set();
     }
   }
 
