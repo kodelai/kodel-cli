@@ -614,7 +614,12 @@ export class LocalPipelineHost implements PipelineHost {
       ...process.env,
       ...(stateDir === undefined ? {} : { KODEL_STATE_DIR: stateDir }),
     });
-    return readWorkspaceRecord(base, id)?.repos.map((r) => r.clone_path);
+    try {
+      return readWorkspaceRecord(base, id)?.repos.map((r) => r.clone_path);
+    } catch {
+      // Not known to hold any: the request stays listed.
+      return undefined;
+    }
   }
 
   async pipelineProposals(): Promise<PipelineProposalRecord[]> {
