@@ -1823,6 +1823,20 @@ export interface PipelineProposalSummary {
   name: string;
   kind: "new" | "change";
   summary: string;
+  /** When it was proposed (ms). */
+  at?: number;
+  /** The hash an accept sends back (`POST …/proposals/{name}/accept`): a new one is a new text. */
+  hash?: string;
+}
+
+/**
+ * `event: pipeline_proposals` on `/v1/events`: the pipelines an agent proposed in a project (the manager too,
+ * `pipeline_propose_change`), sent when the list changes: a new one, another text under the same name (another
+ * `hash`), one accepted or dropped. The last list of each project is sent when a page connects.
+ */
+export interface PipelineProposalsEvent {
+  project: string;
+  proposals: { name: string; kind: "new" | "change"; hash: string; at: number }[];
 }
 
 export interface PipelinePlaceView {

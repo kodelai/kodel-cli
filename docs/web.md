@@ -534,7 +534,9 @@ The window gives each part 45 seconds and then says which one the node did not a
 
 `/v1/events` sends `event: runs` with `{"project", "sessions", "proposals"}` when a project's runs change, and
 `event: workers` with `{"project", "workers"}` when a session started by hand starts, ends or changes state (not when an
-agent prints), and `event: node` with the projects when they change. `/v1/inbox` lists what waits for a person in every project, each
+agent prints), `event: pipeline_proposals` with `{"project", "proposals": [{name, kind, hash, at}]}` when the pipelines
+an agent proposed change (a new one, another text under the same name, one accepted or dropped; `hash` is what an accept
+sends back), and `event: node` with the projects when they change; a page that connects gets the last of each. `/v1/inbox` lists what waits for a person in every project, each
 entry with its `project`. Every answer of a project goes through that project's redaction; a reason why a project
 cannot be served is the node's own words, redacted as well. No path adds or removes a device or a token: those are a
 person's commands at a terminal. A paired device may make a pairing code for another device (`POST /v1/pair/code`,

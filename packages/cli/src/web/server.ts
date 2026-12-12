@@ -168,6 +168,8 @@ export function startWebServer(options: WebServerOptions): WebServer {
    * moment), so `last_at` is left out of what is compared and a page reads the stream for the rest.
    */
   const lastWorkers = new Map<string, { key: string; text: string }>();
+  /** The proposed pipelines of each project, as last sent (`event: pipeline_proposals`). */
+  const lastProposals = new Map<string, string>();
   let lastNode: string | undefined;
   /** The last list of manager conversations the pages were sent, compared by what changes it for them (last word to 5 s). */
   let lastManagersKey: string | undefined;
@@ -236,6 +238,23 @@ export function startWebServer(options: WebServerOptions): WebServer {
         } catch {
           // A failed read is tried again at the next tick; the pages keep what they have.
         }
+        const pipelines = project.api.pipelines;
+        if (pipelines !== undefined) {
+          try {
+            const text = JSON.stringify(
+              redactAll(
+                { project: view.id, proposals: await pipelines.proposals() },
+                project.redact,
+              ),
+            );
+            if (text !== lastProposals.get(view.id)) {
+              lastProposals.set(view.id, text);
+              broadcast("pipeline_proposals", text);
+            }
+          } catch {
+            // The same: the next tick reads them again.
+          }
+        }
         const workers = project.api.workers;
         if (workers === undefined) continue;
         try {
@@ -255,6 +274,7 @@ export function startWebServer(options: WebServerOptions): WebServer {
       for (const id of [...last.keys()]) if (!listed.has(id)) last.delete(id);
       await pollManagers();
       for (const id of [...lastWorkers.keys()]) if (!listed.has(id)) lastWorkers.delete(id);
+      for (const id of [...lastProposals.keys()]) if (!listed.has(id)) lastProposals.delete(id);
     } catch {
       // The same: the next tick tries again.
     } finally {
@@ -337,6 +357,7 @@ export function startWebServer(options: WebServerOptions): WebServer {
     for (const text of last.values()) send(res, "runs", text);
     if (lastManagers !== undefined) send(res, "managers", lastManagers);
     for (const { text } of lastWorkers.values()) send(res, "workers", text);
+    for (const text of lastProposals.values()) send(res, "pipeline_proposals", text);
     if (source.projects().some((p) => !last.has(p.id)) || lastManagers === undefined) void poll();
   };
 
