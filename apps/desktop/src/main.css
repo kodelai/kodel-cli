@@ -338,8 +338,15 @@
 .ssh-check {
   display: flex;
   align-items: center;
+  justify-content: flex-start;
   gap: 8px;
   font-size: 13px;
+  text-align: left;
+}
+.ssh-check input {
+  flex: none;
+  width: auto;
+  margin: 0;
 }
 .ssh-steps {
   margin: 0;
