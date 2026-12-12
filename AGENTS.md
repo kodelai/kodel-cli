@@ -117,7 +117,8 @@ This repository adds these rules:
   and `.kodel/config.yaml` in a folder, register it, and change where its tasks are kept, which is the person's
   to decide. The calls of the node's own settings, of its sign-in to GitHub (`/v1/node/settings`,
   `/v1/node/github`, `/v1/node/github/connect|disconnect|repos`) and of the update of its own kodel
-  (`/v1/node/update`, `docs/daemon.md`, "Updating the node") are the person's in the same way: never make one, and so
+  (`/v1/node/update`, `docs/daemon.md`, "Updating the node") and of the manager's settings (`/v1/node/manager`, the
+  `manager:` block of the registry) are the person's in the same way: never make one, and so
   are the calls of a project's repositories (`/v1/projects/{id}/repositories…`, `docs/workspaces.md`) and of the
   node's voice providers and their keys (`/v1/node/voice…`, `docs/voice.md`); never read or write their files
   (`voice/` and `secrets/voice.json` in the state base) either.

@@ -11,7 +11,13 @@ import {
   managerAllowlist,
   managerDenylist,
 } from "../src/manager-claude";
-import { claudeManagerEngine, type NodeManagersDeps, withTestSleep } from "../src/manager-engines";
+import {
+  claudeManagerEngine,
+  createNodeManagers,
+  managerIdleStopMs,
+  type NodeManagersDeps,
+  withTestSleep,
+} from "../src/manager-engines";
 import { MANAGER_NODE_TOOL_NAMES } from "../src/manager-node-server";
 import type { ManagerService } from "../src/manager-service";
 
@@ -199,23 +205,80 @@ describe("jegn the claude manager (stage 4)", () => {
     expect(Object.keys(slow.env ?? {}).some((name) => name.startsWith("KODEL_"))).toBe(false);
   });
 
-  test("jegn_claude_manager_model_comes_from_the_manager_block_to_argv_and_sdk", async () => {
+  test("jegn_claude_manager_model_is_the_conversations_choice_in_argv_and_sdk", async () => {
     const ready = { ...claudeProfile, managerReady: true } as AgentProfile;
     const input = { prompt: "rules\n\nhi", personText: "hi", sessionId: UUID };
-    const none = await claudeManagerEngine(engineDeps({ profile: () => ready })).spec(input);
+    const engine = claudeManagerEngine(engineDeps({ profile: () => ready }));
+    const none = await engine.spec(input);
     expect(none.argv).not.toContain("--model");
     expect(none.sdk?.model).toBeUndefined();
-    const set = await claudeManagerEngine(
-      engineDeps({
-        profile: () => ready,
-        registry: async () => ({
-          projects: [],
-          manager: { engines: { claude: { model: "opus" } } },
-        }),
-      }),
-    ).spec(input);
+    const set = await engine.spec({ ...input, model: "opus", effort: "high" });
     expect(set.argv?.[(set.argv?.indexOf("--model") ?? -2) + 1]).toBe("opus");
     expect(set.sdk?.model).toBe("opus");
+    // the effort too, one value for both; the argv is read back with it
+    expect(set.argv?.[(set.argv?.indexOf("--effort") ?? -2) + 1]).toBe("high");
+    expect(set.sdk?.effort).toBe("high");
+  });
+});
+
+describe("mgro the person's settings reach a manager's session", () => {
+  const ready = { ...claudeProfile, managerReady: true } as AgentProfile;
+  const input = { prompt: "rules\n\nhi", personText: "hi", sessionId: UUID };
+  const deps = (over: Partial<NodeManagersDeps> = {}): NodeManagersDeps => ({
+    base: "/state",
+    environment: { PATH: "/usr/bin", HOME: "/h" },
+    self: { exec: "/bin/kodel", args: ["/x/kodel.js"] },
+    sessions: {} as never,
+    registry: async () => ({ projects: [] }),
+    exec: async () => ({ stdout: '{"loggedIn": true}', stderr: "", code: 0 }),
+    uuid: () => UUID,
+    profile: () => ready,
+    ...over,
+  });
+
+  test("mgro_sleep_and_wake_come_from_the_manager_block_and_the_environment_wins", async () => {
+    const none = await claudeManagerEngine(deps()).spec(input);
+    expect(none.sdk?.idle_stop_ms).toBe(15 * 60_000);
+    expect(none.sdk?.wake?.kind).toBe("children");
+    const set = await claudeManagerEngine(
+      deps({
+        registry: async () => ({ projects: [], manager: { idle_stop_s: 3600, wake: false } }),
+      }),
+    ).spec(input);
+    expect(set.sdk?.idle_stop_ms).toBe(3_600_000);
+    // the wake-up off: no watcher at all
+    expect(set.sdk?.wake).toBeUndefined();
+    const env = await claudeManagerEngine(
+      deps({
+        environment: { PATH: "/usr/bin", KODEL_SESSION_IDLE_STOP_S: "120" },
+        registry: async () => ({ projects: [], manager: { idle_stop_s: 3600 } }),
+      }),
+    ).spec(input);
+    expect(env.sdk?.idle_stop_ms).toBe(120_000);
+    expect(managerIdleStopMs({}, undefined)).toBe(15 * 60_000);
+  });
+
+  test("mgro_settings_are_read_and_saved_through_the_service", async () => {
+    let manager: { instructions?: string; idle_stop_s?: number; wake?: boolean } = {};
+    const changes: unknown[] = [];
+    const service = createNodeManagers(
+      deps({
+        base: await mkdtemp(join(tmpdir(), "kodel-mgs-")),
+        sessions: { list: async () => [] } as never,
+        registry: async () => ({ projects: [], manager }),
+        saveSettings: async (change) => {
+          changes.push(change);
+          manager = { instructions: change.instructions ?? "", wake: change.wake ?? true };
+        },
+      }),
+    );
+    expect(await service.settings?.()).toEqual({ instructions: "", idle_stop_s: 900, wake: true });
+    expect(await service.setSettings?.({ instructions: "Be brief.", wake: false })).toEqual({
+      instructions: "Be brief.",
+      idle_stop_s: 900,
+      wake: false,
+    });
+    expect(changes).toEqual([{ instructions: "Be brief.", wake: false }]);
   });
 });
 

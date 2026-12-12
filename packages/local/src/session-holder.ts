@@ -12,6 +12,7 @@ import { join } from "node:path";
 import {
   AGENT_ENGINE_PATTERN,
   AGENT_SESSION_PATTERN,
+  effortSchema,
   encodeRecord,
   IDLE_STOP_LIMITS,
   MAX_SESSION_TIMEOUT_MS,
@@ -63,6 +64,8 @@ const holderInputSchema = z.object({
       engine: z.string().regex(AGENT_ENGINE_PATTERN),
       permissions: z.enum(["dontAsk", "auto"]),
       model: z.string().min(1).max(256).optional(),
+      effort: effortSchema.optional(),
+      readOnly: z.literal(true).optional(),
       prompt: z.string(),
       /** What the person said in the first turn, when the prompt holds more (a manager's rules and recap). */
       personText: z.string().optional(),

@@ -35,6 +35,7 @@ import {
   createFrameDecoder,
   decodeEvents,
   decodeRecord,
+  type Effort,
   EVENTS_LOG_LIMIT,
   encodeBye,
   encodeEventFrame,
@@ -49,11 +50,13 @@ import {
   FRAME,
   type Frame,
   isFeedEvent,
+  type ModelChoice,
   type NativeLaunch,
   type ProcessSandbox,
   parseCardNote,
   parseHello,
   parseSend,
+  parseSetEffort,
   parseSetModel,
   parseUiShow,
   type RedactRule,
@@ -129,6 +132,9 @@ export interface EngineStart {
   env: Record<string, string>;
   permissions: SdkPermissions;
   model?: string;
+  effort?: Effort;
+  /** The engine may write nothing: its own sandbox, where it has one, is read-only on every turn. */
+  readOnly?: true;
   /** A new conversation with this id, or one to continue. */
   session?: string;
   resume?: string;
@@ -182,7 +188,7 @@ export interface EngineReady {
   /** Only for showing (D-8). */
   engineVersion?: string;
   /** The models a person may switch to (an engine that declares `setModel` and names them). */
-  models?: { id: string; label: string; description?: string }[];
+  models?: ModelChoice[];
 }
 
 export interface EngineSession {
@@ -207,6 +213,8 @@ export interface EngineSession {
   nativeAttach?(): { argv: string[]; env: Record<string, string> } | undefined;
   /** The model of the turns from the next one on (only where the adapter declares `setModel`). */
   setModel?(model: string): void;
+  /** The effort of the turns from the next one on (only where the adapter declares `setEffort`). */
+  setEffort?(effort: Effort): void;
   /** Asks the engine to end (it closes its input, say). The holder signals the group after a grace. */
   end(): void;
 }
@@ -465,6 +473,8 @@ export interface SdkServerOptions {
   interrupt(): void;
   /** A person's choice of model (`SET_MODEL`). */
   setModel?(model: string): void;
+  /** A person's choice of effort (`SET_EFFORT`). */
+  setEffort?(effort: Effort): void;
   /** How a person's own program of the engine joins the session (`NATIVE_ASK`), or why not. */
   native?(): NativeLaunch;
   /**
@@ -608,6 +618,15 @@ export class SdkServer {
           return;
         }
         this.options.setModel?.(model);
+        return;
+      }
+      case FRAME.SET_EFFORT: {
+        const effort = parseSetEffort(frame.payload);
+        if (effort === undefined) {
+          this.drop(client, { reason: "protocol", text: "the effort cannot be read" });
+          return;
+        }
+        this.options.setEffort?.(effort);
         return;
       }
       case FRAME.NATIVE_ASK: {
@@ -1114,6 +1133,7 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
       status: event.status,
       ...(event.cost !== undefined ? { cost: event.cost } : {}),
       ...(event.tokens !== undefined ? { tokens: event.tokens } : {}),
+      ...(event.context !== undefined ? { context: event.context } : {}),
     });
     out({ ...head(), type: "session.status", status: event.status === "error" ? "error" : "idle" });
     if (over) return;
@@ -1286,6 +1306,16 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
         return; // the engine is going
       }
       out({ ...head(), type: "session.model", model: label(model) });
+    },
+    setEffort: (effort) => {
+      if (over || engine === undefined || !adapter.capabilities.setEffort) return;
+      if (engine.setEffort === undefined) return;
+      try {
+        engine.setEffort(effort);
+      } catch {
+        return; // the engine is going
+      }
+      out({ ...head(), type: "session.effort", effort });
     },
   });
 
@@ -1579,6 +1609,8 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
           env: input.env,
           permissions: sdk.permissions,
           ...(sdk.model !== undefined ? { model: sdk.model } : {}),
+          ...(sdk.effort !== undefined ? { effort: sdk.effort } : {}),
+          ...(sdk.readOnly === true ? { readOnly: true as const } : {}),
           ...(sdk.session !== undefined ? { session: sdk.session } : {}),
           ...(sdk.resume !== undefined ? { resume: sdk.resume } : {}),
           dir: input.dir,
@@ -1675,6 +1707,7 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
           nativeId: label(ready.nativeId),
           permissions: sdk.permissions,
           ...(sdk.model !== undefined ? { model: label(sdk.model) } : {}),
+          ...(sdk.effort !== undefined ? { effort: sdk.effort } : {}),
           ...(ready.engineVersion !== undefined
             ? { engineVersion: label(ready.engineVersion) }
             : {}),
@@ -1685,6 +1718,8 @@ export async function runSdkHolder(context: SdkHolderContext): Promise<number> {
                   id: label(m.id),
                   label: label(m.label),
                   ...(m.description === undefined ? {} : { description: label(m.description) }),
+                  ...(m.efforts === undefined ? {} : { efforts: m.efforts }),
+                  ...(m.default === undefined ? {} : { default: m.default }),
                 })),
               }
             : {}),

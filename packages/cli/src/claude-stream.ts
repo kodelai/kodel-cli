@@ -6,7 +6,13 @@
  * the agent wrote goes through the redaction rules and `plain` before it is a line, and the screen
  * neutralizes it once more when it draws.
  */
-import { type RedactRule, redactText } from "@kodel-ai/pipeline-core";
+import {
+  EFFORTS,
+  type Effort,
+  type ModelChoice,
+  type RedactRule,
+  redactText,
+} from "@kodel-ai/pipeline-core";
 import { plain } from "./plain";
 
 /** How many digest lines the card shows. */
@@ -85,6 +91,8 @@ export type ClaudeItem =
       durationMs?: number;
       costUsd?: number;
       tokens?: ClaudeTokens;
+      /** How full the context is after the turn: its last call's tokens, and the model's window. */
+      context?: { used: number; window?: number };
       denials: ClaudeDenial[];
     }
   | { kind: "limits"; limits: ClaudeLimit[] }
@@ -96,8 +104,8 @@ export type ClaudeItem =
       requestId?: string;
       ok: boolean;
       version?: string;
-      /** The models `initialize` names (`value`, `displayName`, `description`), at most 64. */
-      models?: { id: string; label: string; description?: string }[];
+      /** The models `initialize` names (`value`, `displayName`, `description`, the effort levels), at most 64. */
+      models?: ModelChoice[];
     }
   /** Work claude left running in the background (a subagent, a command), and its end; `ambient` work is left out. */
   | { kind: "task"; task: string; taskKind: string; description?: string }
@@ -162,6 +170,40 @@ function tokensOf(usage: unknown): ClaudeTokens | undefined {
     ...(read === undefined ? {} : { cache_read: read }),
     ...(write === undefined ? {} : { cache_write: write }),
   };
+}
+
+/**
+ * How full the context is after a turn: the last of the turn's calls to the model (`usage.iterations`), all it read
+ * and wrote, and the window of the model that did the most of the turn (`modelUsage`, where a title's small model may
+ * appear beside it). Nothing when claude did not say the calls.
+ */
+function contextOf(usage: unknown, models: unknown): { used: number; window?: number } | undefined {
+  if (!isObject(usage) || !Array.isArray(usage.iterations)) return undefined;
+  const last = usage.iterations.at(-1);
+  if (!isObject(last)) return undefined;
+  const used = [
+    last.input_tokens,
+    last.cache_read_input_tokens,
+    last.cache_creation_input_tokens,
+    last.output_tokens,
+  ].reduce<number>((sum, n) => sum + (amount(n) ?? 0), 0);
+  let window: number | undefined;
+  let most = -1;
+  if (isObject(models)) {
+    for (const entry of Object.values(models)) {
+      if (!isObject(entry)) continue;
+      const size = amount(entry.contextWindow);
+      const read =
+        (amount(entry.inputTokens) ?? 0) +
+        (amount(entry.cacheReadInputTokens) ?? 0) +
+        (amount(entry.cacheCreationInputTokens) ?? 0);
+      if (size !== undefined && size > 0 && read > most) {
+        most = read;
+        window = Math.round(size);
+      }
+    }
+  }
+  return { used: Math.round(used), ...(window === undefined ? {} : { window }) };
 }
 
 /** One window: said only when its use is known (a refusal is all of it). */
@@ -279,6 +321,7 @@ export function parseClaudeEvent(event: Record<string, unknown>): ClaudeItem {
       const durationMs = amount(event.duration_ms);
       const costUsd = amount(event.total_cost_usd);
       const tokens = tokensOf(event.usage);
+      const context = contextOf(event.usage, event.modelUsage);
       return {
         kind: "result",
         isError: event.is_error === true,
@@ -288,6 +331,7 @@ export function parseClaudeEvent(event: Record<string, unknown>): ClaudeItem {
         ...(durationMs === undefined ? {} : { durationMs }),
         ...(costUsd === undefined ? {} : { costUsd }),
         ...(tokens === undefined ? {} : { tokens }),
+        ...(context === undefined ? {} : { context }),
         denials: denialsOf(event.permission_denials),
       };
     }
@@ -476,23 +520,58 @@ export function digest(tail: string, options: DigestOptions = {}): string[] {
   return out;
 }
 
-/** The models of claude's answer to `initialize`: each with a string `value`; its name and its line when it has them. */
-export function claudeModelsOf(
-  raw: unknown[],
-): { id: string; label: string; description?: string }[] {
-  const out: { id: string; label: string; description?: string }[] = [];
+/**
+ * The models of claude's answer to `initialize`: each with a string `value`; its name, its line and the effort levels it
+ * takes when it has them. claude's own `default` entry ("Default (recommended)") is not a model a person can read: the
+ * entry it resolves to is marked as the default instead, and it is kept, named by that model, only when none is listed.
+ */
+export function claudeModelsOf(raw: unknown[]): ModelChoice[] {
+  const listed: { entry: ModelChoice; resolved?: string }[] = [];
+  let usual: { entry: ModelChoice; resolved?: string } | undefined;
   for (const item of raw.slice(0, 64)) {
     if (!isObject(item) || typeof item.value !== "string" || item.value === "") continue;
-    out.push({
-      id: item.value,
-      label:
-        typeof item.displayName === "string" && item.displayName !== ""
-          ? item.displayName
-          : item.value,
-      ...(typeof item.description === "string" && item.description !== ""
-        ? { description: item.description }
-        : {}),
-    });
+    // The levels it takes, those kodel knows, in kodel's order; a model that takes none says so with `supportsEffort`.
+    const levels: unknown[] =
+      item.supportsEffort === true && Array.isArray(item.supportedEffortLevels)
+        ? item.supportedEffortLevels
+        : [];
+    const efforts = EFFORTS.filter((e: Effort) => levels.includes(e));
+    const one = {
+      entry: {
+        id: item.value,
+        label:
+          typeof item.displayName === "string" && item.displayName !== ""
+            ? item.displayName
+            : item.value,
+        ...(typeof item.description === "string" && item.description !== ""
+          ? { description: item.description }
+          : {}),
+        ...(efforts.length === 0 ? {} : { efforts }),
+      },
+      ...(typeof item.resolvedModel === "string" ? { resolved: item.resolvedModel } : {}),
+    };
+    if (item.value === "default") usual ??= one;
+    else listed.push(one);
   }
-  return out;
+  const models = listed.map((one) => one.entry);
+  if (usual === undefined) return models;
+  const index =
+    usual.resolved === undefined ? -1 : listed.findIndex((one) => one.resolved === usual.resolved);
+  const found = models[index];
+  if (found !== undefined) {
+    models[index] = { ...found, default: true };
+    return models;
+  }
+  // named by the model it stands for ("Opus 5.5 · Best for…"), not by "Default (recommended)"
+  const [name = "", ...rest] = (usual.entry.description ?? "").split(" · ");
+  const { description: _, ...entry } = usual.entry;
+  return [
+    {
+      ...entry,
+      label: name !== "" ? name : (usual.resolved ?? entry.label),
+      ...(rest.length > 0 ? { description: rest.join(" · ") } : {}),
+      default: true,
+    },
+    ...models,
+  ];
 }

@@ -4690,6 +4690,26 @@ body:has(.ws) {
 .ws-picker-list button[aria-selected="true"] .ws-picker-lbl {
   font-weight: 600;
 }
+.ws-picker-find {
+  position: sticky;
+  top: -4px;
+  z-index: 1;
+  margin: -4px -4px 4px;
+  padding: 8px 12px;
+  border: 0;
+  border-bottom: 1px solid var(--ws-line-2, var(--line));
+  border-radius: 10px 10px 0 0;
+  background: var(--ws-bg, var(--band));
+  color: var(--ws-ink, var(--text));
+  font: inherit;
+  font-size: 13px;
+  outline: none;
+}
+.ws-picker-none {
+  padding: 6px 10px;
+  font-size: 12.5px;
+  color: var(--ws-muted, var(--muted));
+}
 .ws-picker-note {
   font-size: 11.5px;
   color: var(--ws-muted, var(--muted));
@@ -10039,4 +10059,179 @@ body:has(.ws.phone) {
   .ws-mcp-table .ws-mcp-chips {
     flex-wrap: wrap;
   }
+}
+
+/* Settings → Manager (manager-settings.tsx): the engines of the node, a row each, and the instructions. */
+.ws-mgs-engines {
+  display: grid;
+}
+.ws-mgs-engine {
+  display: grid;
+  grid-template-columns: 160px 1fr;
+  gap: 14px;
+  align-items: center;
+  padding: 10px 0;
+  border-top: 1px solid var(--ws-line);
+}
+.ws-mgs-engine:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+.ws-mgs-name {
+  display: grid;
+}
+.ws-mgs-name b {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ws-ink);
+}
+.ws-mgs-name small {
+  color: var(--ws-muted);
+  font-size: 12px;
+}
+.ws-mgs-facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  font-size: 13px;
+}
+.ws-mgs-why {
+  color: var(--ws-muted);
+}
+.ws-mgs-text {
+  width: 100%;
+  min-height: 84px;
+  resize: vertical;
+  font: inherit;
+  line-height: 1.5;
+}
+
+/* The engine, the model and the effort of a manager conversation, at the left of the bar under its field. */
+.ws-cbar-opts {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.ws-opt.ws-opt-chip .ws-picker-btn {
+  border-radius: 999px;
+  padding: 2px 10px;
+}
+.ws-engine-tag {
+  font-size: 12px;
+  font-weight: 600;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--ws-sunk);
+  color: var(--ws-ink);
+}
+
+/* How full a conversation is (usage-ring.tsx): one ring beside the message field, its details on a click. */
+.ws-ring-box {
+  position: relative;
+  display: inline-flex;
+}
+.ws-ring {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 0;
+  background: none;
+  padding: 2px 4px;
+  border-radius: 7px;
+  font-size: 12px;
+  color: var(--ws-muted);
+  cursor: pointer;
+}
+.ws-ring:hover {
+  background: var(--ws-sunk);
+}
+.ws-ring-bg {
+  stroke: var(--ws-line-2);
+}
+.ws-ring-fg {
+  stroke: var(--ws-faint);
+}
+.ws-ring.t-wait .ws-ring-fg {
+  stroke: var(--ws-wait);
+}
+.ws-ring.t-fail .ws-ring-fg {
+  stroke: var(--ws-fail);
+}
+.ws-ring.t-wait b {
+  color: var(--ws-wait);
+}
+.ws-ring.t-fail b {
+  color: var(--ws-fail);
+}
+.ws-ring-pop {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 8px);
+  z-index: 20;
+  width: 320px;
+  padding: 10px 12px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 10px;
+  background: var(--ws-bg);
+  box-shadow: 0 10px 30px rgba(20, 22, 30, 0.14);
+  font-size: 13px;
+  color: var(--ws-ink);
+}
+.ws-ring-h {
+  font-weight: 600;
+  margin: 2px 0 6px;
+}
+.ws-ring-h:not(:first-child) {
+  margin-top: 10px;
+}
+.ws-ring-row {
+  display: grid;
+  grid-template-columns: 84px 1fr auto;
+  gap: 8px;
+  align-items: center;
+  padding: 3px 0;
+}
+.ws-ring-bar {
+  position: relative;
+  height: 5px;
+  border-radius: 3px;
+  background: var(--ws-sunk);
+  overflow: hidden;
+}
+.ws-ring-bar i {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: 3px;
+  background: var(--ws-done);
+}
+.ws-ring-bar i.t-wait {
+  background: var(--ws-wait);
+}
+.ws-ring-bar i.t-fail {
+  background: var(--ws-fail);
+}
+.ws-ring-said {
+  color: var(--ws-muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.ws-ring-foot {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--ws-line);
+  color: var(--ws-muted);
+  font-size: 12px;
+}
+.ws-mgs-limit {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ws-muted);
+}
+.ws-mgs-limit .ws-ring-bar {
+  display: inline-block;
+  width: 46px;
 }

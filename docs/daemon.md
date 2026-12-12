@@ -76,20 +76,27 @@ again at every look, and the sandbox at every start.
 
 ### The `manager:` block
 
-An optional block says which model each engine uses for a manager conversation (below). `kodel project add|rm|serve`
-keep the block word for word (a wrong one too: it is yours):
+An optional block holds what the person set for the manager conversations of the node (below): the connectors granted
+to them (`docs/connectors.md`), the person's `instructions` every conversation is told (at most 8 KiB), `idle_stop_s`
+(how long an idle conversation keeps its process, 60 s to a week) and `wake` (`false` turns the wake-up off). Settings →
+Manager in the window writes the last three (`GET`/`POST /v1/node/manager`, a paired device's only, audited with the length of
+the instructions only). The engine, the model and the effort are not in it: they are chosen per conversation
+in the window, which keeps the last choice on the device. `kodel project add|rm|serve` keep the block word for word (a wrong one too:
+it is yours):
 
 ```yaml
 version: 3
 manager:
-  engines:
-    claude:   { model: opus }                          # optional; the engine's own default without it
-    opencode: { model: anthropic/claude-sonnet-5-5 }   # opencode needs it
+  connectors:
+    github: { tools: [issue_read] }
+  instructions: |
+    Answer in Russian. Start with what waits for me in etude.
+  idle_stop_s: 3600
 projects:
   - { id: etude, uuid: 0190a1b2-c3d4-7e5f-8a6b-1c2d3e4f5a6b, path: /home/me/code/etude }
 ```
 
-A mistake inside the block (an unknown key, a model that is not `[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}`) switches
+A mistake inside the block (an unknown key; `engines`, which an earlier build read, is named with what to do) switches
 only the managers off: the projects go on, and the reason is in `kodel daemon status`
 and in the answer of `POST /v1/managers`. A build that reads only version 1 refuses a version-2 file with "upgrade
 kodel". A running node of such a build would stay on the last registry it read and ignore what you change, so the
@@ -105,15 +112,17 @@ engine's own protocol (`worker: sdk`, see `docs/engines.md`), that reads the tas
 node and acts in each with the rights of the manager of that project. The window starts, reads and continues them:
 
 ```
-GET  /v1/managers/engines          the engines a conversation can be started with: [{name, default?}]
+GET  /v1/managers/engines          every engine kodel can run a manager on, ready or not (below)
 GET  /v1/managers                  the conversations, finished ones too
-POST /v1/managers                  {text, refs?: [{project, task}], engine?}   start one
+POST /v1/managers                  {text, refs?: [{project, task}], engine?, model?, effort?}   start one
 GET  /v1/managers/{id}             one conversation
 GET  /v1/managers/{id}/events      server-sent events through every session of the conversation, id: <session>:<seq>
 POST /v1/managers/{id}/send        {text, refs?}   a message; it continues a conversation that is over
-POST /v1/managers/{id}/model       {model}   the model from the next turn on; kept for a continuation when none runs
+POST /v1/managers/{id}/options     {model?, effort?}   from the next turn on; kept for a continuation when none runs
 POST /v1/managers/{id}/interrupt   ends the turn that runs
 POST /v1/managers/{id}/stop        ends the conversation's session
+GET  /v1/node/manager              the person's settings of the conversations: {instructions, idle_stop_s, wake, ...}
+POST /v1/node/manager              {instructions?, idle_stop_s?: number | null, wake?}   a key left out stays
 GET  /v1/events                    also `event: managers` when the list changed
 ```
 
@@ -148,17 +157,33 @@ They are a paired device's only (a person's); an MCP token opens none of them. E
   with a recap of what was said (the person's and the manager's words, at most 24 KiB, as quoted history). Two
   messages at once make one new session. If the engine cannot run now (the program is gone, no sign-in, no model for
   opencode), `send` says `no_manager_engine` and the history stays readable.
-- **Engine and model.** The engine is chosen when a conversation starts (`engine`); the model can be changed at any
-  time (`/model`): a session that runs takes it from its next turn (claude: the `set_model` request of its protocol,
-  with the models its `initialize` names, which the feed's `session.started` lists), and a conversation that sleeps
-  takes it when it is continued. A continuation keeps the model the conversation ran with last. Only engines that
-  declare `setModel` can change it (claude in this build).
-- **Asleep when idle.** A conversation frees its process after 15 minutes without a turn (`KODEL_SESSION_IDLE_STOP_S`
-  in the node's environment changes it, at least 60 s): its holder ends the session (`exited`, code 0, no stop record),
+- **The engines.** `GET /v1/managers/engines` lists each engine kodel knows (claude, codex, opencode) as this node has
+  it: `ready` (a conversation can start on it) or `why` not, whether its program is `installed`, its `version` and
+  whether it is `signed_in` (`yes`, `no`, `unknown`), the `limits` of its subscription as a conversation on it said them
+  last (the account's windows, shared by every session of it), and the `models` it lists, each with the `efforts` it takes and
+  `default` on the one the engine starts with when it is given none. The models come from the newest `session.started`
+  of a conversation on that engine, else from asking the engine itself without a turn (claude: its manager's program,
+  with no server and no tool, answers `initialize` and is ended; no message is sent, no token spent). A list is kept a
+  day, or until the program's version changes; a failed ask is not repeated within a minute. `default` marks the first
+  ready engine, claude first: where a conversation starts when the window names none.
+- **Engine, model and effort.** The engine is chosen when a conversation starts (`engine`), and so may be its model
+  (`model`) and how hard it reasons (`effort`: `minimal`, `low`, `medium`, `high`, `xhigh` or `max`, as the model lists
+  them); none: the engine's own default. The window keeps the last choice on the device. The model and the effort can
+  be changed at any time (`/options`): a session that runs takes them from its next turn (claude: the `set_model`
+  request of its protocol, with the models its `initialize` names, which the feed's `session.started` lists, and
+  `apply_flag_settings` with `effortLevel` for the effort; the feed says `session.model`, `session.effort`), and a
+  conversation that sleeps takes them when it is continued. A continuation keeps what the conversation ran with last.
+  Only engines that declare `setModel` and `setEffort` can change them while they run (claude in this build).
+- **The person's instructions.** Every new session of a conversation is told `manager.instructions` after kodel's rules,
+  as the person's standing words (`<instructions>…</instructions>`): they say how to work, never give a right a project
+  did not (the tools check the project's rights whatever a text says).
+- **Asleep when idle.** A conversation frees its process after 15 minutes without a turn (`idle_stop_s` of the block
+  changes it; `KODEL_SESSION_IDLE_STOP_S` in the node's environment wins over both, at least 60 s): its holder ends the session (`exited`, code 0, no stop record),
   and the next message continues it as above. A conversation is kept while an agent it started still works (a run that
   goes on or waits at a gate or a pause, a session in a turn), since only its holder would wake it. The window has no
   stop button; `POST /v1/managers/{id}/stop` stays for a client that wants one.
-- **Wake-up.** The holder of a conversation looks at the agents it started every 10 s and, when a gate waits or a run
+- **Wake-up.** Unless the person turned it off (`wake: false`), the holder of a conversation looks at the agents it
+  started every 10 s and, when a gate waits or a run
   ended, or a session it opened by hand finished a turn and waits for a message (`session_waiting`) or ended
   (`session_ended`), gives the manager one fixed message (the kinds only, no text of the events or the session), at most
   once in 30 s and 20 in an hour, never during a turn, and writes a line to `web/audit.log`. Each turn end of a session

@@ -63,14 +63,18 @@ const request = (
 const fake = (over: Partial<ManagerService> = {}): { service: ManagerService; calls: string[] } => {
   const calls: string[] = [];
   const service: ManagerService = {
-    engines: async () => [{ name: "claude", default: true }],
+    engines: async () => [
+      { name: "claude", default: true, ready: true, installed: true, signed_in: "yes" },
+    ],
     list: async () => [view({ title: `token ${KEY}` })],
     get: async (id) => {
       if (id === "a_none") throw new ManagerError("not_found", "no conversation");
       return view();
     },
     start: async (input) => {
-      calls.push(`start ${input.text} ${input.engine ?? "-"} ${input.refs?.length ?? 0}`);
+      calls.push(
+        `start ${input.text} ${input.engine ?? "-"} ${input.model ?? "-"} ${input.refs?.length ?? 0}`,
+      );
       return view();
     },
     send: async (id, input) => {
@@ -79,6 +83,13 @@ const fake = (over: Partial<ManagerService> = {}): { service: ManagerService; ca
     },
     setModel: async (id, model) => {
       calls.push(`model ${id} ${model}`);
+    },
+    setEffort: async (id, effort) => {
+      calls.push(`effort ${id} ${effort}`);
+    },
+    setOptions: async (id, options) => {
+      if (options.model !== undefined) calls.push(`model ${id} ${options.model}`);
+      if (options.effort !== undefined) calls.push(`effort ${id} ${options.effort}`);
     },
     interrupt: async (id) => {
       calls.push(`interrupt ${id}`);
@@ -119,7 +130,10 @@ describe("jegn the managers API of the node (stage 4)", () => {
     const { handler, cookie, audit } = await node(service);
     const engines = await handler.handle(request("GET", "/v1/managers/engines", cookie));
     expect(engines.status).toBe(200);
-    expect(bodyOf(engines)).toEqual({ ok: true, engines: [{ name: "claude", default: true }] });
+    expect(bodyOf(engines)).toEqual({
+      ok: true,
+      engines: [{ name: "claude", default: true, ready: true, installed: true, signed_in: "yes" }],
+    });
     const list = bodyOf(await handler.handle(request("GET", "/v1/managers", cookie)));
     expect(list.ok).toBe(true);
     expect((list.managers as { title: string }[])[0]?.title).not.toContain(KEY);
@@ -127,6 +141,7 @@ describe("jegn the managers API of the node (stage 4)", () => {
       request("POST", "/v1/managers", cookie, {
         text: "hi",
         engine: "claude",
+        model: "opus",
         refs: [{ project: "p", task: "T-1" }],
       }),
     );
@@ -134,7 +149,7 @@ describe("jegn the managers API of the node (stage 4)", () => {
       ok: true,
       manager: { id: "a_0mxabcdef_x1y2", name: "km-1" },
     });
-    expect(calls).toContain("start hi claude 1");
+    expect(calls).toContain("start hi claude opus 1");
     expect(
       bodyOf(await handler.handle(request("GET", "/v1/managers/a_0mxabcdef_x1y2", cookie))),
     ).toMatchObject({
@@ -151,9 +166,71 @@ describe("jegn the managers API of the node (stage 4)", () => {
     expect(bodyOf(await handler.handle(request("POST", "/v1/managers/a_1/stop", cookie)))).toEqual({
       ok: true,
     });
+    // the options of the next turns: the model, the effort or both; nothing else
+    const both = request("POST", "/v1/managers/a_1/options", cookie, {
+      model: "opus",
+      effort: "high",
+    });
+    expect(bodyOf(await handler.handle(both))).toEqual({ ok: true });
+    expect(calls).toContain("model a_1 opus");
+    expect(calls).toContain("effort a_1 high");
+    expect(audit.some((line) => line.includes("set the model and effort of the manager a_1"))).toBe(
+      true,
+    );
+    for (const bad of [{}, { effort: "turbo" }, { model: "-x" }, { model: "opus", extra: 1 }]) {
+      const answer = await handler.handle(request("POST", "/v1/managers/a_1/options", cookie, bad));
+      expect([JSON.stringify(bad), answer.status]).toEqual([JSON.stringify(bad), 400]);
+    }
     // what the audit keeps is who and how long, never the words
     expect(audit.join("\n")).not.toContain("more");
     expect(audit.some((line) => line.includes("sent a message to the manager a_1"))).toBe(true);
+  });
+
+  test("mgro_node_manager_settings_are_read_and_saved_and_the_audit_keeps_no_word", async () => {
+    let saved = { instructions: "", idle_stop_s: 900, wake: true };
+    const { service } = fake({
+      settings: async () => saved,
+      setSettings: async (change) => {
+        saved = {
+          instructions: change.instructions ?? saved.instructions,
+          idle_stop_s: change.idle_stop_s ?? saved.idle_stop_s,
+          wake: change.wake ?? saved.wake,
+        };
+        return saved;
+      },
+    });
+    const { handler, cookie, audit } = await node(service);
+    expect(bodyOf(await handler.handle(request("GET", "/v1/node/manager", cookie)))).toEqual({
+      ok: true,
+      settings: saved,
+    });
+    const set = await handler.handle(
+      request("POST", "/v1/node/manager", cookie, {
+        instructions: "Answer in Russian, secret-word",
+        idle_stop_s: 3600,
+        wake: false,
+      }),
+    );
+    expect(bodyOf(set)).toEqual({
+      ok: true,
+      settings: { instructions: "Answer in Russian, secret-word", idle_stop_s: 3600, wake: false },
+    });
+    expect(audit.join("\n")).not.toContain("secret-word");
+    expect(audit.some((line) => /set the manager's instructions \(\d+ bytes\)/.test(line))).toBe(
+      true,
+    );
+    for (const bad of [
+      { idle_stop_s: 5 },
+      { wake: "no" },
+      { extra: 1 },
+      { instructions: "x".repeat(9000) },
+    ]) {
+      const answer = await handler.handle(request("POST", "/v1/node/manager", cookie, bad));
+      expect([JSON.stringify(bad).slice(0, 40), answer.status]).toEqual([
+        JSON.stringify(bad).slice(0, 40),
+        400,
+      ]);
+    }
   });
 
   test("jegn_managers_api_codes", async () => {

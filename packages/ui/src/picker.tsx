@@ -2,7 +2,8 @@
 /**
  * The one drop-down of the screens, in place of the system's `<select>`: a button that shows the value and a list
  * under it (above it, near the bottom of the window). The value is on the button as `data-value`, each choice is a
- * button of the list with its own `data-value`, so a test picks one as a person does: two clicks.
+ * button of the list with its own `data-value`, so a test picks one as a person does: two clicks. A long list may have
+ * a search field at its top: what is typed keeps the options whose name, value or note has it.
  */
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 
@@ -25,13 +26,18 @@ export function Picker(props: {
   disabled?: boolean;
   /** What the button says when no option has the value. */
   placeholder?: string;
+  /** A search field at the top of the list, focused when it opens; its placeholder. */
+  search?: string;
 }) {
   const [open, setOpen] = useState(false);
   const [up, setUp] = useState(false);
   const [active, setActive] = useState(0);
+  const [query, setQuery] = useState("");
   const box = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLDivElement>(null);
+  const field = useRef<HTMLInputElement>(null);
   const current = props.options.find((o) => o.value === props.value);
+  const shown = matching(props.options, query);
 
   useEffect(() => {
     if (!open) return;
@@ -53,14 +59,23 @@ export function Picker(props: {
       ?.scrollIntoView({ block: "nearest" });
   }, [open, active]);
 
+  useEffect(() => {
+    if (open) field.current?.focus();
+  }, [open]);
+
   const toggle = () => {
     if (props.disabled) return;
+    setQuery("");
     setActive(Math.max(0, props.options.indexOf(current as PickerOption)));
     setOpen(!open);
   };
   const choose = (value: string) => {
     setOpen(false);
     if (value !== props.value) props.onChange(value);
+  };
+  const find = (text: string) => {
+    setQuery(text);
+    setActive(0);
   };
   const onKey = (e: KeyboardEvent) => {
     if (props.disabled) return;
@@ -70,11 +85,12 @@ export function Picker(props: {
     } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
       if (!open) return toggle();
+      if (shown.length === 0) return;
       const step = e.key === "ArrowDown" ? 1 : -1;
-      setActive((a) => (a + step + props.options.length) % props.options.length);
-    } else if ((e.key === "Enter" || e.key === " ") && open) {
+      setActive((a) => (a + step + shown.length) % shown.length);
+    } else if ((e.key === "Enter" || (e.key === " " && e.target !== field.current)) && open) {
       e.preventDefault();
-      const o = props.options[active];
+      const o = shown[active];
       if (o) choose(o.value);
     }
   };
@@ -109,7 +125,23 @@ export function Picker(props: {
           ref={list}
           {...(props.id ? { id: `${props.id}-list` } : {})}
         >
-          {props.options.map((o, i) => (
+          {props.search === undefined ? null : (
+            <input
+              ref={field}
+              type="search"
+              class="ws-picker-find"
+              {...(props.id ? { id: `${props.id}-find` } : {})}
+              placeholder={props.search}
+              aria-label={props.search}
+              value={query}
+              onInput={(e) => find((e.target as HTMLInputElement).value)}
+              onKeyDown={onKey}
+            />
+          )}
+          {props.search !== undefined && shown.length === 0 ? (
+            <span class="ws-picker-none">Nothing found</span>
+          ) : null}
+          {shown.map((o, i) => (
             <button
               key={o.value}
               type="button"
@@ -129,4 +161,17 @@ export function Picker(props: {
       ) : null}
     </div>
   );
+}
+
+/** The options whose name, value or note has every word typed, in their order; all of them for nothing typed. */
+export function matching(options: PickerOption[], query: string): PickerOption[] {
+  const words = query
+    .toLowerCase()
+    .split(/\s+/)
+    .filter((w) => w !== "");
+  if (words.length === 0) return options;
+  return options.filter((o) => {
+    const text = `${o.label} ${o.value} ${o.note ?? ""}`.toLowerCase();
+    return words.every((w) => text.includes(w));
+  });
 }

@@ -359,7 +359,7 @@ describe("jegn the record of the node", () => {
 });
 
 describe("jegn the registry write guard of the manager block (stage 4)", () => {
-  const BLOCK = "version: 3\nmanager:\n  engines:\n    claude: { model: opus }\nprojects: []\n";
+  const BLOCK = "version: 3\nmanager:\n  connectors:\n    echo: { tools: [echo] }\nprojects: []\n";
   const writeBlock = async () => {
     await mkdir(base, { recursive: true });
     await writeFile(registryFile(base), BLOCK);

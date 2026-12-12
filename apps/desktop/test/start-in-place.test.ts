@@ -57,7 +57,9 @@ function fakeClient() {
     sessions: async () => ({ sessions: [], proposals: 0 }),
     inbox: async () => [],
     managers: async () => [],
-    managerEngines: async () => [{ name: "claude" }],
+    managerEngines: async () => [
+      { name: "claude", ready: true, installed: true, signed_in: "yes" as const },
+    ],
     workers: async () => [],
     tasks: async () => [],
     startManager: () =>

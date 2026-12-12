@@ -66,6 +66,8 @@ export const OPENCODE_ENGINE = "opencode";
 export const OPENCODE_CAPABILITIES: SdkCapabilities = sdkCapabilities({
   interrupt: true,
   steer: true,
+  // `POST /api/session/{id}/model`: the model of the next turns (`provider/model`)
+  setModel: true,
   nativeAttach: "live",
 });
 
@@ -517,6 +519,8 @@ export const opencodeProfile: AgentProfile = {
   signIn: OPENCODE_SIGN_IN,
   gaps: OPENCODE_GAPS,
   wait: "background",
+  // a manager's closure (`manager-opencode.ts`) and a real run of its scenario are recorded (docs/engines.md)
+  managerReady: true,
   workerArgv: opencodeWorkerArgv,
   sessionArgv: () => {
     throw new Error(
@@ -1461,6 +1465,11 @@ export class OpencodeSdkAdapter implements EngineAdapter {
       interrupt: () => {
         reader.interrupting();
         void http?.call("POST", `/api/session/${id}/interrupt`, {});
+      },
+      setModel: (next) => {
+        const chosen = opencodeModel(next);
+        if (chosen === undefined) return; // not provider/model: nothing to tell it
+        void http?.call("POST", `/api/session/${id}/model`, { model: chosen });
       },
       nativeAttach: () =>
         http === undefined || !readyNow

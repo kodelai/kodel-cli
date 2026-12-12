@@ -5,7 +5,9 @@
  */
 import type {
   DependencyRef,
+  Effort,
   ExecutorSource,
+  ModelChoice,
   SdkCapabilities,
   SessionState,
   TaskState,
@@ -619,6 +621,10 @@ export interface ManagerRef {
  * conversation, the state of the last), and what the history shows of it.
  */
 export interface ManagerView extends AgentView {
+  /** The model it runs with, or will continue with; none: the engine's own default. */
+  model?: string;
+  /** How hard it reasons, as the model. */
+  effort?: Effort;
   /** From the first message the person sent. */
   title: string;
   started_at: number;
@@ -626,10 +632,54 @@ export interface ManagerView extends AgentView {
   last_at: number;
 }
 
-/** An engine a manager conversation can be started with on this node (`GET /v1/managers/engines`). */
+/**
+ * An engine kodel can run a manager on, as this node has it (`GET /v1/managers/engines`): every one kodel knows, ready
+ * or not, with what the node knows of its program and the models it lists.
+ */
 export interface ManagerEngine {
   name: string;
+  /** The first one ready: where a conversation starts when the window names no engine. */
   default?: true;
+  /** A conversation can start on it now. */
+  ready: boolean;
+  /** Why it cannot, in kodel's words. */
+  why?: string;
+  /** Its program is on the node's PATH. */
+  installed: boolean;
+  /** Only for showing. */
+  version?: string;
+  signed_in: "yes" | "no" | "unknown";
+  /** It has no model of its own (opencode): a conversation on it names one. */
+  needs_model?: true;
+  /** The models it lists, with the efforts each takes and the one it starts with; absent until it said them. */
+  models?: ModelChoice[];
+  /** When it said them (ms). */
+  models_at?: number;
+  /** Its subscription's windows (0 to 1 used), as a session of it said them last: shared by the whole account. */
+  limits?: { name: string; used: number; resets_at?: number }[];
+  /** When they were said (ms). */
+  limits_at?: number;
+}
+
+/** What the person set for the manager conversations of the node (`GET /v1/node/manager`). */
+export interface ManagerSettingsView {
+  /** What every conversation is told after kodel's rules; `""`: none. */
+  instructions: string;
+  /** Seconds without a turn after which a conversation frees its process, as it is now. */
+  idle_stop_s: number;
+  /** The node's environment sets it (`KODEL_SESSION_IDLE_STOP_S`), whatever is saved here. */
+  idle_stop_from_env?: true;
+  /** Whether a conversation is woken when an agent it started needs the person. */
+  wake: boolean;
+  /** Why the `manager:` block of the registry is not used: nothing is saved until it is fixed. */
+  problem?: string;
+}
+
+/** A change of the manager's settings: a key left out stays; `idle_stop_s: null` goes back to the default. */
+export interface ManagerSettingsChange {
+  instructions?: string;
+  idle_stop_s?: number | null;
+  wake?: boolean;
 }
 
 // Questions about a run (the fork of the agent's session).

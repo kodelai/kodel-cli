@@ -223,7 +223,9 @@ pub const ROUTES: &[Route] = &[
     stream("/v1/managers/{manager}/events"),
     json("POST", "/v1/managers/{manager}/send"),
     json("POST", "/v1/managers/{manager}/interrupt"),
-    json("POST", "/v1/managers/{manager}/model"),
+    json("POST", "/v1/managers/{manager}/options"),
+    json("GET", "/v1/node/manager"),
+    json("POST", "/v1/node/manager"),
     json("POST", "/v1/managers/{manager}/stop"),
     // The voice of manager conversations (docs/voice.md): what was said with it, and the node's providers.
     json("GET", "/v1/managers/{manager}/voice/talks"),

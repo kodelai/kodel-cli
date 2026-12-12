@@ -23,6 +23,8 @@ import {
   DEFAULT_START_GRACE_MS,
   decodeEvents,
   deriveStatus,
+  EFFORTS,
+  type Effort,
   encodeCardNote,
   encodeHello,
   encodeInterrupt,
@@ -30,6 +32,7 @@ import {
   encodeRecord,
   encodeSdkHello,
   encodeSend,
+  encodeSetEffort,
   encodeSetModel,
   encodeUiShow,
   FIRST_EPOCH,
@@ -1066,6 +1069,24 @@ export class PipesSessionAdapter implements SessionAdapter {
       (answer, write) => {
         if (answer.type !== FRAME.WELCOME) return undefined;
         write(encodeSetModel(model));
+        return true;
+      },
+    );
+  }
+
+  /** The effort of the next turns of an sdk session that runs; the holder says it in the feed (`session.effort`). */
+  async setEffort(id: string, effort: Effort): Promise<void> {
+    if (!(EFFORTS as readonly string[]).includes(effort))
+      throw new SessionError("SPEC_INVALID", "that is not an effort");
+    this.sdkRecord(id);
+    await this.exchange(
+      id,
+      "sdk",
+      encodeSdkHello({ from: Number.MAX_SAFE_INTEGER }),
+      [],
+      (answer, write) => {
+        if (answer.type !== FRAME.WELCOME) return undefined;
+        write(encodeSetEffort(effort));
         return true;
       },
     );

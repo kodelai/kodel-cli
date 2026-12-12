@@ -55,7 +55,7 @@ describe("yx58 the node's manager and its connectors", () => {
       manager: { connectors: { echo: { tools: ["echo"] } } },
       projects: [],
     });
-    expect(registry.manager).toEqual({ engines: {}, connectors: { echo: { tools: ["echo"] } } });
+    expect(registry.manager).toEqual({ connectors: { echo: { tools: ["echo"] } } });
     expect(registry.managerProblem).toBeUndefined();
   });
 

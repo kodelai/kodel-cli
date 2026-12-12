@@ -7,6 +7,7 @@
  * but the node's own is about that one.
  */
 
+import type { Effort } from "@kodel-ai/pipeline-core";
 import type { RunFeedAnswer, RunFeedCursor } from "@kodel-ai/run-feed";
 import type {
   ActionAnswer,
@@ -42,6 +43,8 @@ import type {
   MachineReadinessView,
   ManagerEngine,
   ManagerRef,
+  ManagerSettingsChange,
+  ManagerSettingsView,
   ManagerView,
   McpAccessView,
   McpTokenRights,
@@ -930,20 +933,38 @@ export function createNodeClient(options: NodeClientOptions) {
         flow === undefined ? {} : { flow },
       ),
     // Manager sessions of the node (TASK-W6WY): node-level, like the inbox.
-    /** The engines a conversation can be started with; empty when this node has none (`startManager` says why). */
+    /** Every engine kodel can run a manager on, ready or not (`ready`, `why`); `startManager` takes a ready one. */
     managerEngines: () =>
       call<{ engines: ManagerEngine[] }>("GET", "/v1/managers/engines").then((r) => r.engines),
     managers: () =>
       call<{ managers: ManagerView[] }>("GET", "/v1/managers").then((r) => r.managers),
-    /** Starts a conversation with its first message; `refs` put tasks into its context, `engine` picks one of `managerEngines()`. */
-    startManager: (text: string, refs: ManagerRef[] = [], engine?: string) =>
+    /**
+     * Starts a conversation with its first message; `refs` put tasks into its context, `engine` picks a ready one of
+     * `managerEngines()`, `model` one of its models (none: the engine's own default).
+     */
+    startManager: (
+      text: string,
+      refs: ManagerRef[] = [],
+      engine?: string,
+      model?: string,
+      effort?: Effort,
+    ) =>
       call<{ manager: ManagerView }>("POST", "/v1/managers", {
         text,
         refs,
         ...(engine === undefined ? {} : { engine }),
+        ...(model === undefined ? {} : { model }),
+        ...(effort === undefined ? {} : { effort }),
       }).then((r) => r.manager),
     manager: (id: string) =>
       call<{ manager: ManagerView }>("GET", managerApi(id)).then((r) => r.manager),
+    /** The person's settings of the node's manager conversations. */
+    managerSettings: () =>
+      call<{ settings: ManagerSettingsView }>("GET", "/v1/node/manager").then((r) => r.settings),
+    setManagerSettings: (change: ManagerSettingsChange) =>
+      call<{ settings: ManagerSettingsView }>("POST", "/v1/node/manager", change).then(
+        (r) => r.settings,
+      ),
     /** As `agentEvents`: `agent` (the view), unnamed `SessionEvent`s and `end`; the feed runs through every session of the conversation. */
     managerEvents: (id: string, handlers: EventHandlers) =>
       events(`${managerApi(id)}/events`, handlers),
@@ -951,9 +972,12 @@ export function createNodeClient(options: NodeClientOptions) {
     managerSend: (id: string, text: string, refs: ManagerRef[] = []) =>
       call<{ ok: true }>("POST", `${managerApi(id)}/send`, { text, refs }),
     managerInterrupt: (id: string) => call<{ ok: true }>("POST", `${managerApi(id)}/interrupt`, {}),
-    /** The model of the conversation from its next turn on; one that sleeps takes it when it is continued. */
-    managerModel: (id: string, model: string) =>
-      call<{ ok: true }>("POST", `${managerApi(id)}/model`, { model }),
+    /**
+     * The model and the effort of the conversation from its next turn on (one or both); one that sleeps takes them when
+     * it is continued.
+     */
+    managerOptions: (id: string, options: { model?: string; effort?: Effort }) =>
+      call<{ ok: true }>("POST", `${managerApi(id)}/options`, options),
     managerStop: (id: string) => call<{ ok: true }>("POST", `${managerApi(id)}/stop`, {}),
     /** The run's agent of `worker: sdk`; `no_agent` (404) when it has none. */
     agentSession: (id: string) =>

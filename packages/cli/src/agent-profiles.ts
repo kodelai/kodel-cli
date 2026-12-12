@@ -12,7 +12,7 @@ import {
   type WorkerPermissions,
   type WorkerSettings,
 } from "@kodel-ai/local";
-import type { RedactRule } from "@kodel-ai/pipeline-core";
+import type { Effort, RedactRule } from "@kodel-ai/pipeline-core";
 import type { DigestOptions } from "./claude-stream";
 import {
   type AuthProbe,
@@ -59,6 +59,8 @@ export interface ProfileWorkerArgv {
   permissions?: WorkerPermissions;
   /** `model` of the config: only an sdk worker takes it. */
   model?: string;
+  /** How hard it reasons (a manager's conversation): only an sdk session takes it. */
+  effort?: Effort;
 }
 
 export interface ProfileSessionArgv {

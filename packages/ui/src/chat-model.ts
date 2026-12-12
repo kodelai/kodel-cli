@@ -4,7 +4,7 @@
  */
 
 import type { AgentView } from "@kodel-ai/node-client";
-import type { SessionEvent } from "@kodel-ai/pipeline-core";
+import type { Effort, ModelChoice, SdkCapabilities, SessionEvent } from "@kodel-ai/pipeline-core";
 
 export interface ChatControls {
   /** The "Interrupt" button: the engine can end a turn, and the page may write. */
@@ -69,11 +69,20 @@ export interface ChatState {
   /** The text the agent writes now, as the holder released it; replaced by the message when it is complete. */
   live?: { turn: number; text: string };
   working: boolean;
-  limits?: { name: string; used: number }[];
+  limits?: { name: string; used: number; resets_at?: number }[];
+  /** How full the context of the session is after its last turn, as the engine said it. */
+  context?: { used: number; window?: number };
   /** The models the engine offers to switch to, as its latest session said them. */
-  models?: { id: string; label: string; description?: string }[];
+  models?: ModelChoice[];
   /** The model of the next turns: a person's choice, else the one the session started with. */
   model?: string;
+  /** The effort of the next turns, as the model. */
+  effort?: Effort;
+  /**
+   * What the latest session can do, as it said when it started: the view the start answered with was read before the
+   * engine was up and says nothing yet.
+   */
+  capabilities?: SdkCapabilities;
 }
 
 export const EMPTY_CHAT: ChatState = { lines: [], working: false };
@@ -104,9 +113,13 @@ export function chatReduce(state: ChatState, e: SessionEvent): ChatState {
         ...state,
         ...(e.models === undefined ? {} : { models: e.models }),
         ...(e.model === undefined ? {} : { model: e.model }),
+        ...(e.effort === undefined ? {} : { effort: e.effort }),
+        capabilities: e.capabilities,
       };
     case "session.model":
       return { ...state, model: e.model };
+    case "session.effort":
+      return { ...state, effort: e.effort };
     case "session.status":
       return { ...state, working: e.status === "working" };
     case "turn.started":
@@ -219,6 +232,7 @@ export function chatReduce(state: ChatState, e: SessionEvent): ChatState {
       return {
         ...rest,
         working: false,
+        ...(e.context === undefined ? {} : { context: e.context }),
         lines: [
           ...state.lines,
           { key, kind: "turn" as const, text: `Turn ${e.status}${cost}`, ok: e.status === "ok" },
@@ -226,7 +240,14 @@ export function chatReduce(state: ChatState, e: SessionEvent): ChatState {
       };
     }
     case "usage.limits":
-      return { ...state, limits: e.windows.map((w) => ({ name: w.name, used: w.used })) };
+      return {
+        ...state,
+        limits: e.windows.map((w) => ({
+          name: w.name,
+          used: w.used,
+          ...(w.resets_at === undefined ? {} : { resets_at: w.resets_at }),
+        })),
+      };
     case "error":
       return add({ key, kind: "error", text: short(e.message, 1000) });
     case "log.truncated":
