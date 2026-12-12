@@ -110,6 +110,8 @@ export interface ReviewPromptInput {
   round: number;
   /** The patch of the step against the start of the run, relative to the copy. */
   changeFile?: string;
+  /** The run's text attachments (the plan), relative to the copy. */
+  attachmentFiles?: string[];
   /** With `carry_findings`, from round 2: the last round's findings, the author's replies and what changed since. */
   carried?: {
     findings: Record<string, unknown>[];
@@ -136,7 +138,10 @@ export function reviewPrompt(input: ReviewPromptInput): string {
       "read. Do not run the project's tests or builds." +
       (input.changeFile === undefined
         ? ""
-        : ` What the step changed since the run started is the patch ${input.changeFile}.`),
+        : ` What the step changed since the run started is the patch ${input.changeFile}.`) +
+      (input.attachmentFiles === undefined || input.attachmentFiles.length === 0
+        ? ""
+        : ` What the run keeps beside the code (the plan among it): ${input.attachmentFiles.join(", ")}.`),
   ];
   if (input.carried !== undefined) {
     parts.push(

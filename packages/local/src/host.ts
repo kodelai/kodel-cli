@@ -3850,6 +3850,15 @@ export class LocalRun {
       };
       const base = (await store.readSnapshots(this.runId)).run;
       const changeFile = base === undefined ? undefined : await patchOf(base, "change.patch");
+      // What the run keeps beside the code (the plan is an attachment, not a file of the tree): the latest
+      // version of each text attachment, next to the copy, so a reviewer of a plan sees the plan.
+      const attachmentFiles: string[] = [];
+      for (const info of await this.listAttachments().catch(() => [])) {
+        if (info.type !== "text") continue;
+        const read = await this.readAttachment({ name: info.name }).catch(() => undefined);
+        if (read?.content === undefined) continue;
+        attachmentFiles.push(await writeReviewFile(copy, `attachment-${info.name}`, read.content));
+      }
       let carried: Parameters<typeof reviewPrompt>[0]["carried"];
       const carriedIds = new Set<string>();
       if (params.carry_findings === true && round > 1) {
@@ -3888,6 +3897,7 @@ export class LocalRun {
         columns: (params.columns ?? {}) as Record<string, unknown>,
         round,
         ...(changeFile === undefined ? {} : { changeFile }),
+        ...(attachmentFiles.length === 0 ? {} : { attachmentFiles }),
         ...(carried === undefined ? {} : { carried }),
       });
       if (Buffer.byteLength(prompt) > MAX_REVIEW_PROMPT_BYTES) {

@@ -138,6 +138,7 @@ describe("TASK-F8Y4 the reviewer on the local host", () => {
     });
     const { run } = await h.start("t");
     await writeFile(join(dir, "app.txt"), "two\n");
+    await run.writeAttachment({ node: "impl", attempt: 1, name: "plan.md", content: "the plan\n" });
     const state = await handIn(run, 1);
     expect(state.nodes.impl?.status).toBe("passed");
     expect(await readFile(join(dir, "app.txt"), "utf8")).toBe("two\n");
@@ -153,6 +154,8 @@ describe("TASK-F8Y4 the reviewer on the local host", () => {
     expect(existsSync(s.cwd)).toBe(false);
     // what changed since the run started is next to it
     expect(s.prompt).toContain(".kodel-review/change.patch");
+    // and what the run keeps beside the code, the plan among it
+    expect(s.prompt).toContain(".kodel-review/attachment-plan.md");
   });
 
   test("key_reviewer_has_no_project_tools_and_committed_profile", async () => {
