@@ -12,11 +12,15 @@ import { LocalPipelineHost, type LocalRun } from "@kodel-ai/local";
 import type { JournalRecord, RunState } from "@kodel-ai/pipeline-core";
 import {
   answerOf,
-  comment,
+  answerShown,
   emptyForm,
+  go,
+  next,
+  OTHER,
   pick,
   questionOfRun,
   questionTitle,
+  writeOther,
 } from "@kodel-ai/ui/question-model";
 import { createDecisionTools } from "../src/tui/decide";
 import { openQuestionsOf } from "../src/tui/load";
@@ -188,7 +192,10 @@ describe("TASK-F8Y4 answering from a page", () => {
           body: {
             question: "q-1-1-1",
             reply: "go on",
-            answers: [{ question: "Q-1", option: "B", comment: "smaller" }, { question: "Q-2" }],
+            answers: [
+              { question: "Q-1", option: "B" },
+              { question: "Q-2", other: "two, in order" },
+            ],
           },
         }),
       ),
@@ -197,8 +204,8 @@ describe("TASK-F8Y4 answering from a page", () => {
       ok: true,
       node: "impl",
       answers: [
-        { question: "Q-1", option: "B", by: "person", comment: "smaller" },
-        { question: "Q-2", option: "B", by: "default" },
+        { question: "Q-1", option: "B", by: "person" },
+        { question: "Q-2", other: "two, in order", by: "person" },
       ],
     });
     // Nothing is written by the check.
@@ -217,8 +224,8 @@ describe("TASK-F8Y4 answering from a page", () => {
       question: "q-1-1-1",
       reply: "go on",
       answers: [
-        { question: "Q-1", option: "B", by: "person", comment: "smaller" },
-        { question: "Q-2", option: "B", by: "default" },
+        { question: "Q-1", option: "B", by: "person" },
+        { question: "Q-2", other: "two, in order", by: "person" },
       ],
     });
     // A person's answer from a page: no agent's mark, and no mark of the local socket.
@@ -448,17 +455,42 @@ describe("TASK-F8Y4 the form of a question", () => {
     });
   });
 
-  test("f8y4_a_pick_a_comment_and_a_reply_are_sent", () => {
+  test("f8y4_a_pick_own_words_and_a_reply_are_sent", () => {
     let form = pick(emptyForm(Q), "Q-2", "A");
-    form = comment(form, "Q-1", "  ");
-    form = comment(form, "Q-2", "one is enough");
+    // "Other" with nothing written is no answer: the recommendation stands
+    form = writeOther(form, "Q-1", "  ");
     form = { ...form, reply: "thanks" };
     expect(answerOf(Q, form)).toEqual({
       node: "impl",
       question: "q-1-1-1",
       reply: "thanks",
-      answers: [{ question: "Q-1" }, { question: "Q-2", option: "A", comment: "one is enough" }],
+      answers: [{ question: "Q-1" }, { question: "Q-2", option: "A" }],
     });
+    form = writeOther(form, "Q-1", "both, the journal first");
+    expect(form.picked["Q-1"]).toBe(OTHER);
+    expect(answerOf(Q, form).answers[0]).toEqual({
+      question: "Q-1",
+      other: "both, the journal first",
+    });
+    expect(answerShown(Q, form, "Q-1")).toEqual({ text: "both, the journal first", by: "you" });
+    expect(answerShown(Q, emptyForm(Q), "Q-2")).toEqual({ text: "Two", by: "recommended" });
+    // picking an option again drops the own words from what is sent
+    expect(answerOf(Q, pick(form, "Q-1", "B")).answers[0]).toEqual({
+      question: "Q-1",
+      option: "B",
+    });
+  });
+
+  test("f8y4_the_form_steps_through_the_questions_to_a_summary", () => {
+    let form = emptyForm(Q);
+    expect(form.at).toBe(0);
+    form = next(Q, pick(form, "Q-1", "B"));
+    expect(form.at).toBe(1);
+    form = next(Q, form);
+    // one past the last is the summary; never further
+    expect(form.at).toBe(2);
+    expect(next(Q, form).at).toBe(2);
+    expect(go(Q, form, -3).at).toBe(0);
   });
 
   test("f8y4_the_pin_offers_the_question_the_engine_names_first", () => {

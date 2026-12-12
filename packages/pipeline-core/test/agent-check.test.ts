@@ -391,16 +391,28 @@ edges:
       expect(h.state.active.find((v) => v.node === "impl")?.phase).toBe("question");
       expect(h.state.nodes.impl?.extraRounds).toEqual({ "impl/agent#1": 1 });
     }
-    // back: as a round, with the person's comment in the author's feedback
+    // back: as a round, with the person's words (the reply) in the author's feedback
     {
       const { h, id } = asked();
       h.send({
         type: "question_answered",
         node: "impl",
         question: id,
-        answers: [{ question: "Q-1", option: "back", comment: "fix the tests first" }],
+        reply: "fix the tests first",
+        answers: [{ question: "Q-1", option: "back" }],
       });
       expect(h.state.nodes.impl?.lastFailure?.reason).toContain("The person: fix the tests first");
+    }
+    // the engine's question takes one of its options: own words go in the reply
+    {
+      const { h, id } = asked();
+      const own = h.send({
+        type: "question_answered",
+        node: "impl",
+        question: id,
+        answers: [{ question: "Q-1", other: "do something else" }],
+      });
+      expect(!own.ok && own.error.message).toContain("takes one of its options");
     }
   });
 
@@ -646,5 +658,58 @@ describe("TASK-F8Y4 a check the person accepted", () => {
       ["impl/agent#2", 2, false, true],
     ]);
     expect(h.journal.filter((j) => j.event === "question_opened").length).toBe(1);
+  });
+});
+
+describe("TASK-F8Y4 the person's own answer", () => {
+  test("key_a_question_takes_an_option_or_the_persons_own_words", () => {
+    const spec = pipeline();
+    const r0 = decide(spec, undefined, START, 0);
+    if (!r0.ok) throw r0.error;
+    const questions = [
+      {
+        id: "Q-1",
+        question: "Journal or state?",
+        options: [
+          { id: "A", label: "Journal" },
+          { id: "B", label: "State" },
+        ],
+        recommendation: "A",
+      },
+      {
+        id: "Q-2",
+        question: "Tests?",
+        options: [
+          { id: "A", label: "Unit" },
+          { id: "B", label: "E2E" },
+        ],
+        recommendation: "B",
+      },
+    ];
+    const r1 = decide(
+      spec,
+      r0.state,
+      { type: "question_asked", message: "Two ways.", questions },
+      0,
+    );
+    if (!r1.ok) throw r1.error;
+    const id = r1.state.active[0]?.question?.id as string;
+    const answer = (answers: { question: string; option?: string; other?: string }[]) =>
+      decide(spec, r1.state, { type: "question_answered", node: "impl", question: id, answers }, 0);
+    // both at once is refused
+    const both = answer([{ question: "Q-1", option: "A", other: "neither" }]);
+    expect(!both.ok && both.error.message).toContain("not both");
+    // own words in place of the options; blank words are no answer and take the recommendation
+    const r2 = answer([
+      { question: "Q-1", other: "both, the journal first" },
+      { question: "Q-2", other: "   " },
+    ]);
+    if (!r2.ok) throw r2.error;
+    expect(r2.journal.find((j) => j.event === "question_answered")?.answers).toEqual([
+      { question: "Q-1", other: "both, the journal first", by: "person" },
+      { question: "Q-2", option: "B", by: "default" },
+    ]);
+    const step = nextStep(spec, r2.state, 0);
+    expect("node" in step && step.node.answered_question).toBe(id);
   });
 });

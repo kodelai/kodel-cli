@@ -4021,15 +4021,18 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
       (value: string, all: string[] = []) => [...all, value],
     )
     .option(
-      "--comment <comment>",
-      "a comment to a question, as Q-1=text (repeat it)",
+      "--other <answer>",
+      "your own answer to a question, in place of its options, as Q-1=text (repeat it)",
       (value: string, all: string[] = []) => [...all, value],
     )
-    .option("--reply <text>", "your answer to the message, in your words")
+    .option(
+      "--reply <text>",
+      "your answer to the message, in your words (for the engine's question: your words for the author)",
+    )
     .action(
       async (
         runId: string,
-        opts: { node?: string; choice?: string[]; comment?: string[]; reply?: string },
+        opts: { node?: string; choice?: string[]; other?: string[]; reply?: string },
       ) => {
         requireHuman();
         const run = await openRun(await host(), runId);
@@ -4070,9 +4073,16 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
             }),
           );
         const choices = pairs(opts.choice, "--choice");
-        const comments = pairs(opts.comment, "--comment");
+        const others = pairs(opts.other, "--other");
+        const engineAsks = asked?.from === "engine";
+        if (engineAsks && others.size > 0) {
+          throw new UserError(
+            "the engine's question takes one of its options; put your words for the author in --reply",
+          );
+        }
         const ask = env.readLine;
-        const flagsOnly = opts.choice !== undefined || opts.reply !== undefined;
+        const flagsOnly =
+          opts.choice !== undefined || opts.other !== undefined || opts.reply !== undefined;
         for (const q of questions) {
           env.out(`${q.id}. ${plain(q.question)}\n`);
           if (q.context !== undefined) env.out(`   ${plain(q.context)}\n`);
@@ -4084,41 +4094,54 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
             );
           }
           if (!flagsOnly && ask !== undefined) {
+            // An option's id picks it; anything else is the person's own answer (not for the engine's question).
+            const prompt = engineAsks
+              ? `Your choice [${q.recommendation}]: `
+              : `Your choice [${q.recommendation}], or your own answer: `;
             for (;;) {
-              const typed = (await ask(`Your choice [${q.recommendation}]: `)).trim();
+              const typed = (await ask(prompt)).trim();
               if (typed === "") break;
               if (q.options.some((o) => o.id === typed)) {
                 choices.set(q.id, typed);
+                break;
+              }
+              if (!engineAsks) {
+                others.set(q.id, typed);
                 break;
               }
               env.out(
                 `  there is no option ${plain(typed)}; type one of ${q.options.map((o) => o.id).join(", ")}\n`,
               );
             }
-            const comment = (await ask("Comment (Enter to skip): ")).trim();
-            if (comment !== "") comments.set(q.id, comment);
           }
           env.out("\n");
         }
         let reply = opts.reply;
-        // A free answer is for the agent's own message; the engine's question about rounds has none, and its
-        // `back` option already takes the comment for the author.
-        if (reply === undefined && !flagsOnly && ask !== undefined && asked?.from !== "engine") {
+        // The free answer: to the agent's message, or, at the engine's question, the words for the author of a
+        // step that goes back (accepting the check sends nothing to the author).
+        const engineChoice = choices.get(questions[0]?.id ?? "") ?? questions[0]?.recommendation;
+        const wantsReply = engineAsks ? engineChoice !== "accept" : true;
+        if (reply === undefined && !flagsOnly && ask !== undefined && wantsReply) {
           const typed = (
             await ask(
-              questions.length === 0
-                ? "Your answer: "
-                : "Anything else for the agent, in your words (Enter to skip): ",
+              engineAsks
+                ? "Your words for the author (Enter to skip): "
+                : questions.length === 0
+                  ? "Your answer: "
+                  : "Anything else for the agent, in your words (Enter to skip): ",
             )
           ).trim();
           if (typed !== "") reply = typed;
         }
+        for (const key of [...choices.keys()].filter((k) => others.has(k))) {
+          throw new UserError(`${key} is answered with --choice or with --other, not both`);
+        }
         const answers = questions.map((q) => ({
           question: q.id,
           ...(choices.has(q.id) ? { option: choices.get(q.id) } : {}),
-          ...(comments.has(q.id) ? { comment: comments.get(q.id) } : {}),
+          ...(others.has(q.id) ? { other: others.get(q.id) } : {}),
         }));
-        for (const key of [...choices.keys(), ...comments.keys()]) {
+        for (const key of [...choices.keys(), ...others.keys()]) {
           if (!questions.some((q) => q.id === key))
             throw new UserError(`there is no question ${key}`);
         }

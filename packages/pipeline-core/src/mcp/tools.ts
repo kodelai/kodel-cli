@@ -788,7 +788,8 @@ export const TOOLS: ToolDescriptor[] = [
       "When the answer is a choice, add `questions`: each with 2 to 5 options and your recommendation, which " +
       "is taken for a question the person leaves unanswered. The step then waits (a `waiting` answer, reason " +
       "`question`): tell the person and end your turn as for a gate. Once answered, the same step comes back " +
-      "to you with `question` (the person's reply and answers). One question at a time per step.",
+      "to you with `question` (the person's reply and answers: per question the option chosen, or `other`, the " +
+      "person's own words in place of every option). One question at a time per step.",
     shape: {
       run_id: runId,
       node_slug: nodeSlug

@@ -119,16 +119,31 @@ describe("TASK-F8Y4 kodel answer", () => {
 
   test("key_answer_command_on_a_terminal", async () => {
     const run = await asking();
-    // a wrong option is asked again; Enter keeps the recommendation; a comment is kept
+    // an option's id picks it; any other text is the person's own answer; then the free reply
     const { code } = await cli(["answer", run.runId], {
-      lines: ["Z", "B", "because", "", "", "fine"],
+      lines: ["B", "both, the journal first", "fine"],
     });
     expect(code).toBe(0);
     const answered = (await run.journal()).find((r) => r.event === "question_answered");
     expect(answered).toMatchObject({
       reply: "fine",
       answers: [
-        { question: "Q-1", option: "B", by: "person", comment: "because" },
+        { question: "Q-1", option: "B", by: "person" },
+        { question: "Q-2", other: "both, the journal first", by: "person" },
+      ],
+    });
+  });
+
+  test("key_answer_takes_own_words_by_flag", async () => {
+    const run = await asking();
+    const both = await cli(["answer", run.runId, "--choice", "Q-1=A", "--other", "Q-1=neither"]);
+    expect(both.code).not.toBe(0);
+    const { code } = await cli(["answer", run.runId, "--other", "Q-1=neither, use both"]);
+    expect(code).toBe(0);
+    const answered = (await run.journal()).find((r) => r.event === "question_answered");
+    expect(answered).toMatchObject({
+      answers: [
+        { question: "Q-1", other: "neither, use both", by: "person" },
         { question: "Q-2", option: "B", by: "default" },
       ],
     });

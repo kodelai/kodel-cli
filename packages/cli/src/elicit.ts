@@ -77,7 +77,7 @@ export interface HumanRun {
     node: string;
     question: string;
     reply?: string;
-    answers: { question: string; option?: string; comment?: string }[];
+    answers: { question: string; option?: string; other?: string }[];
     byAgent?: AgentDecision;
   }): Promise<Decision>;
 }

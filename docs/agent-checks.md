@@ -183,7 +183,7 @@ When the round numbered `max_rounds` fails, the step does not fail. The engine a
 | --- | --- |
 | `accept` | the check counts as passed and is not run again in this visit of the step (a later hand-in skips it, `check_round` with `accepted_by_person: true`); its findings need no reply and go on to the gate |
 | `round` (the recommendation) | one more round: the author gets the findings again and the reviewer looks once more |
-| `back` | one more round, with the person's comment for the author |
+| `back` | one more round, with the person's words for the author (the answer's `reply`) |
 
 `accept` is the person's alone. A manager that answers for the person (`decisions.agent.answer_question`,
 `docs/decisions.md`) may choose `round` or `back`, never `accept`.

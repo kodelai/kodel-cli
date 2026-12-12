@@ -143,14 +143,17 @@ export interface OpenQuestion {
   questions: QuestionItemView[];
 }
 
-/** The person's answer to a question: an option per question (the recommendation where left out), comments, a reply. */
+/**
+ * The person's answer to a question: per question an option or their own words (`other`; the recommendation where
+ * both are left out), and a reply.
+ */
 export interface QuestionAnswerInput {
   /** The step that asks; needed only when more than one does. */
   node?: string;
   /** The id of the question answered (`OpenQuestion.id`). */
   question: string;
   reply?: string;
-  answers: { question: string; option?: string; comment?: string }[];
+  answers: { question: string; option?: string; other?: string }[];
 }
 
 /** What the node says of an answer before it is written: what it will send, or why not. */
@@ -158,8 +161,8 @@ export type AnswerCheck =
   | {
       ok: true;
       node: string;
-      /** The option each question gets, the recommendation for one left out (`by: "default"`). */
-      answers: { question: string; option: string; by: "person" | "default"; comment?: string }[];
+      /** What each question gets: an option (the recommendation for one left out, `by: "default"`) or `other`. */
+      answers: { question: string; option?: string; other?: string; by: "person" | "default" }[];
     }
   | { ok: false; message: string };
 

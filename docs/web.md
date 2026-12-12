@@ -501,9 +501,9 @@ from the run's journal (no call to the code host). An approval sends `head` back
 
 A question a step asks the person (`pipeline_ask`, or the engine's own when a check's rounds ran out; TASK-F8Y4) is
 answered as a decision is, in two calls. `answers/check` takes `{node?, question, reply?, answers: [{question,
-option?, comment?}]}` (`question` is the id of the open question, `OpenQuestion.id`) and answers `{flow, result}`:
-`result` is `{ok: true, node, answers}`, the option every question will get (the recommendation, `by: "default"`, for
-one sent without an option), or `{ok: false, message}` for a question closed meanwhile or an option it does not have.
+option?, other?}]}` (`question` is the id of the open question, `OpenQuestion.id`; `other` is the person's own answer
+in place of the options) and answers `{flow, result}`: `result` is `{ok: true, node, answers}`, what every question
+will get (the recommendation, `by: "default"`, for one sent without an answer), or `{ok: false, message}` for a question closed meanwhile or an option it does not have.
 `answers` takes `{flow}` from the same device and writes the answer (`question_answered`) as `kodel answer` does;
 one through the node's socket is marked `decided_via: "local"`. A waiting run whose step asks has `need: "answer"`,
 a `DecisionRef` of kind `question` in `decisions`, and the texts in `questions` (`[{id, node, attempt, from, check?,

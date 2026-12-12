@@ -5395,7 +5395,7 @@ body:has(.ws) {
   color: var(--ws-ink);
   resize: vertical;
 }
-/* A question a step asks the person (TASK-F8Y4): the message, each question's options, comments and a reply. */
+/* A question a step asks the person (TASK-F8Y4): the message, the questions one at a time, a summary and a reply. */
 .tf-question {
   max-height: 60vh;
   overflow-y: auto;
@@ -5471,6 +5471,98 @@ body:has(.ws) {
   font-size: 12.5px;
   color: var(--ws-muted);
   overflow-wrap: anywhere;
+}
+.tf-q-tabs {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.tf-q-tab,
+.tf-q-arrow {
+  min-width: 28px;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 6px;
+  background: var(--ws-bg);
+  color: var(--ws-ink);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.tf-q-arrow {
+  border-color: transparent;
+  background: transparent;
+  font-size: 16px;
+  line-height: 1;
+}
+.tf-q-tab.done {
+  border-color: color-mix(in srgb, var(--ws-accent) 45%, var(--ws-line-2));
+  color: var(--ws-accent);
+}
+.tf-q-tab.on {
+  border-color: var(--ws-accent);
+  background: var(--ws-accent);
+  color: var(--ws-bg);
+}
+.tf-q-tab:disabled,
+.tf-q-arrow:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+.tf-q-count {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--ws-muted);
+}
+/* Send stays in sight however long the question: the bar sticks to the bottom of the pin as it scrolls. */
+.tf-question > .tf-pin-acts {
+  position: sticky;
+  bottom: -10px;
+  margin: 0 -12px -10px;
+  padding: 8px 12px 10px;
+  background: linear-gradient(var(--ws-wait-soft), var(--ws-wait-soft)), var(--ws-bg);
+  border-top: 1px solid var(--ws-line-2);
+}
+.tf-q-option.other textarea {
+  margin-top: 4px;
+}
+.tf-q-summary {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.tf-q-sumrow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 12px;
+  align-items: baseline;
+  width: 100%;
+  padding: 4px 10px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 8px;
+  background: var(--ws-bg);
+  text-align: left;
+  font-size: 13px;
+  cursor: pointer;
+}
+.tf-q-sumq {
+  color: var(--ws-muted);
+  overflow-wrap: anywhere;
+}
+.tf-q-suma {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  flex-wrap: wrap;
+  color: var(--ws-ink);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.tf-q-suma.recommended {
+  font-weight: 400;
 }
 .tf-q-error {
   font-size: 13px;

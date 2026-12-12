@@ -64,17 +64,21 @@ What wakes whoever waits:
 ## How the person answers
 
 **At a terminal:** `kodel answer <run>`. It prints the message and each question with its options, the
-recommended one marked, and asks for a choice per question (Enter keeps the recommendation), a comment per
-question, and a reply to the message. With flags it asks nothing:
+recommended one marked, and asks for an answer per question: an option's id picks it, Enter keeps the
+recommendation, and any other text is the person's own answer in place of the options ("Other" in Claude Code). Then
+it asks for a reply to the message. With flags it asks nothing:
 
 ```sh
-kodel answer <run> --choice Q-1=B --choice Q-2=keep --comment Q-1="only for the CLI" --reply "go on"
+kodel answer <run> --choice Q-1=B --other Q-2="both, the journal first" --reply "go on"
 ```
 
 `--node <slug>` picks the step when several wait. It is a person's command: it refuses to run for an agent.
 
-**In the window and on the web page:** the run's feed shows the question with its options, the recommendation
-chosen, a comment per question and a reply. The node takes it in two calls, `answers/check` and `answers`, like a
+**In the window and on the web page:** the run's feed shows the questions one at a time, as Claude Code does: a row
+of tabs (‹ ›, and the arrow keys) moves between them, each shows its options with the recommendation chosen and
+"Your own answer", a pick moves on to the next, and the last tab, Review, lists every answer (a click goes back to
+it) with the reply and Send. Send is on every tab: what is left takes its recommendation. A single question shows
+with the reply and Send, without tabs. The node takes it in two calls, `answers/check` and `answers`, like a
 gate's decision (`docs/web.md`).
 
 **Through a manager:** with `decisions.agent.answer_question` in the project config, a manager (and a server with no
@@ -85,8 +89,10 @@ engine's question; that stays with the person. A worker is never given the tool.
 ## The answer
 
 The answer is the person's `reply` (optional, at most 4000 characters) and one answer per question: the option
-chosen, or the recommendation with `by: "default"` for a question left out, and an optional comment (at most
-2000 characters). An option the question does not have, or a question answered twice, is refused.
+chosen, or the person's own words in place of the options (`other`, at most 2000 characters), or the recommendation
+with `by: "default"` for a question left out. An option and own words for one question, an option the question does
+not have, or a question answered twice, is refused. The engine's question takes one of its options only: the
+person's words for the author of the step go in the `reply`.
 
 The same step then comes back to its agent, in the same attempt, with `question`: the message, the questions, the
 reply, the answers and `decided_by` (`person`, or `agent` when a manager answered). The agent goes on with the step

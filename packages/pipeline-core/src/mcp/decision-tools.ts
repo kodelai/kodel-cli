@@ -40,7 +40,7 @@ export interface AgentDecider {
       node_slug: string;
       question_id: string;
       reply?: string;
-      answers?: { question: string; option?: string; comment?: string }[];
+      answers?: { question: string; option?: string; other?: string }[];
       instruction: string;
     },
   ): Promise<ToolResult>;
@@ -184,10 +184,11 @@ export function decisionTools(
       title: "Answer a step's question for the person",
       description:
         `Answer the question a step of a run asks the person (${inbox ? "a `question` entry of manager_inbox" : "a waiting answer with reason `question`"}), ` +
-        `because they told you to. ${ONLY_WHEN_TOLD} ${otherwise} Give the option the person chose for each question; ` +
-        "a question left out takes its recommendation. `reply` is the person's own words to the message. When the " +
-        "engine asks because a check failed its last round, `accept` is the person's alone and is refused here: " +
-        `choose round or back as they said. The answer is recorded in the run's history as made by the agent. ${answer}`,
+        `because they told you to. ${ONLY_WHEN_TOLD} ${otherwise} Give for each question the option the person chose, ` +
+        "or `other` with their own words when they chose none of the options; a question left out takes its " +
+        "recommendation. `reply` is the person's own words to the message. When the engine asks because a check " +
+        "failed its last round, `accept` is the person's alone and is refused here: choose round or back as they " +
+        `said, with their words for the author in \`reply\`. The answer is recorded in the run's history as made by the agent. ${answer}`,
       shape: {
         run_id: runId,
         node_slug: z.string().min(1).max(LIMITS.name).describe("The step that asks."),
@@ -202,7 +203,11 @@ export function decisionTools(
               .object({
                 question: z.string().min(1).max(16),
                 option: z.string().min(1).max(32).optional(),
-                comment: z.string().max(LIMITS.reason).optional(),
+                other: z
+                  .string()
+                  .max(2_000)
+                  .optional()
+                  .describe("The person's own answer, in place of the options."),
               })
               .strict(),
           )
