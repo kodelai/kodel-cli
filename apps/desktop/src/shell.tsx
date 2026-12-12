@@ -405,9 +405,12 @@ export function Shell() {
       await start();
       return;
     }
-    // A failed start stays on screen until the node answers (one that came up late, or one the person started).
+    // A start under way, or a failed one, stays on screen until the node answers (one that came up late, or one the
+    // person started): `start` shows what it ends with.
     show(id, (shown) =>
-      probed.kind === "unreachable" && shown.kind === "start_failed" ? shown : probed,
+      probed.kind === "unreachable" && (shown.kind === "start_failed" || shown.kind === "starting")
+        ? shown
+        : probed,
     );
   }, [where, fetchNode, currentId, remote, canStart, start, show]);
 
@@ -420,7 +423,8 @@ export function Shell() {
   // A node that is opened is checked before its screens are shown.
   useEffect(() => {
     if (where === undefined) return;
-    show(currentId, { kind: "connecting", where });
+    // A start under way stays on screen: this runs again whenever `check` changes (the node's config arrives).
+    show(currentId, (shown) => (shown.kind === "starting" ? shown : { kind: "connecting", where }));
     void check();
   }, [check]);
 

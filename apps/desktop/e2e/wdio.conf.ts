@@ -9,8 +9,8 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { browser } from "@wdio/globals";
-import { reloadPage } from "./page.ts";
 import { FAKE_PROJECTS, type FakeNode, startFakeNode } from "../test/fake-node.ts";
+import { reloadPage } from "./page.ts";
 
 const tauriDir = join(import.meta.dirname, "..", "src-tauri");
 const binary =
