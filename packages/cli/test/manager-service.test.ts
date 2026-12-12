@@ -687,6 +687,26 @@ describe("mgro the engines of the node and the model of a conversation", () => {
     });
   });
 
+  test("mgro_a_start_without_a_model_runs_on_the_one_the_engine_lists_as_its_default", async () => {
+    // not whatever the person's own config of the engine names (codex reads `model` from ~/.codex)
+    const fake = new Fake();
+    const service = make(fake, {
+      engines: [
+        engine({
+          models: async () => [
+            { id: "small", label: "Small" },
+            { id: "big", label: "Big", default: true },
+          ],
+        }),
+      ],
+    });
+    await service.engines();
+    await service.start({ text: "hi" });
+    expect(fake.started[0]?.sdk?.model).toBe("big");
+    await service.start({ text: "hi", model: "small" });
+    expect(fake.started[1]?.sdk?.model).toBe("small");
+  });
+
   test("mgro_a_start_never_waits_for_a_probe_of_the_models", async () => {
     const fake = new Fake();
     let asked = 0;

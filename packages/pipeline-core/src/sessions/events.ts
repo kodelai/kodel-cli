@@ -125,7 +125,8 @@ export const effortSchema = z.enum(EFFORTS);
 
 /**
  * A model the engine offers: its id, how it is shown, a line about it, the efforts it takes (none: it takes no effort)
- * and whether it is the one the engine starts with when it is given none.
+ * the one it reasons with when it is given none (when the engine says it) and whether it is the model the engine starts
+ * with when it is given none.
  */
 const modelChoice = z
   .object({
@@ -133,6 +134,7 @@ const modelChoice = z
     label: label,
     description: text.optional(),
     efforts: z.array(effortSchema).max(EFFORTS.length).optional(),
+    default_effort: effortSchema.optional(),
     default: z.literal(true).optional(),
   })
   .strict();

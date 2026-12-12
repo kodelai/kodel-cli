@@ -24,7 +24,46 @@ describe("the model of a claude session", () => {
         "opus",
       ]),
     ).toEqual([
-      { id: "default", label: "Default (recommended)", description: "Opus 5.5", default: true },
+      // no entry it resolves to: kept, named by the model it stands for
+      { id: "default", label: "Opus 5.5", default: true },
+      { id: "sonnet", label: "Sonnet 5.5" },
+    ]);
+  });
+
+  test("mgro_claudes_default_entry_marks_the_model_it_resolves_to", () => {
+    // as claude 2.1.335 lists them: "Default (recommended)" is opus by another name
+    expect(
+      claudeModelsOf([
+        {
+          value: "default",
+          resolvedModel: "claude-opus-5-5",
+          displayName: "Default (recommended)",
+          description: "Opus 5.5 · Best for everyday, complex tasks",
+        },
+        { value: "opus", resolvedModel: "claude-opus-5-5", displayName: "Opus 5.5" },
+        { value: "sonnet", resolvedModel: "claude-sonnet-5-5", displayName: "Sonnet 5.5" },
+      ]),
+    ).toEqual([
+      { id: "opus", label: "Opus 5.5", default: true },
+      { id: "sonnet", label: "Sonnet 5.5" },
+    ]);
+    expect(
+      claudeModelsOf([
+        {
+          value: "default",
+          resolvedModel: "claude-opus-6",
+          displayName: "Default (recommended)",
+          description: "Opus 6 · Best for everyday, complex tasks",
+        },
+        { value: "sonnet", resolvedModel: "claude-sonnet-5-5", displayName: "Sonnet 5.5" },
+      ]),
+    ).toEqual([
+      {
+        id: "default",
+        label: "Opus 6",
+        description: "Best for everyday, complex tasks",
+        default: true,
+      },
       { id: "sonnet", label: "Sonnet 5.5" },
     ]);
   });

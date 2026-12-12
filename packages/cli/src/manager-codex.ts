@@ -118,7 +118,10 @@ export function codexManagerArgvProblem(argv: readonly string[]): string | undef
   return undefined;
 }
 
-/** codex's `model/list` as kodel's models: the hidden ones left out, the efforts kodel knows, its default marked. */
+/**
+ * codex's `model/list` as kodel's models: the hidden ones left out, the efforts kodel knows, the default model and each
+ * one's default effort marked.
+ */
 export function codexModelsOf(answer: unknown): ModelChoice[] {
   const data =
     typeof answer === "object" &&
@@ -139,6 +142,7 @@ export function codexModelsOf(answer: unknown): ModelChoice[] {
         )
       : [];
     const efforts = EFFORTS.filter((e: Effort) => levels.includes(e));
+    const usual = efforts.find((e) => e === m.defaultReasoningEffort);
     out.push({
       id,
       label: typeof m.displayName === "string" && m.displayName !== "" ? m.displayName : id,
@@ -146,6 +150,7 @@ export function codexModelsOf(answer: unknown): ModelChoice[] {
         ? { description: m.description }
         : {}),
       ...(efforts.length === 0 ? {} : { efforts }),
+      ...(usual === undefined ? {} : { default_effort: usual }),
       ...(m.isDefault === true ? { default: true as const } : {}),
     });
   }

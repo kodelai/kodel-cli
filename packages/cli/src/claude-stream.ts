@@ -522,10 +522,12 @@ export function digest(tail: string, options: DigestOptions = {}): string[] {
 
 /**
  * The models of claude's answer to `initialize`: each with a string `value`; its name, its line and the effort levels it
- * takes when it has them.
+ * takes when it has them. claude's own `default` entry ("Default (recommended)") is not a model a person can read: the
+ * entry it resolves to is marked as the default instead, and it is kept, named by that model, only when none is listed.
  */
 export function claudeModelsOf(raw: unknown[]): ModelChoice[] {
-  const out: ModelChoice[] = [];
+  const listed: { entry: ModelChoice; resolved?: string }[] = [];
+  let usual: { entry: ModelChoice; resolved?: string } | undefined;
   for (const item of raw.slice(0, 64)) {
     if (!isObject(item) || typeof item.value !== "string" || item.value === "") continue;
     // The levels it takes, those kodel knows, in kodel's order; a model that takes none says so with `supportsEffort`.
@@ -534,19 +536,42 @@ export function claudeModelsOf(raw: unknown[]): ModelChoice[] {
         ? item.supportedEffortLevels
         : [];
     const efforts = EFFORTS.filter((e: Effort) => levels.includes(e));
-    out.push({
-      id: item.value,
-      label:
-        typeof item.displayName === "string" && item.displayName !== ""
-          ? item.displayName
-          : item.value,
-      ...(typeof item.description === "string" && item.description !== ""
-        ? { description: item.description }
-        : {}),
-      ...(efforts.length === 0 ? {} : { efforts }),
-      // claude's own entry for the model it starts with when it is given none
-      ...(item.value === "default" ? { default: true as const } : {}),
-    });
+    const one = {
+      entry: {
+        id: item.value,
+        label:
+          typeof item.displayName === "string" && item.displayName !== ""
+            ? item.displayName
+            : item.value,
+        ...(typeof item.description === "string" && item.description !== ""
+          ? { description: item.description }
+          : {}),
+        ...(efforts.length === 0 ? {} : { efforts }),
+      },
+      ...(typeof item.resolvedModel === "string" ? { resolved: item.resolvedModel } : {}),
+    };
+    if (item.value === "default") usual ??= one;
+    else listed.push(one);
   }
-  return out;
+  const models = listed.map((one) => one.entry);
+  if (usual === undefined) return models;
+  const index =
+    usual.resolved === undefined ? -1 : listed.findIndex((one) => one.resolved === usual.resolved);
+  const found = models[index];
+  if (found !== undefined) {
+    models[index] = { ...found, default: true };
+    return models;
+  }
+  // named by the model it stands for ("Opus 5.5 · Best for…"), not by "Default (recommended)"
+  const [name = "", ...rest] = (usual.entry.description ?? "").split(" · ");
+  const { description: _, ...entry } = usual.entry;
+  return [
+    {
+      ...entry,
+      label: name !== "" ? name : (usual.resolved ?? entry.label),
+      ...(rest.length > 0 ? { description: rest.join(" · ") } : {}),
+      default: true,
+    },
+    ...models,
+  ];
 }

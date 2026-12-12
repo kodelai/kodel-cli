@@ -3,8 +3,8 @@
  * A manager session of the node (TASK-W6WY) in the centre of the workspace (`conversation.tsx`). The manager acts
  * through its own tools and the rules of `decisions.agent`; nothing here decides for it.
  */
-import type { ManagerView } from "@kodel-ai/node-client";
-import { useMemo } from "preact/hooks";
+import type { ManagerEngine, ManagerView } from "@kodel-ai/node-client";
+import { useEffect, useMemo, useState } from "preact/hooks";
 import { useClient } from "./context";
 import { Conversation, type ConversationOps } from "./conversation";
 import type { NodeData } from "./node-data";
@@ -19,6 +19,22 @@ export function ManagerScreen(props: { id: string | undefined; data: NodeData; s
   const api = useClient();
   const { id, data } = props;
   const { asked, talks } = useVoicePast(id);
+  // what the engine offers to switch to: codex and opencode name no models in the session's own feed
+  const [engines, setEngines] = useState<ManagerEngine[]>([]);
+  useEffect(() => {
+    let live = true;
+    api.managerEngines().then(
+      (list) => {
+        if (live) setEngines(list);
+      },
+      () => undefined,
+    );
+    return () => {
+      live = false;
+    };
+  }, [api]);
+  const listed = id === undefined ? undefined : data.managers?.find((m) => m.id === id);
+  const models = engines.find((e) => e.name === listed?.engine)?.models;
   const ops = useMemo<ConversationOps<ManagerView>>(
     () =>
       id === undefined
@@ -37,8 +53,9 @@ export function ManagerScreen(props: { id: string | undefined; data: NodeData; s
     <Conversation
       kind="manager"
       id={id ?? "starting"}
-      listed={id === undefined ? undefined : data.managers?.find((m) => m.id === id)}
+      listed={listed}
       ops={ops}
+      {...(models === undefined ? {} : { models })}
       data={data}
       fallback="Manager"
       whom="the manager"

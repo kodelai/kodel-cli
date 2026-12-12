@@ -938,7 +938,10 @@ export function createManagerService(deps: ManagerServiceDeps): ManagerService {
           : available.find((one) => one.name === wanted);
       const engine = chosen?.ready === true ? engineDef(chosen.name) : undefined;
       if (engine === undefined) throw noEngine();
-      const model = input.model;
+      // none named: the model the engine lists as its default, not whatever the person's own config of the engine
+      // names (codex reads its `model` from ~/.codex, which the account may not take)
+      const model =
+        input.model ?? listedModels.get(engine.name)?.models.find((m) => m.default === true)?.id;
       if (model !== undefined) {
         const problem = modelProblem(engine, model);
         if (problem !== undefined) throw new ManagerError("bad_request", problem);

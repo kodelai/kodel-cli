@@ -559,15 +559,13 @@ function Composer(props: {
           ? (engines?.find((e) => e.name === choice.engine)?.models ?? []).length > 0
             ? `Pick a model for ${choice.engine}: it starts with none of its own.`
             : `${choice.engine} starts with no model of its own and has not listed its models: check it in Settings → Manager.`
-          : refs.length > 0
-            ? "Starts a manager session about the picked tasks."
-            : "Starts a manager session of the node. ○ on a card puts its task into the manager's context.";
+          : undefined;
 
   const send = () => {
     if (!canSend) return;
     // The words stay in the field's draft until the session exists: a start that fails gives them back.
     if (worker) session.open();
-    else props.onStartManager(text.trim(), refs, startOptions(engines ?? [], choice));
+    else props.onStartManager(text.trim(), refs, startOptions(choice));
   };
 
   return (
@@ -628,7 +626,7 @@ function Composer(props: {
           label={worker ? "Task for a worker" : "Message to the manager"}
           sendLabel={worker ? "Create the task" : "Start a manager session"}
           hintId="ws-new-hint"
-          hint={hint}
+          {...(hint === undefined ? {} : { hint })}
           {...(worker || !managers ? {} : { tools: <MicButton manager={VOICE_NEW} /> })}
           {...(worker || !managers || engines === undefined
             ? {}
@@ -657,12 +655,7 @@ function Composer(props: {
                     }
                     efforts={effortsOf(engineOf(engines, choice.engine), choice.model)}
                     {...(choice.effort === undefined ? {} : { effort: choice.effort })}
-                    onEffort={(effort) =>
-                      props.setChoice({
-                        ...choice,
-                        ...(effort === undefined ? { effort: undefined } : { effort }),
-                      })
-                    }
+                    onEffort={(effort) => props.setChoice({ ...choice, effort })}
                   />
                 ),
               })}

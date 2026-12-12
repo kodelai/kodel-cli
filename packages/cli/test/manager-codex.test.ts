@@ -92,10 +92,17 @@ describe("mgro a manager of the node over codex", () => {
               { reasoningEffort: "high" },
               { reasoningEffort: "ultra" },
             ],
+            defaultReasoningEffort: "high",
             isDefault: true,
           },
           { id: "secret", model: "secret", hidden: true },
-          { id: "gpt-6-astra", model: "gpt-6-astra", displayName: "GPT-6 Astra", isDefault: false },
+          {
+            id: "gpt-6-astra",
+            model: "gpt-6-astra",
+            displayName: "GPT-6 Astra",
+            defaultReasoningEffort: "medium",
+            isDefault: false,
+          },
         ],
       }),
     ).toEqual([
@@ -104,8 +111,10 @@ describe("mgro a manager of the node over codex", () => {
         label: "GPT-6.1 Terra",
         description: "Efficient model.",
         efforts: ["low", "high"],
+        default_effort: "high",
         default: true,
       },
+      // a default effort it does not list is not kept
       { id: "gpt-6-astra", label: "GPT-6 Astra" },
     ]);
     expect(codexModelsOf(undefined)).toEqual([]);

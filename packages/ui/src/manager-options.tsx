@@ -4,6 +4,7 @@
  * (a new session) or changed for the next turns (a conversation that runs, where the engine is only shown).
  */
 import type { Effort, ModelChoice } from "@kodel-ai/pipeline-core";
+import { usualEffort } from "./manager-choice";
 import { Picker } from "./picker";
 
 const EFFORT_LABELS: Record<Effort, string> = {
@@ -33,15 +34,13 @@ export function ManagerOptions(props: {
       }
     | { shown: string };
   models?: readonly ModelChoice[];
-  /** None: the engine's own default. */
+  /** None: the one the engine marks as its default. */
   model?: string;
   onModel?: (model: string) => void;
   efforts?: readonly Effort[];
-  /** None: the engine's own default. */
+  /** None: the model's usual one. */
   effort?: Effort;
-  onEffort?: (effort: Effort | undefined) => void;
-  /** A conversation that runs cannot go back to the engine's default once a level is set. */
-  noDefault?: boolean;
+  onEffort?: (effort: Effort) => void;
   disabled?: boolean;
   /** Where a change takes effect, for the title of the pickers. */
   when?: string;
@@ -52,7 +51,9 @@ export function ManagerOptions(props: {
   const defaultModel = models.find((m) => m.default === true);
   // a level the model does not take (set before the model changed) is not shown as if it were set
   const effort =
-    props.effort !== undefined && efforts.includes(props.effort) ? props.effort : undefined;
+    props.effort !== undefined && efforts.includes(props.effort)
+      ? props.effort
+      : usualEffort(models.find((m) => m.id === (props.model ?? defaultModel?.id)));
   return (
     <span class="ws-cbar-opts" id={`${pre}-options`}>
       {"shown" in props.engine ? (
@@ -101,13 +102,8 @@ export function ManagerOptions(props: {
           label="Effort"
           title={props.when ? `How hard it reasons ${props.when}` : "How hard it reasons"}
           value={effort ?? ""}
-          options={[
-            ...(props.noDefault === true && effort !== undefined
-              ? []
-              : [{ value: "", label: "Default", note: "The engine's own" }]),
-            ...efforts.map((e) => ({ value: e, label: effortLabel(e) })),
-          ]}
-          onChange={(v) => props.onEffort?.(v === "" ? undefined : (v as Effort))}
+          options={efforts.map((e) => ({ value: e, label: effortLabel(e) }))}
+          onChange={(v) => props.onEffort?.(v as Effort)}
           disabled={props.disabled}
         />
       ) : null}

@@ -11,7 +11,7 @@ import {
   type EventHandlers,
   type EventStream,
 } from "@kodel-ai/node-client";
-import type { Effort, SessionEvent } from "@kodel-ai/pipeline-core";
+import type { Effort, ModelChoice, SessionEvent } from "@kodel-ai/pipeline-core";
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { ChatCard } from "./cards";
@@ -83,6 +83,9 @@ function titleOf(
 export interface ConversationView
   extends Pick<AgentView, "id" | "engine" | "state" | "capabilities"> {
   title: string;
+  /** The model and the effort of the next turns, as the node knows them. */
+  model?: string;
+  effort?: Effort;
 }
 
 /** The calls of one session, whichever kind it is. */
@@ -105,6 +108,8 @@ export function Conversation<V extends ConversationView>(props: {
   id: string;
   listed: V | undefined;
   ops: ConversationOps<V>;
+  /** The models of its engine as the node lists them, where the session's own feed names none (codex, opencode). */
+  models?: readonly ModelChoice[];
   data: NodeData;
   /** The title before the node has said one. */
   fallback: string;
@@ -208,6 +213,9 @@ export function Conversation<V extends ConversationView>(props: {
   const linker = useIdLinker(data, !chat.working, props.project);
 
   const current = view ?? listed;
+  const models = chat.models ?? props.models ?? [];
+  const model = picked ?? chat.model ?? current?.model;
+  const effort = pickedEffort ?? chat.effort ?? current?.effort;
   const controls = current ? chatControls(current, true) : undefined;
   // Over: asleep (its holder ended it after a while without a turn) or stopped. A message continues it.
   const asleep =
@@ -341,10 +349,8 @@ export function Conversation<V extends ConversationView>(props: {
                       <ManagerOptions
                         pre={pre}
                         engine={{ shown: current.engine ?? "agent" }}
-                        models={current.capabilities.setModel ? (chat.models ?? []) : []}
-                        {...((picked ?? chat.model) === undefined
-                          ? {}
-                          : { model: picked ?? chat.model })}
+                        models={current.capabilities.setModel ? models : []}
+                        {...(model === undefined ? {} : { model })}
                         onModel={(model) => {
                           setPicked(model);
                           void act(() =>
@@ -356,16 +362,12 @@ export function Conversation<V extends ConversationView>(props: {
                         }}
                         efforts={
                           ops.setEffort !== undefined && current.capabilities.setEffort === true
-                            ? (modelOf({ models: chat.models }, picked ?? chat.model)?.efforts ??
-                              [])
+                            ? (modelOf({ models }, model)?.efforts ?? [])
                             : []
                         }
-                        {...((pickedEffort ?? chat.effort) === undefined
-                          ? {}
-                          : { effort: pickedEffort ?? chat.effort })}
-                        noDefault
+                        {...(effort === undefined ? {} : { effort })}
                         onEffort={(effort) => {
-                          if (effort === undefined || ops.setEffort === undefined) return;
+                          if (ops.setEffort === undefined) return;
                           setPickedEffort(effort);
                           void act(() =>
                             (ops.setEffort?.(effort) ?? Promise.resolve()).catch(

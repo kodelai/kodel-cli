@@ -16,9 +16,9 @@ export interface EngineOffer {
 
 export interface ManagerChoice {
   engine?: string;
-  /** None: the engine's own default. */
+  /** None: the engine listed no models. */
   model?: string;
-  /** None: the engine's own default. */
+  /** None: the model takes none, or the engine listed no models. */
   effort?: Effort;
 }
 
@@ -63,8 +63,21 @@ export function effortsOf(engine: EngineOffer | undefined, model: string | undef
 }
 
 /**
+ * The effort a model reasons with when none is picked, as one the person can see and the start sends: the one the
+ * engine says the model uses, else `high` where the model takes it, else the middle of what it takes.
+ */
+export function usualEffort(model: ModelChoice | undefined): Effort | undefined {
+  const efforts = model?.efforts ?? [];
+  if (model?.default_effort !== undefined && efforts.includes(model.default_effort))
+    return model.default_effort;
+  if (efforts.includes("high")) return "high";
+  return efforts[Math.floor(efforts.length / 2)];
+}
+
+/**
  * What a saved choice means on this node now: an engine that is not ready is replaced by the default one, a model the
- * engine no longer lists by its own default, an effort the model does not take by none.
+ * engine no longer lists by the one it marks as its default, an effort the model does not take by its usual one. With a
+ * list, the choice always names a model and an effort, so what is shown is what is sent.
  */
 export function resolveChoice(
   engines: readonly EngineOffer[],
@@ -79,14 +92,18 @@ export function resolveChoice(
     engine.name === saved.engine &&
     saved.model !== undefined &&
     engine.models?.some((m) => m.id === saved.model) === true;
-  const model = keepsModel ? saved.model : undefined;
+  const model = keepsModel ? saved.model : engine.models?.find((m) => m.default === true)?.id;
   const efforts = effortsOf(engine, model);
-  const keepsEffort =
-    engine.name === saved.engine && saved.effort !== undefined && efforts.includes(saved.effort);
+  const effort =
+    engine.name === saved.engine && saved.effort !== undefined && efforts.includes(saved.effort)
+      ? saved.effort
+      : model === undefined
+        ? undefined
+        : usualEffort(modelOf(engine, model));
   return {
     engine: engine.name,
     ...(model === undefined ? {} : { model }),
-    ...(keepsEffort && saved.effort !== undefined ? { effort: saved.effort } : {}),
+    ...(effort === undefined ? {} : { effort }),
   };
 }
 
@@ -100,19 +117,15 @@ export function needsModel(engines: readonly EngineOffer[], choice: ManagerChoic
   );
 }
 
-/**
- * What the start of a conversation sends: the engine, and the model and effort only when they are not the engine's own
- * default (its `default` entry is sent as none, so the engine resolves it itself).
- */
-export function startOptions(
-  engines: readonly EngineOffer[],
-  choice: ManagerChoice,
-): { engine?: string; model?: string; effort?: Effort } {
-  const engine = engines.find((e) => e.name === choice.engine);
-  const model = engine?.models?.find((m) => m.id === choice.model);
+/** What the start of a conversation sends: the engine, the model and the effort as chosen. */
+export function startOptions(choice: ManagerChoice): {
+  engine?: string;
+  model?: string;
+  effort?: Effort;
+} {
   return {
     ...(choice.engine === undefined ? {} : { engine: choice.engine }),
-    ...(choice.model === undefined || model?.default === true ? {} : { model: choice.model }),
+    ...(choice.model === undefined ? {} : { model: choice.model }),
     ...(choice.effort === undefined ? {} : { effort: choice.effort }),
   };
 }
