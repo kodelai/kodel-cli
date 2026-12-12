@@ -776,7 +776,12 @@ const settingsBody = z
     pipelines: z.record(z.unknown()).optional(),
     repositories: z.array(z.record(z.unknown())).optional(),
     sync: z.record(z.unknown()).optional(),
-    serve: z.record(z.unknown()).optional(),
+    // Of the `serve` block only its `start` rules: the rest is the config's (`docs/serve.md`).
+    serve: z
+      .object({ start: z.unknown() })
+      .strict()
+      .refine((serve) => serve.start !== undefined)
+      .optional(),
   })
   .strict()
   .refine((b) => Object.keys(b).length > 0);
