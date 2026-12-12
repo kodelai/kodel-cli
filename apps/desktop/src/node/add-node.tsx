@@ -43,29 +43,26 @@ export function AddNode(props: {
       </button>
     </div>
   );
-  if (way === "pair") {
-    return (
-      <div class="add-node" data-way="pair">
-        {switcher}
-        <PairScreen
-          pair={props.pair}
-          onPaired={props.onAdded}
-          onCancel={props.onCancel}
-          drag={props.drag}
-          embedded={props.embedded ?? false}
-        />
-      </div>
-    );
-  }
+  // One frame for both ways, so the switch stays where it is when the person changes the way.
   return (
     <div
       class={`add-node ${props.embedded ? "node-pair-place" : "ws-solo ws-ap-place"}`}
-      data-way="install"
+      data-way={way}
       data-tauri-drag-region
     >
       {props.drag && !props.embedded ? <div class="desktop-drag" data-tauri-drag-region /> : null}
       {switcher}
-      <SshWizard onInstalled={props.onAdded} onCancel={props.onCancel} />
+      {way === "pair" ? (
+        <PairScreen
+          pair={props.pair}
+          onPaired={props.onAdded}
+          onCancel={props.onCancel}
+          drag={false}
+          embedded
+        />
+      ) : (
+        <SshWizard onInstalled={props.onAdded} onCancel={props.onCancel} />
+      )}
     </div>
   );
 }

@@ -237,6 +237,10 @@
   align-items: center;
   gap: 14px;
 }
+/* The switch keeps its place at the top: the two forms are of different heights. */
+.add-node.ws-ap-place {
+  justify-content: flex-start;
+}
 .add-node[data-way="pair"] > :last-child {
   align-self: stretch;
 }
