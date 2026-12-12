@@ -4,6 +4,9 @@
  * and `KODEL_ENGINE=1` is forced so every human-only command refuses inside a session.
  * `engineEnv` (a run's step) is a separate function and its output is unchanged.
  */
+import { resolve } from "node:path";
+import { canonicalPath, isSameOrInside } from "./sandbox/policy";
+
 const WINDOW_VARS = [
   /^VSCODE_/,
   /^TMUX/,
@@ -29,16 +32,29 @@ export function setWithheldVariables(
   withheld.clear();
   for (const r of rules) {
     const under = withheld.get(r.name) ?? [];
-    withheld.set(r.name, [...under, ...r.passUnder]);
+    const roots = r.passUnder.map(canonical).filter((p): p is string => p !== undefined);
+    withheld.set(r.name, [...under, ...roots]);
   }
 }
 
-const inside = (cwd: string, root: string) =>
-  cwd === root || cwd.startsWith(root.endsWith("/") ? root : `${root}/`);
+/**
+ * A folder as it is on disk: `..` resolved and links followed (`/w/a/../b` is not inside `/w/a`). One that cannot be
+ * made so is not known, which withholds every name and passes no secret.
+ */
+const canonical = (path: string): string | undefined => {
+  try {
+    return canonicalPath(resolve(path));
+  } catch {
+    return undefined;
+  }
+};
+
+const inside = (cwd: string, root: string) => isSameOrInside(root, cwd);
 
 /** The names withheld from an agent that works in `cwd` (all of them when `cwd` is not known). */
-export function withheldIn(cwd: string | undefined): Set<string> {
+export function withheldIn(folder: string | undefined): Set<string> {
   const out = new Set<string>();
+  const cwd = folder === undefined ? undefined : canonical(folder);
   for (const [name, under] of withheld) {
     const passed = cwd !== undefined && under.some((root) => inside(cwd, root));
     if (!passed) out.add(name);
@@ -63,13 +79,16 @@ export function setSuppliedVariables(
   supplied.clear();
   for (const v of values) {
     if (v.name.startsWith("KODEL_") || v.value === "") continue;
-    supplied.set(v.name, [...(supplied.get(v.name) ?? []), { root: v.root, value: v.value }]);
+    const root = canonical(v.root);
+    if (root === undefined) continue;
+    supplied.set(v.name, [...(supplied.get(v.name) ?? []), { root, value: v.value }]);
   }
 }
 
 /** The passed-on values for an agent that works in `cwd`; none when `cwd` is not known. */
-export function suppliedIn(cwd: string | undefined): Record<string, string> {
+export function suppliedIn(folder: string | undefined): Record<string, string> {
   const out: Record<string, string> = {};
+  const cwd = folder === undefined ? undefined : canonical(folder);
   if (cwd === undefined) return out;
   for (const [name, places] of supplied) {
     // The deepest root wins: a project inside another one passes its own value.

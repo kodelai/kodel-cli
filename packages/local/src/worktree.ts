@@ -193,23 +193,30 @@ export class GitWorktreeProvider implements WorkdirProvider {
     if (input.callerCwd !== undefined) {
       // A run started from inside a workspace of clones (a skill) works in it.
       const clones = await this.clonesAround(input.callerCwd);
-      if (clones !== undefined) return this.joined(clones, user);
+      const inClones = clones === undefined ? undefined : await this.joined(clones, user);
+      if (inClones !== undefined) return inClones;
       const reused = await this.reusable(input.callerCwd);
-      if (reused) return this.joined(reused, user);
+      const inReused = reused === undefined ? undefined : await this.joined(reused, user);
+      if (inReused !== undefined) return inReused;
     }
     if (input.task !== undefined && input.reuse !== undefined) {
-      const reused = await this.ofTask(input.task, input.reuse);
-      if (reused !== undefined) return this.joined(reused, user);
+      const reused = await this.ofTask(input.task, input.reuse, user);
+      if (reused !== undefined) return reused;
     }
     return this.create(input.runId, user, input.task, input.template);
   }
 
   /**
-   * The workspace of a task a new run may work in: made by the node for the task, ready, a worktree of this
-   * repository still, and held by no run that has not ended (people's sessions may work beside it). The one used
-   * last first.
+   * The workspace of a task a new run may work in, taken for it: made by the node for the task, ready, a worktree of
+   * this repository still, and held by no run that has not ended (people's sessions may work beside it). The one used
+   * last first. It is taken under its record's lock, and only while it is still ready and no run took it since it was
+   * found free: the sweep that takes it away, or another start, wins over this one.
    */
-  private async ofTask(task: string, reuse: TaskReuse): Promise<Workdir | undefined> {
+  private async ofTask(
+    task: string,
+    reuse: TaskReuse,
+    user: WorkspaceUser,
+  ): Promise<Workdir | undefined> {
     if (this.records === undefined) return undefined;
     const project = await realPath(this.root);
     const found = listWorkspaceRecords(this.records.stateBase, project)
@@ -224,6 +231,8 @@ export class GitWorktreeProvider implements WorkdirProvider {
       }
       const repo = record.repos[0];
       if (repo === undefined) continue;
+      const taken = await joinWorkspace(this.records.stateBase, record.id, user, undefined, record);
+      if (taken === undefined) continue;
       const base = await readHead(record.path);
       return {
         path: record.path,
@@ -326,13 +335,16 @@ export class GitWorktreeProvider implements WorkdirProvider {
     };
   }
 
-  /** A folder that is reused gets its new user in the record. */
-  private async joined(workdir: Workdir, user: WorkspaceUser): Promise<Workdir> {
+  /**
+   * A folder that is reused gets its new user in the record; `undefined` when its record refuses one (it is being
+   * made, failed, or taken away), so the caller looks elsewhere.
+   */
+  private async joined(workdir: Workdir, user: WorkspaceUser): Promise<Workdir | undefined> {
     if (this.records === undefined) return workdir;
     const found = workspaceOfFolder(this.records.stateBase, workdir.path);
     if (found === undefined || found.path !== workdir.path) return workdir;
-    await joinWorkspace(this.records.stateBase, found.id, user);
-    return { ...workdir, workspace: found.id };
+    const taken = await joinWorkspace(this.records.stateBase, found.id, user);
+    return taken === undefined ? undefined : { ...workdir, workspace: found.id };
   }
 
   /** The node's record of a folder it made: what a sandbox opens of git comes from here, not from the folder. */
@@ -508,14 +520,14 @@ export class GitWorktreeProvider implements WorkdirProvider {
     const user: WorkspaceUser = { kind: "session", wid: input.wid };
     if (input.sharedWith !== undefined) {
       const clones = await this.clonesAround(input.sharedWith);
-      if (clones !== undefined) {
-        const joined = await this.joined(clones, user);
-        return { ...joined, shared: true, branch: clones.branch ?? "(detached)" };
+      const inClones = clones === undefined ? undefined : await this.joined(clones, user);
+      if (clones !== undefined && inClones !== undefined) {
+        return { ...inClones, shared: true, branch: clones.branch ?? "(detached)" };
       }
       const reused = await this.reusable(input.sharedWith);
-      if (reused) {
-        const joined = await this.joined(reused, user);
-        return { ...joined, shared: true, branch: await branchOf(reused.path) };
+      const inReused = reused === undefined ? undefined : await this.joined(reused, user);
+      if (reused !== undefined && inReused !== undefined) {
+        return { ...inReused, shared: true, branch: await branchOf(reused.path) };
       }
     }
     const made = await this.create(input.wid, user, input.task, input.template);
@@ -525,7 +537,7 @@ export class GitWorktreeProvider implements WorkdirProvider {
   private async rootIsDirty(): Promise<boolean> {
     // The pathspecs are relative to `root`, the project folder, so a package project looks at itself.
     const { stdout } = await git(
-      ["status", "--porcelain", "--", ".", ":(exclude).kodel"],
+      ["status", "--porcelain", "--ignore-submodules=all", "--", ".", ":(exclude).kodel"],
       this.root,
       { GIT_OPTIONAL_LOCKS: "0" },
     );

@@ -1,3 +1,4 @@
+/** @jsxImportSource preact */
 /**
  * The panels right of the centre (docs/ui.md, "Panels"): the columns of panels-model.ts as the page draws them, with
  * their tabs, the ‹ back of a tab, the switcher of a column of three, and the drag that moves a panel or resizes a

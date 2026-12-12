@@ -88,7 +88,12 @@ export function parseFrom(value: string): PluginFrom {
       }
     }
     if (url === "" || /\s/.test(url)) throw bad();
-    if (/^[a-z][a-z0-9+.-]*:\/\/[^/]*@/i.test(url) && !/^ssh:\/\/[a-z0-9._-]+@[^:/]/i.test(url)) {
+    // An scp-style url (`git@host:path`, no scheme) carries a user at most: a `user:token@` before its `@` is a credential.
+    const scpAt = url.includes("://") ? -1 : url.indexOf("@");
+    if (
+      (/^[a-z][a-z0-9+.-]*:\/\/[^/]*@/i.test(url) && !/^ssh:\/\/[a-z0-9._-]+@[^:/]/i.test(url)) ||
+      (scpAt >= 0 && url.slice(0, scpAt).includes(":"))
+    ) {
       throw new KodelError(
         "CONFIG_INVALID",
         "a git url must not carry a user, a password or a token",

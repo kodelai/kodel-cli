@@ -349,6 +349,20 @@ export const MCP_ACCESS_ROUTES: ReadonlySet<RouteKey> = new Set<RouteKey>([
   "DELETE /v1/node/mcp-tokens/{token}",
 ]);
 
+/**
+ * Whether a `{name}` of the address, decoded, could be read as a path (`..`, a separator, a control character): no id,
+ * name, key or number of the node's is one, and a route that puts its name into a path would leave its folder with it.
+ * `matchRoute` decodes every `{name}`, so a route that does so refuses such a name itself.
+ */
+export function pathLikeParam(value: string): boolean {
+  if (value === "." || value === ".." || value.includes("/") || value.includes("\\")) return true;
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) return true;
+  }
+  return false;
+}
+
 export type RouteMatch =
   | { found: true; route: Route; key: RouteKey; params: Record<string, string> }
   | { found: false; status: 404 | 405 };

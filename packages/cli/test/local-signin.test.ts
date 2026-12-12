@@ -257,6 +257,7 @@ describe("lsok the handler on the local socket", () => {
     expect([...STREAM_ROUTES].sort()).toEqual([
       "GET /v1/events",
       "GET /v1/managers/{manager}/events",
+      "GET /v1/node/plugins/dev/{plugin}/sessions/{session}/events",
       "GET /v1/projects/{id}/runs/{run}/agent/events",
       "GET /v1/projects/{id}/runs/{run}/feed/events",
       "GET /v1/projects/{id}/workers/{wid}/events",

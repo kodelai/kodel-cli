@@ -315,6 +315,19 @@ export interface AskOptions {
 /** The longest wait between two openings of a conversation's feed that keeps ending (its session does not run). */
 const AGAIN_MAX_MS = 10_000;
 
+/**
+ * A question the voice passes to the manager. The voice's model wrote it from what it heard, and a tool's answer the
+ * model read may have shaped it: it is marked as coming through the voice, so that it is never taken for the person's
+ * own word (their consent to force, confirm or decide anything).
+ */
+export type VoiceQuestion = Parameters<ManagerService["send"]>[1] & { via: "voice" };
+
+/** Whether a person's message is the question: the question itself, or the question after a note the node put first. */
+function asksThis(text: string, question: string): boolean {
+  const said = text.trim();
+  return said === question || said.endsWith(`\n${question}`);
+}
+
 const STILL_WORKING =
   "The manager is still working on it. Tell the person in a few words that you will say the answer when it comes, and go on with the talk; its answer will come as another result of ask_manager.";
 const BEHIND =
@@ -332,6 +345,7 @@ export async function askManager(
   options: AskOptions,
 ): Promise<VoiceToolAnswer> {
   const { waitMs, lateMs, sentAt, againMs = 250 } = options;
+  const asked = question.trim();
   // The stream replays the whole conversation first: a person's message from before this call is an older turn,
   // even when it asked the same thing.
   const askedAt = sentAt ?? Date.now() - 1000;
@@ -381,7 +395,7 @@ export async function askManager(
       again = againMs;
       const turn = "turn" in event ? `${session}:${String(event.turn)}` : undefined;
       const fresh = typeof event.ts !== "number" || event.ts >= askedAt;
-      if (event.type === "message.person" && fresh && event.text.includes(question)) {
+      if (event.type === "message.person" && fresh && asksThis(event.text, asked)) {
         target = turn;
         answer = "";
         return;
@@ -422,7 +436,8 @@ export async function askManager(
       });
       if (sent) return;
       sent = true;
-      managers.send(id, { text: question }).catch((error: unknown) => {
+      const message: VoiceQuestion = { text: asked, via: "voice" };
+      managers.send(id, message).catch((error: unknown) => {
         finish(
           `The question could not be sent: ${error instanceof Error ? error.message : String(error)}`,
         );
@@ -526,6 +541,8 @@ export async function relayVoice(input: {
   const waiting = new Set<VoiceToolPending>();
   // Late answers that came while the talk was paused at its limit: told when the person goes on, never paid for before.
   const held: { tool: string; text: string }[] = [];
+  // The same for the first answers of calls: a result passed on lets the engine answer with it, which is paid for.
+  const heldResults: { callId: string; output: string }[] = [];
   const finish = () => {
     if (ended) return;
     ended = true;
@@ -578,7 +595,8 @@ export async function relayVoice(input: {
     if (pending !== undefined && ended) pending.cancel();
     const clean = redact(output).slice(0, VOICE_TOOL_OUTPUT_LIMIT);
     recorder?.event("tool-output", { id: event.callId, name: event.name, args, ok, output: clean });
-    session.toolResult(event.callId, clean);
+    if (paused) heldResults.push({ callId: event.callId, output: clean });
+    else session.toolResult(event.callId, clean);
     const ms = now() - started;
     const short = clean.replace(/\s+/g, " ");
     write({
@@ -701,6 +719,7 @@ export async function relayVoice(input: {
       paused = false;
       say({ type: "resumed", limit: allowed });
       input.audit?.("voice went on past its limit");
+      for (const one of heldResults.splice(0)) session.toolResult(one.callId, one.output);
       for (const one of held.splice(0)) session.tell?.(one.tool, one.text);
     }
   });

@@ -19,6 +19,16 @@ export function devPluginBadge(p: DevPluginView): { tone: PluginTone; text: stri
   return { tone: "done", text: `v${p.last}` };
 }
 
+/** The mark the node ends a diff with when it cut a long one short. */
+const DIFF_CUT = "\n… (cut)\n";
+
+/** The heading of the version card's diff: it says "in full" only of a diff the node did not cut. */
+export function diffLabel(diff: string): string {
+  return diff.endsWith(DIFF_CUT)
+    ? "The changes, cut short: the rest is in the folder"
+    : "The changes in full";
+}
+
 /** What the version card says of the folder against the last version. */
 export function checkHeadline(c: DevPluginCheckView): string {
   if (c.changes.length === 0) {

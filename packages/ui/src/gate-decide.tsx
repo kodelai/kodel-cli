@@ -21,6 +21,7 @@ import {
   type ReviewDraft,
   reasonWith,
   removalOf,
+  SendDraftedError,
   sendDrafted,
   wholeGateComment,
 } from "./review-model";
@@ -64,7 +65,15 @@ export interface GateDecideInput {
    * and the node refuses it when the run moved on since.
    */
   head?: string;
+  /**
+   * Whether the gate's detail is read at the attempt decided (`decision.attempt`): only then is `head` what the person
+   * was shown. An Approve waits for it, so a `merge` is never approved without the commit it stands on.
+   */
+  shown: boolean;
 }
+
+/** Why Approve is off while the gate's detail is still being read. */
+export const NOT_SHOWN_YET = "The gate is still being read";
 
 export interface GateDecideFlow {
   busy: boolean;
@@ -99,7 +108,8 @@ export function useGateDecide(input: GateDecideInput): GateDecideFlow {
   const [unseen, setUnseen] = useState(0);
   const [confirm, setConfirm] = useState<GateDecideFlow["confirm"]>();
   const [choice, setChoice] = useState<CommentsChoice | undefined>();
-  const attempt = input.decision.attempt ?? 1;
+  // The attempt the person looks at: a decision that names none is not guessed (an older attempt's comments).
+  const attempt = input.decision.attempt;
   const close = () => {
     setOpening(undefined);
     setUnseen(0);
@@ -130,6 +140,14 @@ export function useGateDecide(input: GateDecideInput): GateDecideFlow {
    * agent (`carry`), and deletes them with the recorded ones (`drop`).
    */
   const decide = async (decision: GateDecision, comments?: CommentsChoice) => {
+    if (attempt === undefined) {
+      notify("The gate's attempt is not known yet: try again once it shows", false);
+      return;
+    }
+    if (decision === "approve" && !input.shown) {
+      notify(`${NOT_SHOWN_YET}: approve it once it shows`, false);
+      return;
+    }
     setBusy(true);
     try {
       const now = readGateDraft(draftKey);
@@ -173,6 +191,10 @@ export function useGateDecide(input: GateDecideInput): GateDecideFlow {
       if (warnings.length > 0) setConfirm({ decision, flow, questions: warnings });
       else await finish(decision, flow, comments);
     } catch (e) {
+      // What the node recorded before it failed is marked, so the decision tried again does not record it twice.
+      if (e instanceof SendDraftedError && e.sent.length > 0) {
+        writeGateDraft(draftKey, markSent(readGateDraft(draftKey), e.sent));
+      }
       notify(e instanceof ApiError ? e.message : String(e), false);
     } finally {
       setBusy(false);
@@ -185,6 +207,7 @@ export function useGateDecide(input: GateDecideInput): GateDecideFlow {
       setDraft((d) => dropComment(d, how.draft));
       return;
     }
+    if (attempt === undefined) return;
     setBusy(true);
     try {
       await api.deleteComment(runId, input.slug, attempt, how.recorded, project);

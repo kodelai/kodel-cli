@@ -118,7 +118,14 @@ fn open_remotes<R: Runtime>(app: &tauri::AppHandle<R>) {
 /// Starts the app. With `--smoke` it exits 0 once the main window has loaded its page, and 1 if it has not
 /// within [`SMOKE_TIMEOUT`]: the check that a built bundle starts and finds its frontend.
 pub fn run() {
-    let context = tauri::generate_context!();
+    #[cfg_attr(not(feature = "e2e"), allow(unused_mut))]
+    let mut context = tauri::generate_context!();
+    // Each start of an end-to-end build gets web storage of its own, kept in memory: a spec starts with none, and
+    // what one leaves (drafts, open panels) reaches neither the next nor any other build of the app.
+    #[cfg(feature = "e2e")]
+    for window in &mut context.config_mut().app.windows {
+        window.incognito = true;
+    }
     let resources =
         tauri::utils::platform::resource_dir(context.package_info(), &tauri::Env::default()).ok();
     // `--kodel ...`: run the bundled kodel instead of the app (the `kodel` command of an AppImage).

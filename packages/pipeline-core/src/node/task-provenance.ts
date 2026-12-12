@@ -47,6 +47,15 @@ export function parseTaskProvenance(text: string): TaskProvenanceRecord {
   return record;
 }
 
+/** The text of a record: every field held to the rules `parseTaskProvenance` reads by, or `INVALID_ARGUMENTS`. */
 export function taskProvenanceText(record: TaskProvenanceRecord): string {
-  return stringify({ v: TASK_PROVENANCE_VERSION, ...record });
+  const checked = recordSchema.safeParse({ v: TASK_PROVENANCE_VERSION, ...record });
+  if (!checked.success) {
+    throw new KodelError(
+      "INVALID_ARGUMENTS",
+      "the provenance record cannot be written",
+      checked.error.issues,
+    );
+  }
+  return stringify(checked.data);
 }

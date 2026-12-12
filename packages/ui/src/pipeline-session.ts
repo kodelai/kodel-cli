@@ -103,6 +103,12 @@ export async function loadPipeline(api: NodeClient, project: string, name: strin
   }
 }
 
+/** Why a change made in the form is not taken: the text holds a value that looks like a secret. */
+export const REDACTED_EDIT =
+  "The text holds something that looks like a secret, so the form cannot change it: edit the YAML instead";
+
+/** The latest check asked, by pipeline: an answer of another pipeline's check is never older than this one's. */
+const sequences = new Map<string, number>();
 let sequence = 0;
 
 /**
@@ -116,7 +122,10 @@ export async function changeDraft(
   text: string,
   edits: PipelineEdit[] = [],
 ): Promise<PipelineCheckView | undefined> {
+  const key = keyOf(project, name);
   const now = ++sequence;
+  sequences.set(key, now);
+  const latest = () => sequences.get(key) === now;
   const s = updateSession(project, name, (old) => ({
     draft: { ...(old.draft ?? draftOf(old.view)), text },
     checking: true,
@@ -124,7 +133,16 @@ export async function changeDraft(
   const base = s.draft?.base === undefined ? undefined : s.name;
   try {
     const check = await api.checkPipeline(text, base, edits, project);
-    if (now !== sequence) return check;
+    if (!latest()) return check;
+    if (check.yaml?.includes("[REDACTED:") === true) {
+      // A text the node redacted is not the person's text: taken as the draft, the marker would be saved in place of
+      // the value. The form's edit is refused instead of lost, and the draft stays as the person wrote it.
+      updateSession(project, name, () => ({
+        checking: false,
+        check: { ok: false, issues: [{ message: REDACTED_EDIT, path: [] }] },
+      }));
+      return check;
+    }
     updateSession(project, name, (old) => ({
       check,
       checking: false,
@@ -135,7 +153,7 @@ export async function changeDraft(
     }));
     return check;
   } catch (e) {
-    if (now === sequence) {
+    if (latest()) {
       updateSession(project, name, () => ({
         checking: false,
         check: {

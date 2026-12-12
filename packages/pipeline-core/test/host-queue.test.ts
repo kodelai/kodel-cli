@@ -50,19 +50,37 @@ describe("ph1exec the places of the executor, by turns", () => {
   test("ph1exec_the_executor_limit_holds_over_every_project", () => {
     const queue = new HostQueue(() => 3);
     expect(queue.report("a", { working: 2, wanted: 5 })).toMatchObject({ granted: 1, max: 3 });
-    // The place given to a counts until a reports again.
+    // The place given to a counts until a's `working` grows by it.
     expect(queue.report("b", { working: 0, wanted: 2 })).toMatchObject({
       granted: 0,
       short: "max_agents",
     });
     expect(queue.load()).toEqual({ max_agents: 3, working: 3, projects: { a: 3, b: 0 } });
-    // a's agent reached a gate and b still waits: the two free places go one to each, b first (its turn), so a
-    // gets one and leaves one to b.
+    // a's agent reached a gate while the place it was given may still be starting: that place stays a's, so one
+    // place is free, and it is b's turn.
     expect(queue.report("a", { working: 1, wanted: 5 })).toMatchObject({
-      granted: 1,
+      granted: 0,
       short: "turn",
     });
     expect(queue.report("b", { working: 0, wanted: 2 })).toMatchObject({ granted: 1, max: 1 });
+    // a's agent started: a's `working` grows by it and the place is counted once.
+    expect(queue.report("a", { working: 2, wanted: 5 })).toMatchObject({
+      granted: 0,
+      short: "max_agents",
+    });
+    expect(queue.load()).toEqual({ max_agents: 3, working: 3, projects: { a: 2, b: 1 } });
+  });
+
+  test("ph1exec_a_place_given_and_never_started_is_free_after_a_few_looks", () => {
+    const queue = new HostQueue(() => 1);
+    expect(queue.report("a", { working: 0, wanted: 1 }).granted).toBe(1);
+    // The start failed: a reports nothing at work, and the place stays taken for a few looks...
+    queue.look();
+    expect(queue.report("a", { working: 0, wanted: 1 }).granted).toBe(0);
+    expect(queue.report("b", { working: 0, wanted: 1 }).granted).toBe(0);
+    // ...then it is free again.
+    for (let i = 0; i < 3; i += 1) queue.look();
+    expect(queue.report("b", { working: 0, wanted: 1 }).granted).toBe(1);
   });
 
   test("ph1exec_one_project_cannot_take_every_place", () => {

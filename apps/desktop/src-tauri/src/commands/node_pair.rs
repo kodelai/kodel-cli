@@ -6,10 +6,13 @@ use std::time::Duration;
 
 use tauri::State;
 
+use crate::commands::node_forget::end_connections;
 use crate::commands::nodes_list::{NodesAnswer, answer};
 use crate::error::CommandError;
 use crate::node::Node;
 use crate::node::remote::{self, Address};
+use crate::node::tunnel::Tunnels;
+use crate::node::voice::Voices;
 
 /// How long the pairing waits for the node.
 pub const PAIR_TIMEOUT: Duration = Duration::from_secs(20);
@@ -47,14 +50,19 @@ fn hostname() -> Option<String> {
 #[tauri::command]
 pub async fn node_pair(
     node: State<'_, Node>,
+    tunnels: State<'_, Tunnels>,
+    voices: State<'_, Voices>,
     address: String,
     code: String,
     name: Option<String>,
 ) -> Result<NodesAnswer, CommandError> {
     let address = Address::parse(&address)?;
     let paired = remote::pair(&address, &code, &default_device_name(), PAIR_TIMEOUT).await?;
-    node.remotes()
+    let added = node
+        .remotes()
         .add(&address, name.as_deref(), paired)
         .await?;
+    // A node paired again: what is open to it still carries the credential the node has just revoked.
+    end_connections(&node, &tunnels, &voices, &added.id, &added.address);
     Ok(answer(&node))
 }

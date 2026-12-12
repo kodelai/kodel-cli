@@ -117,6 +117,15 @@ export interface PluginProcessOptions {
   startTimeoutMs?: number;
   /** For tests: no `--permission` (Bun cannot run the host under it). */
   noPermission?: boolean;
+  /**
+   * What to start in place of the process (the node's sandbox around an untried plugin, TASK-M4CA); the process as it
+   * is when absent. `--permission` stays inside it as a second fence.
+   */
+  wrap?: (spawn: { argv: string[]; cwd: string; env: Record<string, string> }) => {
+    argv: string[];
+    cwd: string;
+    env: Record<string, string>;
+  };
 }
 
 interface Pending {
@@ -150,7 +159,7 @@ export class PluginProcess {
   async start(): Promise<void> {
     const o = this.o;
     const node = o.node ?? findNode();
-    const env: NodeJS.ProcessEnv = {};
+    const env: Record<string, string> = {};
     for (const name of BASE_ENV) {
       const v = process.env[name];
       if (v !== undefined) env[name] = v;
@@ -178,9 +187,11 @@ export class PluginProcess {
           `--allow-fs-write=${storage}`,
         ];
     args.push("--disable-warning=ExperimentalWarning", hostScript, entry, storage);
-    const child = spawn(node.path, args, {
-      cwd: root,
-      env,
+    const plain = { argv: [node.path, ...args], cwd: root, env };
+    const started = o.wrap === undefined ? plain : o.wrap(plain);
+    const child = spawn(started.argv[0] as string, started.argv.slice(1), {
+      cwd: started.cwd,
+      env: started.env,
       stdio: ["pipe", "pipe", "pipe"],
       detached: process.platform !== "win32",
       windowsHide: true,
@@ -258,12 +269,24 @@ export class PluginProcess {
         this.kill(`${method} did not answer within ${Math.round(timeoutMs / 1000)} s`);
       }, timeoutMs);
       timer.unref?.();
+      const cancel = () => {
+        this.notify("$/cancel", { id });
+        const p = this.pending.get(id);
+        if (!p) return;
+        clearTimeout(p.timer);
+        this.pending.delete(id);
+        p.reject(failed(this.o.plugin, `${method} was cancelled`));
+      };
+      // A long-lived signal (a session's) outlives many calls: each call takes its listener away when it settles.
+      const settled = () => signal?.removeEventListener("abort", cancel);
       this.pending.set(id, {
         resolve: (v) => {
+          settled();
           resolve(v);
           this.release();
         },
         reject: (e) => {
+          settled();
           reject(e);
           this.release();
         },
@@ -272,14 +295,6 @@ export class PluginProcess {
       });
       this.hold();
       if (signal) {
-        const cancel = () => {
-          this.notify("$/cancel", { id });
-          const p = this.pending.get(id);
-          if (!p) return;
-          clearTimeout(p.timer);
-          this.pending.delete(id);
-          p.reject(failed(this.o.plugin, `${method} was cancelled`));
-        };
         if (signal.aborted) cancel();
         else signal.addEventListener("abort", cancel, { once: true });
       }

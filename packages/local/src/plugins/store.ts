@@ -9,14 +9,16 @@
  *   <base>/verified/<tree hash>/          the copy that runs, written at trust
  *   <base>/secrets/projects/<project>.json the project's secrets (../project-secrets.ts)
  *
- * A plugin bundled with kodel (`from: builtin:<name>`, `bundled.ts`) runs from kodel's own folder and is trusted with
- * kodel: it has no trust record and no verified copy. A version of a plugin developed on the node
- * (`from: plugin:<id>@v<N>`, `dev.ts`) runs from its own copy and is trusted on the whole node by the person's
- * acceptance of it: it has no trust record of a project either.
+ * A plugin bundled with kodel (`from: builtin:<name>`, `bundled.ts`) runs from kodel's own folder and its code is
+ * trusted with kodel: it has no verified copy, and no trust record while its source gives no options. Its options are
+ * the settings file's, and one decides where the node's sign-in goes (the GitHub plugin's `api_url`): a bundled source
+ * with options is trusted by the person like any other, its record pinning that source (not kodel's code). A version
+ * of a plugin developed on the node (`from: plugin:<id>@v<N>`, `dev.ts`) runs from its own copy and is trusted on the
+ * whole node by the person's acceptance of it: it has no trust record of a project either.
  *
  * Nothing here runs plugin code; `prepare` says what may run and from where.
  */
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -184,6 +186,7 @@ export class PluginStore {
       config: sha256(canonicalConfig(entry)),
     };
     const bundled = from.kind === "builtin";
+    const bundledWithOptions = bundled && Object.keys(entry.options ?? {}).length > 0;
     if (accepted !== undefined && accepted.hashes.tree !== hashes.tree) {
       throw new KodelError(
         "PLUGIN_UNTRUSTED",
@@ -192,14 +195,20 @@ export class PluginStore {
         { plugin: id },
       );
     }
-    const record = bundled || accepted ? undefined : await this.readTrust(project, id);
-    let changed: ("code" | "manifest" | "config")[] =
-      bundled || accepted
+    const record =
+      (bundled && !bundledWithOptions) || accepted ? undefined : await this.readTrust(project, id);
+    let changed: ("code" | "manifest" | "config")[] = bundled
+      ? // kodel's own code and manifest change with kodel; only the source the person trusted is pinned.
+        bundledWithOptions && record?.hashes.config !== hashes.config
+        ? ["config"]
+        : []
+      : accepted
         ? []
         : record
           ? changedParts(record, hashes)
           : ["code", "manifest", "config"];
     const legacy =
+      !bundled &&
       record !== undefined &&
       changed.includes("config") &&
       record.hashes.config === sha256(legacyCanonicalConfig(entry));
@@ -253,7 +262,7 @@ export class PluginStore {
         { plugin: id },
       );
     }
-    if (c.bundled) {
+    if (c.bundled && Object.keys(entry.options ?? {}).length === 0) {
       throw new KodelError(
         "INVALID_ARGUMENTS",
         `plugin "${id}" is bundled with kodel and trusted with it; there is nothing to trust`,
@@ -274,7 +283,8 @@ export class PluginStore {
         { plugin: id, changed: changedParts({ hashes: shown } as TrustRecord, c.hashes) },
       );
     }
-    await copyTree(c.root, c.tree, this.verifiedDir(c.hashes.tree));
+    // A bundled plugin runs from kodel's own folder: its record pins the source, and there is no copy to keep.
+    if (!c.bundled) await copyTree(c.root, c.tree, this.verifiedDir(c.hashes.tree));
     const record: TrustRecord = {
       v: TRUST_RECORD_VERSION,
       project,
@@ -287,8 +297,8 @@ export class PluginStore {
     };
     const file = this.trustFile(project, id);
     await mkdir(join(file, ".."), { recursive: true, mode: 0o700 });
-    const tmp = `${file}.tmp-${process.pid}`;
-    await writeFile(tmp, `${JSON.stringify(record, null, 2)}\n`, { mode: 0o600 });
+    const tmp = `${file}.tmp-${process.pid}-${randomBytes(6).toString("hex")}`;
+    await writeFile(tmp, `${JSON.stringify(record, null, 2)}\n`, { mode: 0o600, flag: "wx" });
     await rename(tmp, file);
     return record;
   }
@@ -301,6 +311,16 @@ export class PluginStore {
    */
   async prepare(project: string, id: string, entry: PluginEntry): Promise<PreparedPlugin> {
     const c = await this.inspect(project, id, entry);
+    if (c.bundled && c.changed.length > 0) {
+      throw new KodelError(
+        "PLUGIN_UNTRUSTED",
+        c.record
+          ? `the source of plugin "${id}" bundled with kodel changed since it was trusted (its options); only the person can trust it again`
+          : `plugin "${id}" is bundled with kodel, but its source gives options (where it talks, where the node's sign-in goes); only the person can trust them`,
+        undefined,
+        { plugin: id, changed: c.changed, command: `kodel plugin trust ${id}` },
+      );
+    }
     if (c.bundled || c.accepted) {
       const storageDir = this.storageDir(id);
       await mkdir(storageDir, { recursive: true, mode: 0o700 });

@@ -11,20 +11,23 @@ jobs:
   licenses:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
       - run: bun install --frozen-lockfile
       # Every dependency must have a license compatible with Apache-2.0.
       - run: node scripts/check-licenses.mjs
+      # No known high or critical vulnerability in what kodel ships (the dev tools are left to Dependabot).
+      # GHSA-mrhx-c7xc-m3w5 (zod) is fixed only in zod 4, and kodel stays on zod 3 with Kodel Server for now.
+      - run: bun audit --production --audit-level=high --ignore=GHSA-mrhx-c7xc-m3w5
       # The end-to-end tools of the desktop app are installed apart from the workspace.
       - run: bun install --frozen-lockfile
         working-directory: apps/desktop/e2e
       - run: node scripts/check-licenses.mjs --dir apps/desktop/e2e
-      # The Rust crates of the desktop shell: licenses, and nothing from outside crates.io.
-      - uses: EmbarkStudios/cargo-deny-action@v2
+      # The Rust crates of the desktop shell: licenses, nothing from outside crates.io, and no known advisory.
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
         with:
           manifest-path: apps/desktop/src-tauri/Cargo.toml
-          command: check licenses bans sources
+          command: check advisories licenses bans sources
 
   # The PTY module is native: only an install of the packed CLI on a real system shows that it arrives and
   # works. A check that cannot open a terminal here fails instead of skipping.
@@ -39,9 +42,9 @@ jobs:
     env:
       KODEL_REQUIRE_PTY: "1"
     steps:
-      - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
       - run: npm install -g pnpm@10
@@ -52,9 +55,19 @@ jobs:
       - run: node scripts/check-pty-artifact.mjs
       # The real-terminal tests against the built artifact, and the PTY goldens against a real holder.
       - run: bun test tests/pty --timeout 60000
-      # The tests of the local adapters that bind a unix socket or read the process table skip where they
-      # cannot run; here a skip is a failure (`KODEL_REQUIRE_PTY` is set for the whole job).
-      - run: bun test packages/local
+      # The tests of the local adapters that bind a unix socket (`test/helpers/socket-env.ts`) skip where they
+      # cannot; here a skip is a failure (`KODEL_REQUIRE_PTY` is set for the whole job). Only those files: the rest of
+      # the package runs in `test`, where the process-table tests are required as well.
+      - run: >-
+          bun test
+          packages/local/test/session-pty.test.ts
+          packages/local/test/session-socket.test.ts
+          packages/local/test/attach-server.test.ts
+          packages/local/test/sdk-adapter.test.ts
+          packages/local/test/sdk-holder.test.ts
+          packages/local/test/sdk-sandbox.review.test.ts
+          packages/local/test/cards-holder.test.ts
+          packages/local/test/cards-notes.test.ts
         env:
           KODEL_REQUIRE_PROCTABLE: "1"
       - run: bun scripts/take-session-fixtures.mjs --check
@@ -67,23 +80,27 @@ jobs:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
       - run: bun run lint
-      - run: bun test
+      # Built once before the tests: the end-to-end tests run it, and in parallel none may rebuild it under another.
+      - run: bun run build
+      # The test files across the runner's cores, each in a process of its own. A test that starts real processes
+      # takes longer on a busy runner than its 5 s default, hence the longer bound.
+      - run: bun test --parallel --timeout 20000
         env:
+          KODEL_TEST_ARTIFACT_BUILT: "1"
           # The real process-table tests (sessions, the engine-step guard of `kodel mcp`) must run, not skip.
           KODEL_REQUIRE_PROCTABLE: "1"
           # The tests of the node's local socket must run, not skip.
           KODEL_REQUIRE_SOCKET: "1"
           # The onboarding end-to-end test (a real node, an empty folder, the window's six calls) must run, not skip.
           KODEL_REQUIRE_NODE: "1"
-      - run: bun run build
       # The shipped artifact must work on plain Node, not only under Bun.
       - run: node scripts/check-artifact.mjs
         env:
@@ -101,9 +118,9 @@ jobs:
     env:
       KODEL_REQUIRE_SANDBOX: "1"
     steps:
-      - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
       # Ubuntu 24.04 keeps unprivileged user namespaces from bubblewrap unless this is lifted.
@@ -131,9 +148,9 @@ jobs:
       run:
         working-directory: apps/desktop
     steps:
-      - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
       - name: Linux packages (WebKitGTK, the tray, bundling, a virtual display)
@@ -145,7 +162,7 @@ jobs:
           sudo apt-get install -y libdbus-1-dev gnome-keyring dbus-daemon
       # The version pinned in rust-toolchain.toml, with rustfmt and clippy.
       - run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: apps/desktop/src-tauri
       - run: bun install --frozen-lockfile
@@ -168,7 +185,7 @@ jobs:
       - run: bun run test
       # What the bundle's kodel is made of (Node, node-pty): checked against kodel-bundle.json and bun.lock on
       # every use, so the cache only saves the download.
-      - uses: actions/cache@v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: apps/desktop/.cache/downloads
           key: kodel-bundle-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/desktop/kodel-bundle.json', 'bun.lock') }}

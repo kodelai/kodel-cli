@@ -96,24 +96,41 @@ const range = (node: unknown): [number, number, number] | undefined => {
   return r ?? undefined;
 };
 
-/** A value as YAML on one line: a scalar as the library writes it, a list or a mapping of scalars in flow style. */
+/**
+ * A value as YAML on one line: a scalar as the library writes it, a list or a mapping of scalars in flow style. What
+ * the library writes on more than one line, or with a character a flow collection reads as its own (`a,b`), is
+ * written as a JSON string, which YAML reads the same in a block and in a flow.
+ */
 function inline(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(inline).join(", ")}]`;
   if (value !== null && typeof value === "object") {
     return `{ ${Object.entries(value)
-      .map(([k, v]) => `${k}: ${inline(v)}`)
+      .map(([k, v]) => `${keyText(k)}: ${inline(v)}`)
       .join(", ")} }`;
   }
-  return stringify(value, { lineWidth: 0 }).trimEnd();
+  const text = stringify(value, { lineWidth: 0 }).trimEnd();
+  return typeof value === "string" && /[\n,[\]{}]/.test(text) ? JSON.stringify(value) : text;
+}
+
+/** A key of a mapping as YAML: a key the library would quote, or one with a line break, is a JSON string. */
+function keyText(key: string | number): string {
+  if (typeof key === "number") return String(key);
+  return inline(key);
 }
 
 /** A value as it follows `key: ` in a block mapping whose keys are at `indent`. */
 function rendered(value: unknown, indent: number): string {
   if (typeof value === "string" && value.includes("\n")) {
     const pad = " ".repeat(indent + 2);
-    const body = value.endsWith("\n") ? value.slice(0, -1) : value;
+    const ends = /\n*$/.exec(value)?.[0].length ?? 0;
+    // Strip no final line break, clip one, keep more.
+    const chomp = ends === 0 ? "-" : ends === 1 ? "" : "+";
+    const body = value.slice(0, value.length - ends);
     const lines = body.split("\n").map((l) => (l === "" ? "" : pad + l));
-    return `${value.endsWith("\n") ? "|" : "|-"}\n${lines.join("\n")}\n`;
+    // A first line that starts with a space would be read as the indentation of the block: say it instead.
+    const first = lines.find((l) => l !== "");
+    const indicator = first !== undefined && first[pad.length] === " " ? "2" : "";
+    return `|${indicator}${chomp}\n${lines.join("\n")}\n${"\n".repeat(Math.max(0, ends - 1))}`;
   }
   return inline(value);
 }
@@ -267,9 +284,58 @@ function appendEdges(
   return [{ from: at, to: at, text: lines }];
 }
 
+/**
+ * The text with the value set, checked: it must read as the document with only that change made. A change made in
+ * the text that reads otherwise (a key or a value the text took as syntax) is made on the parsed document instead,
+ * and one that does not read right even then is refused.
+ */
 function setValue(text: string, doc: Document, path: (string | number)[], value: unknown): string {
   if (path.length === 0) throw refuse("set needs a path");
   if (path[0] === "version") throw refuse("the version of the format is not changed here");
+  const expected = parsed(text);
+  try {
+    if (value === undefined) expected.deleteIn(path);
+    else expected.setIn(path, expected.createNode(value));
+  } catch (error) {
+    throw refuse(`there is no place for a value at ${path.join(".")}: ${(error as Error).message}`);
+  }
+  const want = expected.toJS();
+  const out = setInText(text, doc, path, value);
+  if (readsAs(out, want)) return out;
+  const anew = expected.toString({ lineWidth: 0, flowCollectionPadding: true });
+  if (readsAs(anew, want)) return anew;
+  throw refuse("the value cannot be written at that place; change it in YAML");
+}
+
+function readsAs(text: string, want: unknown): boolean {
+  const doc = parseDocument(text);
+  return doc.errors.length === 0 && sameValue(doc.toJS(), want);
+}
+
+function sameValue(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    return (
+      Array.isArray(a) &&
+      Array.isArray(b) &&
+      a.length === b.length &&
+      a.every((item, i) => sameValue(item, b[i]))
+    );
+  }
+  if (a === null || b === null || typeof a !== "object" || typeof b !== "object") return false;
+  const ak = Object.keys(a);
+  const bk = Object.keys(b);
+  return (
+    ak.length === bk.length &&
+    ak.every(
+      (k) =>
+        Object.hasOwn(b, k) &&
+        sameValue((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k]),
+    )
+  );
+}
+
+function setInText(text: string, doc: Document, path: (string | number)[], value: unknown): string {
   const key = path[path.length - 1] as string | number;
   const parent = doc.getIn(path.slice(0, -1), true);
   if (isSeq(parent) && typeof key === "number") {
@@ -319,7 +385,7 @@ function setValue(text: string, doc: Document, path: (string | number)[], value:
   if (!first || end === undefined) return onDocument(doc, path, value);
   const indent = columnOf(text, first[0]);
   const at = endOfLine(text, end);
-  let line = `${" ".repeat(indent)}${key}: ${rendered(value, indent)}`;
+  let line = `${" ".repeat(indent)}${keyText(key)}: ${rendered(value, indent)}`;
   if (!line.endsWith("\n")) line += "\n";
   return splice(text, [{ from: at, to: at, text: line }]);
 }

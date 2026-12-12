@@ -56,10 +56,9 @@ describe("ghpol labels in the local tracker", () => {
     okOf(await service.create({ title: "b" }));
     const listed = okOf(await service.list({ label: "KODEL" })).tasks as { key: string }[];
     expect(listed.map((t) => t.key)).toEqual([a.key]);
-    expect((okOf(await service.list({})).tasks as { labels?: string[] }[])[0]?.labels).toEqual([
-      "kodel",
-      "ui",
-    ]);
+    // By its key: both tasks may be made in one millisecond, and then the list's order between them is not fixed.
+    const all = okOf(await service.list({})).tasks as { key: string; labels?: string[] }[];
+    expect(all.find((t) => t.key === a.key)?.labels).toEqual(["kodel", "ui"]);
     // An agent's change of the labels waits for the person like an edit: it could make the task start on its own.
     const changed = okOf(await service.update({ key: a.key, labels: [], by_agent: true })).task as {
       labels?: string[];

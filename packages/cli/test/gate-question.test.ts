@@ -53,6 +53,40 @@ function world(opts: { step?: NextStep; latest?: WorkerStatus | undefined; sendG
   return { deps, sent, asked, locked: () => locked };
 }
 
+describe("review: the gate and the agent are looked at again under the start lock", () => {
+  test("review_gate_question_a_gate_decided_while_the_lock_was_awaited_is_not_asked", async () => {
+    const w = world({ latest: status({ state: "exited", label: "exited", hostDriven: true }) });
+    let looks = 0;
+    const open = w.deps.open;
+    w.deps.open = async (id) => {
+      const run = await open(id);
+      if (run === undefined) return undefined;
+      return { ...run, inspect: async () => (++looks === 1 ? atGate : running) };
+    };
+    const done = await askAtGate(w.deps, { runId: RUN, question: "Why?", via: "web" });
+    expect(done).toMatchObject({ ok: false, why: "not_at_gate" });
+    expect(w.locked()).toBe(1);
+    expect(w.asked).toEqual([]);
+  });
+
+  test("review_gate_question_a_session_stopped_while_the_lock_was_awaited_stays_stopped", async () => {
+    const w = world({ latest: status({ state: "exited", label: "exited", hostDriven: true }) });
+    let reads = 0;
+    w.deps.statuses = async () =>
+      new Map([
+        [
+          RUN,
+          ++reads === 1
+            ? status({ state: "exited", label: "exited", hostDriven: true })
+            : status({ state: "killed", label: "stopped", stopped: true }),
+        ] as const,
+      ]);
+    const done = await askAtGate(w.deps, { runId: RUN, question: "Why?", via: "web" });
+    expect(done).toMatchObject({ ok: false, why: "no_agent" });
+    expect(w.asked).toEqual([]);
+  });
+});
+
 describe("t_gate_question a person's question at a gate", () => {
   test("t_gate_question_the_agent_is_told_to_answer_and_change_nothing", () => {
     const text = gateQuestionText(RUN, "review", "Why round here?");

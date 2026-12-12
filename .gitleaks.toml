@@ -51,3 +51,36 @@ description = "A made-up checkout key and an open private-key header the sdk hol
 condition = "AND"
 paths = ['''^packages/local/test/sdk-holder\.test\.ts$''']
 regexes = ['''abcdef012345''', '''-----BEGIN RSA PRIVATE KEY-----''']
+
+[[allowlists]]
+description = "Made-up secrets of the tests added by the review of alpha (2026-12-11), each in the one file that holds it"
+condition = "AND"
+paths = [
+  '''^packages/cli/test/manager-workspaces\.review\.test\.ts$''',
+  # The redaction of a manager's command line before the audit.
+  '''^packages/cli/test/manager-workspaces\.test\.ts$''',
+  '''^packages/cli/test/ui-pipelines-plugins-models\.review\.test\.ts$''',
+  '''^packages/pipeline-core/test/redact-events\.review\.test\.ts$''',
+  '''^packages/cli/test/web-server\.review\.test\.ts$''',
+]
+regexes = [
+  '''s3cr3t-token''',
+  '''ghp_abcdef0123456789''',
+  '''sekret-abc123xyz''',
+  '''dGhlIHNhbXBsZSBub25jZQ==''',
+]
+
+[[allowlists]]
+description = "Made-up keys of alpha's tests: a voice provider key, an AWS-shaped key the plugin proposal must refuse, a checkout key"
+condition = "AND"
+paths = [
+  '''^packages/cli/test/voice-settings\.test\.ts$''',
+  '''^packages/cli/test/plugin-proposals\.test\.ts$''',
+  '''^packages/local/test/cards-notes\.test\.ts$''',
+  '''^packages/local/test/cards-holder\.test\.ts$''',
+]
+regexes = ['''sk-test-abcd1234''', '''AKIAABCDEFGHIJKLMNOP''', '''abcdef012345''']
+
+[[allowlists]]
+description = "The public key of the desktop app's updater: public by design"
+paths = ['''^apps/desktop/updater-key\.pub$''']

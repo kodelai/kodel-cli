@@ -6,17 +6,20 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readdirSync, rmSync, statSync } from "node:fs";
+import { basename, isAbsolute, join } from "node:path";
 import { type DockerDeps, dockerClientEnv } from "./docker";
 import { LABEL_OWNER, ownerLabel } from "./docker-policy";
 import { liveLeases } from "./leases";
-import { AREA_MARKER, isInside, PRIVATE_HOMES } from "./policy";
+import { AREA_MARKER, isInside, PRIVATE_HOMES, privateHomeFor, readPlainFile } from "./policy";
 
 /** A home with no marker yet may be one being made right now: left alone while this young. */
 const YOUNG_MS = 60 * 60_000;
 /** An env file of a start is read by the client within moments: older ones are leftovers. */
 const ENV_FILE_MS = 60_000;
+
+const namesThisHome = (home: string, area: string): boolean =>
+  isAbsolute(area) && basename(privateHomeFor("/", area)) === home;
 
 /** Removes the private homes whose area is gone; returns how many. */
 export function sweepPrivateHomes(stateBase: string, now: number = Date.now()): number {
@@ -26,13 +29,13 @@ export function sweepPrivateHomes(stateBase: string, now: number = Date.now()): 
   for (const name of readdirSync(base)) {
     const dir = join(base, name);
     if (!isInside(base, dir)) continue;
-    let owner: string | undefined;
-    try {
-      owner = readFileSync(join(dir, AREA_MARKER), "utf8").trim();
-    } catch {
-      // no marker
+    // Read without waiting: the agent may have made its marker a FIFO, which would hold the node's sweep forever.
+    const owner = readPlainFile(join(dir, AREA_MARKER))?.trim();
+    // The home is the agent's, and so is its marker: it counts only when it names the area the home was made for
+    // (the name of a home is made from its area), never another folder that happens to be there (`/`).
+    if (owner !== undefined && owner !== "" && namesThisHome(name, owner) && existsSync(owner)) {
+      continue;
     }
-    if (owner !== undefined && owner !== "" && existsSync(owner)) continue;
     if (owner === undefined) {
       try {
         if (now - statSync(dir).mtimeMs < YOUNG_MS) continue;

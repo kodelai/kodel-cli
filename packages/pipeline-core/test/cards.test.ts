@@ -350,6 +350,59 @@ describe("cards: resolving a call", () => {
     expect(task.ok && task.resolved.show.snapshot).toMatchObject({ key: "TASK-ABCD", runs: 1 });
   });
 
+  test("cards_tasks_list_the_tracker_a_bounded_number_of_times", async () => {
+    const calls: Record<string, unknown>[] = [];
+    const statuses = Array.from({ length: 20 }, (_, i) => `S${i}`);
+    const stub = tasksStub() as unknown as Record<string, unknown>;
+    const counted = {
+      ...stub,
+      sources: [{ name: "local" }, { name: "github" }],
+      schema: async () => ({
+        ok: true,
+        statuses: statuses.map((name) => ({ name, state: "todo" })),
+        priorities: [{ name: "High" }, { name: "Low" }, { name: "Mid" }],
+      }),
+      list: async (input: Record<string, unknown>) => {
+        calls.push(input);
+        return {
+          ok: true,
+          tasks: [
+            { key: "TASK-HIGH", title: "h", status: input.status, priority: "High" },
+            { key: "TASK-LOW1", title: "l", status: input.status, priority: "Low" },
+            { key: "TASK-NONE", title: "n", status: input.status },
+          ],
+          truncated: false,
+          problems: [],
+        };
+      },
+    } as unknown as TaskService;
+    const project: CardProject = { id: "demo-shop", host: hostWith(), tasks: counted };
+    // Two sources and twenty statuses would be forty lists: refused before the tracker is asked anything.
+    const many = await resolveCard(
+      "show_tasks",
+      { source: ["local", "github"], status: statuses, priority: ["High", "Low"] },
+      readsOf([project]),
+    );
+    expect(many).toMatchObject({ ok: false, code: "INVALID_ARGUMENTS" });
+    expect(calls).toEqual([]);
+    // Several priorities are one list, filtered here.
+    const answer = await resolveCard(
+      "show_tasks",
+      { status: ["S1", "S2"], priority: ["High", "Low"] },
+      readsOf([project]),
+    );
+    if (!answer.ok) throw new Error(answer.message);
+    expect(calls.length).toBe(2);
+    expect(calls.every((c) => c.priority === undefined)).toBe(true);
+    const rows = (answer.resolved.show.snapshot as { groups: { rows: { key: string }[] }[] })
+      .groups[0]?.rows;
+    expect(rows?.map((r) => r.key).sort()).toEqual(["TASK-HIGH", "TASK-LOW1"]);
+    // One priority is still the tracker's filter.
+    calls.length = 0;
+    await resolveCard("show_tasks", { priority: ["High"] }, readsOf([project]));
+    expect(calls).toEqual([expect.objectContaining({ priority: "High" })]);
+  });
+
   test("cards_snapshot_is_redacted", async () => {
     const secret = ["ghp_", "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"].join("");
     const leaky: CardProject = {

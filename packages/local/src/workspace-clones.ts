@@ -199,20 +199,28 @@ export async function makeCloneWorkspace(input: NewCloneWorkspace): Promise<Work
   if (lstatSync(input.path, { throwIfNoEntry: false }) !== undefined) {
     throw new Error(`${input.path} is already there`);
   }
-  mkdirSync(input.path, { recursive: true });
+  mkdirSync(dirname(input.path), { recursive: true });
+  // Made here or refused (EEXIST): a failure below takes the folder away, never one that appeared in between.
+  mkdirSync(input.path);
   const path = realpathSync(input.path);
   const made: WorkspaceRecord["repos"] = [];
-  for (const repo of input.repos) {
-    const mirror = await ensureMirror(input.stateBase, input.project, repo);
-    const dest = join(path, repo.name);
-    const { base, gitdir } = await cloneInto(mirror, dest, repo, input.branch);
-    made.push({
-      clone_path: repo.name,
-      branch: `refs/heads/${input.branch}`,
-      base_commit: base,
-      gitdir,
-      common_dir: gitdir,
-    });
+  try {
+    for (const repo of input.repos) {
+      const mirror = await ensureMirror(input.stateBase, input.project, repo);
+      const dest = join(path, repo.name);
+      const { base, gitdir } = await cloneInto(mirror, dest, repo, input.branch);
+      made.push({
+        clone_path: repo.name,
+        branch: `refs/heads/${input.branch}`,
+        base_commit: base,
+        gitdir,
+        common_dir: gitdir,
+      });
+    }
+  } catch (error) {
+    // No record names the folder yet: the clones made so far go with it, or the next start finds it taken.
+    await rm(path, { recursive: true, force: true });
+    throw error;
   }
   const record = createWorkspaceRecord(input.stateBase, {
     project: input.projectRoot,

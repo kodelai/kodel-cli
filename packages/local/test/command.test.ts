@@ -131,6 +131,20 @@ describe("timeout and abort", () => {
     expect(result.aborted).toBe(true);
     expect(result.durationMs).toBeLessThan(10_000);
   });
+
+  test("m4ca_a_sandbox_that_refuses_with_a_signal_given_fails_closed_without_running", async () => {
+    const marker = join(dir, "ran");
+    const controller = new AbortController();
+    const result = await run(`touch ${marker}`, {
+      signal: controller.signal,
+      sandbox: () => {
+        throw new Error("the sandbox is unavailable");
+      },
+    });
+    expect(result.exit).toBe(127);
+    expect(result.tail).toContain("the sandbox is unavailable");
+    expect(await readFile(marker, "utf8").catch(() => undefined)).toBeUndefined();
+  });
 });
 
 describe("output", () => {

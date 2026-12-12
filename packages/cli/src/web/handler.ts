@@ -203,16 +203,20 @@ export interface WebApi {
   /**
    * A run whose state was changed outside kodel: what it says now, and the person's acceptance of it, as `kodel ack`.
    * Absent where nothing can be written. `look` answers `ended` for a finished run (its files are accepted with
-   * `kodel seal`), `ok` for a run whose state is as kodel wrote it.
+   * `kodel seal`), `ok` for a run whose state is as kodel wrote it; `seen` is the fingerprint of the state it read,
+   * and `accept` refuses a state that no longer has it (`state_changed`): only what was shown is accepted.
    */
   handEdit?: {
     look(
       runId: string,
-    ): Promise<{ kind: "modified"; look: HandEditLook } | { kind: "ok" | "ended" | "missing" }>;
+    ): Promise<
+      { kind: "modified"; look: HandEditLook; seen: string } | { kind: "ok" | "ended" | "missing" }
+    >;
     accept(
       runId: string,
       note: string | undefined,
-      source?: DecidedVia,
+      source: DecidedVia | undefined,
+      seen: string,
     ): Promise<{ ok: true } | { ok: false; code: string; message: string }>;
   };
   /** Cancels a run (NE3N) with the person's reason; absent where nothing can be written. */
@@ -1005,7 +1009,7 @@ function projectRoutes(
     { device: string; runId: string; request: AnswerRequest; at: number }
   >();
   /** The looks at a state changed outside kodel, by flow: only the device that looked accepts it. */
-  const ackFlows = new Map<number, { device: string; runId: string; at: number }>();
+  const ackFlows = new Map<number, { device: string; runId: string; at: number; seen: string }>();
   /** The cancels a device asked for, by flow: only the second request of the same device cancels. */
   const cancelFlows = new Map<
     number,
@@ -2150,7 +2154,7 @@ function projectRoutes(
         const now = clock();
         for (const [k, f] of ackFlows) if (now - f.at > CANCEL_FLOW_MS) ackFlows.delete(k);
         const flow = nextFlow++;
-        ackFlows.set(flow, { device: device.id, runId, at: now });
+        ackFlows.set(flow, { device: device.id, runId, at: now, seen: found.seen });
         const { look } = found;
         return json(200, {
           ok: true,
@@ -2182,6 +2186,7 @@ function projectRoutes(
           runId,
           note,
           isLocal(device) ? "local" : undefined,
+          looked.seen,
         );
         audit(
           `${whoOf(device, true)}: ack ${runId}${note === undefined ? "" : ` (note: ${cleanLine(redact(note))})`}: ${outcome.ok ? "written" : `refused (${cleanLine(redact(outcome.message))})`}`,
@@ -2724,6 +2729,10 @@ export function createHandler(options: HandlerOptions): Handler {
     if (!device) return { ok: false, response: fail(401, "not_paired", NOT_PAIRED) };
     if (ADMIN_ROUTES.has(key)) return await personCommand(request, key, params, device);
     if (params.id === undefined) return { ok: true, key, params, device };
+    // A project's plugins, secrets and connector grants are answered by the node's ports from its registry, not by the
+    // project's runtime: they are what a person fixes when the project does not open, so they are served all the same.
+    if (PLUGIN_ROUTES.has(key) || CONNECTOR_ROUTES.has(key))
+      return { ok: true, key, params, device };
     const found = source.project(params.id);
     if (!found) {
       return {

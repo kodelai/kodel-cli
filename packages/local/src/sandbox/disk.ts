@@ -11,16 +11,13 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
-  readdirSync,
-  readFileSync,
   readlinkSync,
   rmSync,
   symlinkSync,
-  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import {
   type ProcessSandbox,
   SANDBOX_CAPABILITIES,
@@ -30,7 +27,7 @@ import {
 import { buildBwrapArgv } from "./bwrap";
 import type { DiskBackendOk } from "./detect";
 import { engineAccessFor } from "./engines";
-import { gitAccessFor } from "./git-paths";
+import { gitAccessFor, gitGrantFor, mainCheckoutReadOnly } from "./git-paths";
 import {
   AREA_MARKER,
   assertSafePath,
@@ -61,18 +58,29 @@ export interface DiskSandboxOptions {
 }
 
 /**
- * The private home belongs to the AGENT: inside the sandbox it may replace any file or folder there with a link. The
- * node writes there WITHOUT a sandbox, so a write through a planted link would overwrite a file of the person. What
- * the node makes there is therefore a real folder (a planted link is removed first) or a file created exclusively
- * (`wx`: `O_EXCL` does not follow a link).
+ * The private home belongs to the AGENT: inside the sandbox it may replace any file or folder there with a link, the
+ * home itself included (Seatbelt opens it as a subpath). The node writes there WITHOUT a sandbox, so a write through a
+ * planted link would land in a folder of the person. A folder the node makes there is therefore made one level at a
+ * time from `root` (a folder the agent cannot write), and whatever is not a real folder on the way (a link, a file) is
+ * removed first; a file is created exclusively (`wx`: `O_EXCL` does not follow a link).
  */
-function ensureRealDir(dir: string): void {
-  try {
-    if (lstatSync(dir).isSymbolicLink()) unlinkSync(dir);
-  } catch {
-    // not there yet
+export function makeRealDir(root: string, dir: string): void {
+  const target = resolve(dir);
+  if (!isInside(root, target)) throw new Error(`refusing to make ${dir}: outside ${root}`);
+  mkdirSync(root, { recursive: true, mode: 0o700 });
+  let current = root;
+  for (const part of relative(root, target).split(sep)) {
+    current = join(current, part);
+    const found = lstatSync(current, { throwIfNoEntry: false });
+    if (found?.isDirectory()) continue;
+    if (found !== undefined) rmSync(current, { force: true });
+    try {
+      mkdirSync(current, { mode: 0o700 });
+    } catch (error) {
+      // made meanwhile: still checked by the next look of a start
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    }
   }
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
 }
 
 function writeFileExclusive(path: string, data: string): void {
@@ -121,33 +129,30 @@ export class DiskSandbox implements ProcessSandbox {
   }
 
   private policyInput(area: string, engine?: string) {
+    const platform = this.opts.backend.platform;
     const git = gitAccessFor(this.stateBase, area);
-    const ownGit = join(area, ".git");
-    const mainCheckout = existsSync(ownGit) && !git.checkout && git.write.length === 0;
+    const grant = gitGrantFor(git, platform);
     return {
-      platform: this.opts.backend.platform,
+      platform,
       stateBase: this.stateBase,
       homeDir: this.homeDir,
       area,
       ...(git.areaReadOnly === true ? { areaReadOnly: true } : {}),
       ...(git.checkout === undefined ? {} : { checkout: git.checkout }),
-      gitWrite: git.write,
+      gitWrite: grant.write,
       readPaths: this.opts.readPaths ?? [],
       writePaths: this.opts.writePaths ?? [],
       programPaths: this.programs,
-      // A main checkout's hooks and config would run the agent's code later as the person: kept read-only.
-      readOnly: [
-        ...(mainCheckout ? [join(ownGit, "hooks"), join(ownGit, "config")] : []),
-        ...(git.readOnly ?? []),
-      ],
+      readOnly: [...mainCheckoutReadOnly(area, git), ...grant.readOnly],
       engine: engineAccessFor(engine, { stateBase: this.stateBase }),
     };
   }
 
   private entryFor(area: string, engine?: string): AreaEntry {
     const input = this.policyInput(area, engine);
-    // What git opens is part of the key: a workspace of clones that gains a repository gets a new policy.
-    const key = `${area}\0${engine ?? ""}\0${input.gitWrite.join("\0")}`;
+    // What git opens and keeps closed is part of the key: a workspace of clones that gains a repository, or a
+    // branch folder that gains another run's branch, gets a new policy.
+    const key = [area, engine ?? "", ...input.gitWrite, "", ...input.readOnly].join("\0");
     const hit = this.areas.get(key);
     if (hit) return hit;
     const policy = buildDiskPolicy(input);
@@ -203,10 +208,7 @@ export class DiskSandbox implements ProcessSandbox {
       argv: buildBwrapArgv(
         policy,
         { argv: spec.argv, cwd },
-        {
-          ...(this.opts.backend.procMode ? { procMode: this.opts.backend.procMode } : {}),
-          ...(this.opts.bwrap ? { bwrap: this.opts.bwrap } : {}),
-        },
+        this.opts.bwrap ? { bwrap: this.opts.bwrap } : {},
       ),
       cwd,
       env,
@@ -223,30 +225,15 @@ export class DiskSandbox implements ProcessSandbox {
     this.removeHome(home);
   }
 
-  /** Removes the private homes whose area is gone (a node that died, an area removed past `release`). */
-  sweep(): number {
-    const base = join(this.stateBase, PRIVATE_HOMES);
-    if (!existsSync(base)) return 0;
-    let removed = 0;
-    for (const name of readdirSync(base)) {
-      const dir = join(base, name);
-      let owner = "";
-      try {
-        owner = readFileSync(join(dir, AREA_MARKER), "utf8").trim();
-      } catch {
-        // no marker: a home never finished
-      }
-      if (owner && existsSync(owner)) continue;
-      this.forget(dir);
-      if (this.removeHome(dir)) removed++;
-    }
-    return removed;
-  }
-
   private opencodeConfigDir(policy: DiskPolicy): string {
     const dir = join(policy.privateHome, ".config", "kodel-opencode");
-    ensureRealDir(dir);
+    this.makeInHomes(dir);
     return dir;
+  }
+
+  /** A folder of a private home, made without following what the agent planted there. */
+  private makeInHomes(dir: string): void {
+    makeRealDir(join(this.stateBase, PRIVATE_HOMES), dir);
   }
 
   private buildProfile(policy: DiskPolicy): string {
@@ -264,9 +251,9 @@ export class DiskSandbox implements ProcessSandbox {
     // One `stat` per start rather than five `mkdir`s and a marker; a sweep may have removed the home.
     if (!entry.ensured || !existsSync(entry.policy.privateTmp)) {
       const { policy } = entry;
-      ensureRealDir(policy.privateTmp);
+      this.makeInHomes(policy.privateTmp);
       for (const sub of [".cache", ".config", join(".local", "share"), join(".local", "state")]) {
-        ensureRealDir(join(policy.privateHome, sub));
+        this.makeInHomes(join(policy.privateHome, sub));
       }
       writeFileExclusive(join(policy.privateHome, AREA_MARKER), `${policy.area}\n`);
       for (const dir of policy.engine.writePaths) mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -280,17 +267,18 @@ export class DiskSandbox implements ProcessSandbox {
   private linkEngine(policy: DiskPolicy): void {
     for (const { link, target } of policy.engine.links) {
       const at = join(policy.privateHome, link);
+      // The folders on the way first: `readlink` and `unlink` would follow a link planted among them.
+      this.makeInHomes(dirname(at));
       try {
         if (readlinkSync(at) === target) continue;
       } catch {
         // no link yet, or a plain file in its place
       }
       try {
-        unlinkSync(at);
+        rmSync(at, { force: true });
       } catch {
-        // nothing to remove
+        // a folder in its place: the link is not made, and the engine finds no sign-in
       }
-      ensureRealDir(dirname(at));
       try {
         symlinkSync(target, at);
       } catch {

@@ -5,7 +5,7 @@
 use serde::Serialize;
 use tauri::State;
 
-use crate::error::{CommandError, NODE_REQUEST_INVALID};
+use crate::error::{CommandError, NODE_REQUEST_INVALID, NODE_UNREACHABLE};
 use crate::node::tunnel::Tunnels;
 use crate::node::{Node, Target};
 
@@ -26,11 +26,28 @@ pub async fn forward_tunnel(
         Target::Remote {
             address,
             credential,
-        } => Ok(TunnelAnswer {
-            port: tunnels
-                .open(address, credential, &project, &forward)
-                .await?,
-        }),
+        } => {
+            let origin = address.origin().to_owned();
+            let port = tunnels
+                .open(address, credential.clone(), &project, &forward)
+                .await?;
+            // Forgotten or paired again while the tunnel opened: it would carry a credential the app no longer has.
+            // Only such tunnels end; one opened meanwhile with the new credential stays.
+            match node.remotes().credential(&id).await {
+                Ok((_, now)) if now == credential => Ok(TunnelAnswer { port }),
+                Ok((_, now)) => {
+                    tunnels.close_stale(&origin, &now);
+                    Err(CommandError::new(
+                        NODE_UNREACHABLE,
+                        "the node was paired again while its tunnel opened: open it again",
+                    ))
+                }
+                Err(e) => {
+                    tunnels.close_for(&origin);
+                    Err(e)
+                }
+            }
+        }
         Target::Local(_) => Err(CommandError::new(
             NODE_REQUEST_INVALID,
             "this machine's node needs no tunnel: open the port's link as it is",

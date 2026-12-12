@@ -31,6 +31,7 @@ import {
 } from "@kodel-ai/pipeline-core";
 import type { TrustVia } from "@kodel-ai/pipeline-core/plugins";
 import { parse, stringify } from "yaml";
+import { withDirLock } from "../dir-lock";
 import { ProjectSecrets } from "../project-secrets";
 import { inspectToolsPlugin, keepVerifiedCopy, pluginConfigHash } from "./plugin";
 
@@ -63,13 +64,17 @@ export class VoiceSecrets extends ProjectSecrets {
   }
 }
 
-async function writePrivate(file: string, text: string): Promise<void> {
-  const dir = join(file, "..");
+/** The folder of a private file, made when missing: never one that is a link or not a folder. */
+async function ownFolder(dir: string): Promise<void> {
   await mkdir(dir, { recursive: true, mode: 0o700 });
   const info = await lstat(dir);
   if (info.isSymbolicLink() || !info.isDirectory()) {
     throw new KodelError("CONFIG_INVALID", `${dir} is not a folder of its own`);
   }
+}
+
+async function writePrivate(file: string, text: string): Promise<void> {
+  await ownFolder(join(file, ".."));
   const tmp = `${file}.tmp-${process.pid}-${Math.random().toString(36).slice(2)}`;
   const handle = await open(tmp, "wx", 0o600);
   try {
@@ -144,19 +149,30 @@ export class ConnectorStore {
         `${[id, ...(first?.path ?? [])].join(".")}: ${first?.message ?? "invalid"}`,
       );
     }
-    const catalog = await this.readCatalog();
-    catalog.connectors[id] = parsed.data;
-    await this.writeCatalog(catalog);
+    await this.changeCatalog(async (catalog) => {
+      catalog.connectors[id] = parsed.data;
+      await this.writeCatalog(catalog);
+    });
   }
 
   /** Remove an entry and its approval; whether there was one. Grants in projects' settings name a missing connector after it. */
   async remove(id: string): Promise<boolean> {
-    const catalog = await this.readCatalog();
-    const had = catalog.connectors[id] !== undefined;
-    delete catalog.connectors[id];
-    if (had) await this.writeCatalog(catalog);
-    await rm(this.approvalFile(id), { force: true });
-    return had;
+    return this.changeCatalog(async (catalog) => {
+      const had = catalog.connectors[id] !== undefined;
+      delete catalog.connectors[id];
+      if (had) await this.writeCatalog(catalog);
+      await rm(this.approvalFile(id), { force: true });
+      return had;
+    });
+  }
+
+  /** The catalog read, changed and written under one lock, so two changes at once both land. */
+  private async changeCatalog<T>(f: (catalog: ConnectorCatalog) => Promise<T>): Promise<T> {
+    const dir = join(this.catalogFile, "..");
+    await ownFolder(dir);
+    return withDirLock(join(dir, ".catalog.lock"), async () => f(await this.readCatalog()), {
+      staleMs: 30_000,
+    });
   }
 
   async readApproval(id: string): Promise<ConnectorApproval | undefined> {
@@ -187,7 +203,13 @@ export class ConnectorStore {
         `no connector "${id}" in the catalog (kodel connector ls)`,
       );
     }
-    const config = await this.configHash(id, entry);
+    // One reading of a plugin's folder is hashed, compared with what was shown and copied: never two.
+    const inspected =
+      entry.transport.kind === "plugin"
+        ? await inspectToolsPlugin(id, entry.transport, this.base)
+        : undefined;
+    const config =
+      inspected === undefined ? connectorConfigHash(entry) : pluginConfigHash(entry, inspected);
     if (config !== shown.config) {
       throw new KodelError(
         "INVALID_ARGUMENTS",
@@ -209,9 +231,7 @@ export class ConnectorStore {
       via,
     };
     // A plugin's code is copied as the person saw it: that copy is what runs.
-    if (entry.transport.kind === "plugin") {
-      await keepVerifiedCopy(this.base, await inspectToolsPlugin(id, entry.transport, this.base));
-    }
+    if (inspected !== undefined) await keepVerifiedCopy(this.base, inspected);
     await writePrivate(this.approvalFile(id), `${JSON.stringify(record, null, 2)}\n`);
     return record;
   }

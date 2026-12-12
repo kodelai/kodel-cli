@@ -119,9 +119,34 @@ export async function askAtGate(
   }
   const located = await run.location();
   const workdir = located === undefined ? deps.root : await run.inProject(located.path);
+  const node = next.waiting.node_slug;
   try {
-    await lock(() => ask({ runId, workdir, text, shown: question, via: input.via }));
-    return { ok: true, how: "resumed" };
+    // Looked at again under the lock: a gate decided, or a session a person stopped, while the lock was awaited
+    // is not continued for a question that no longer has a gate or an agent to ask.
+    return await lock(async (): Promise<GateQuestionResult> => {
+      const again = await run.inspect();
+      if (
+        !("waiting" in again) ||
+        again.waiting.reason !== "gate" ||
+        again.waiting.node_slug !== node ||
+        again.waiting.attempt !== attempt
+      ) {
+        return { ok: false, why: "not_at_gate", reason: `run ${runId} does not wait at a gate` };
+      }
+      const fresh = (await deps.statuses([runId])).get(runId);
+      if (fresh === undefined || fresh.mode !== "sdk") {
+        return {
+          ok: false,
+          why: "no_agent",
+          reason: `run ${runId} has no agent driven over its engine's protocol to ask`,
+        };
+      }
+      if (fresh.stopped === true) {
+        return { ok: false, why: "no_agent", reason: `${fresh.name} was stopped by a person` };
+      }
+      await ask({ runId, workdir, text, shown: question, via: input.via });
+      return { ok: true, how: "resumed" };
+    });
   } catch (error) {
     if (error instanceof KodelError && error.code === "STATE_LOCKED") {
       return { ok: false, why: "busy", reason: "another start or stop is in progress; ask again" };

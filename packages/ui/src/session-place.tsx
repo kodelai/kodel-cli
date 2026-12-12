@@ -45,7 +45,12 @@ export function SessionPlace(props: {
     }
   }, [route]);
 
+  // Which start is the last, and the address it was made at: a start answered after the person went elsewhere (another
+  // screen, where this one is not even drawn) does not move them.
+  const starts = useRef(0);
   const startManager = (text: string, refs: readonly ManagerRef[], choice: ManagerStart) => {
+    const start = ++starts.current;
+    const from = location.hash;
     setStarted({ kind: "manager", text });
     api
       .startManager(text, [...refs], choice.engine, choice.model, choice.effort)
@@ -53,6 +58,10 @@ export function SessionPlace(props: {
         writeDraft(COMPOSER_DRAFT, undefined);
         // A talk opened here before the conversation goes on in it.
         voice?.bind(manager.id);
+        if (location.hash !== from || start !== starts.current) {
+          data.notify("The conversation started: it is in the left column", true);
+          return;
+        }
         setStarted({ kind: "manager", id: manager.id, text });
         location.hash = `#/manager/${encodeURIComponent(manager.id)}`;
       })

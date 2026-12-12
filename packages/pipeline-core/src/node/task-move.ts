@@ -50,6 +50,15 @@ export function parseTaskMove(text: string): TaskMove {
   return move;
 }
 
+/** The text of a record: every field held to the rules `parseTaskMove` reads by, or `INVALID_ARGUMENTS`. */
 export function taskMoveText(move: TaskMove): string {
-  return stringify({ v: TASK_MOVE_VERSION, ...move });
+  const checked = recordSchema.safeParse({ v: TASK_MOVE_VERSION, ...move });
+  if (!checked.success) {
+    throw new KodelError(
+      "INVALID_ARGUMENTS",
+      "the record of a published task cannot be written",
+      checked.error.issues,
+    );
+  }
+  return stringify(checked.data);
 }

@@ -7,6 +7,7 @@
  * GitHub may give a token that expires (8 hours) with a refresh token (6 months without use): `githubToken` then
  * trades the refresh token for a new pair before the token runs out, so the sign-in lasts as long as it is used.
  */
+import { randomBytes } from "node:crypto";
 import { chmod, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { KodelError } from "@kodel-ai/pipeline-core";
@@ -80,24 +81,78 @@ export async function readGitHubCredential(base: string): Promise<GitHubCredenti
   };
 }
 
+/**
+ * The changes of the sign-in a person made in this process (a connect, a disconnect), counted per file: a renewal
+ * that began before one writes nothing.
+ */
+const changes = new Map<string, number>();
+const changeOf = (file: string): number => changes.get(file) ?? 0;
+const changed = (file: string): number => {
+  const next = changeOf(file) + 1;
+  changes.set(file, next);
+  return next;
+};
+
+/** Write the file; `still` is asked just before it is put in place, and a no leaves the file as it was. */
+async function writeCredentialFile(
+  base: string,
+  credential: GitHubCredential,
+  still: () => boolean = () => true,
+): Promise<boolean> {
+  const file = githubCredentialFile(base);
+  await mkdir(join(file, ".."), { recursive: true, mode: 0o700 });
+  const tmp = `${file}.tmp-${process.pid}-${randomBytes(6).toString("hex")}`;
+  try {
+    await writeFile(tmp, `${JSON.stringify({ v: GITHUB_CREDENTIAL_VERSION, ...credential })}\n`, {
+      mode: 0o600,
+      flag: "wx",
+    });
+    await chmod(tmp, 0o600);
+    if (!still()) return false;
+    await rename(tmp, file);
+    return true;
+  } finally {
+    await rm(tmp, { force: true });
+  }
+}
+
+/** A person's connect: the sign-in from now on, whatever a renewal in flight would have written. */
 export async function writeGitHubCredential(
   base: string,
   credential: GitHubCredential,
 ): Promise<void> {
-  const file = githubCredentialFile(base);
-  await mkdir(join(file, ".."), { recursive: true, mode: 0o700 });
-  const tmp = `${file}.tmp-${process.pid}`;
-  await writeFile(tmp, `${JSON.stringify({ v: GITHUB_CREDENTIAL_VERSION, ...credential })}\n`, {
-    mode: 0o600,
-  });
-  await chmod(tmp, 0o600);
-  await rename(tmp, file);
+  changed(githubCredentialFile(base));
+  await writeCredentialFile(base, credential);
 }
 
-/** Whether there was one. */
+/**
+ * A person's disconnect; whether there was a sign-in. A renewal in flight never writes the sign-in back: in this
+ * process it sees the change, and one of another process holds the lock this waits for (a disconnect never fails for
+ * it: past the wait the file is removed all the same).
+ */
 export async function removeGitHubCredential(base: string): Promise<boolean> {
+  const file = githubCredentialFile(base);
+  const mine = changed(file);
   const had = (await readGitHubCredential(base).catch(() => undefined)) !== undefined;
-  await rm(githubCredentialFile(base), { force: true });
+  const running = renewing.get(file);
+  if (running !== undefined) {
+    await rm(file, { force: true });
+    // Once the renewal of this process ends, the file is removed again unless the person connected since.
+    void running
+      .catch(() => undefined)
+      .then(() => (changeOf(file) === mine ? rm(file, { force: true }) : undefined))
+      .catch(() => undefined);
+    return had;
+  }
+  const lock = `${file}.lock`;
+  // A node that never signed in has no folder for the lock yet.
+  await mkdir(join(file, ".."), { recursive: true, mode: 0o700 });
+  const locked = await takeLock(lock, (ms) => new Promise<void>((r) => setTimeout(r, ms)));
+  try {
+    await rm(file, { force: true });
+  } finally {
+    if (locked) await rm(lock, { recursive: true, force: true });
+  }
   return had;
 }
 
@@ -161,16 +216,13 @@ export async function githubToken(
   return running;
 }
 
-async function renewLocked(base: string, o: GitHubTokenOptions): Promise<string | undefined> {
-  const now = o.now ?? Date.now;
-  const sleep = o.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
-  // Other processes of the node (a command, a plugin's check) renew under the same lock, beside the file.
-  const lock = `${githubCredentialFile(base)}.lock`;
+/** Take the lock beside the file (a folder); false when it is still held after `LOCK_WAIT_MS`. */
+async function takeLock(lock: string, sleep: (ms: number) => Promise<void>): Promise<boolean> {
   const started = Date.now();
   for (;;) {
     try {
       await mkdir(lock, { mode: 0o700 });
-      break;
+      return true;
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
       const since = await stat(lock).then(
@@ -181,20 +233,36 @@ async function renewLocked(base: string, o: GitHubTokenOptions): Promise<string 
         await rm(lock, { recursive: true, force: true });
         continue;
       }
-      if (Date.now() - started > LOCK_WAIT_MS) {
-        return (await readGitHubCredential(base).catch(() => undefined))?.token;
-      }
+      if (Date.now() - started > LOCK_WAIT_MS) return false;
       await sleep(200);
     }
   }
+}
+
+async function renewLocked(base: string, o: GitHubTokenOptions): Promise<string | undefined> {
+  const now = o.now ?? Date.now;
+  const sleep = o.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  // Other processes of the node (a command, a plugin's check) renew under the same lock, beside the file.
+  const file = githubCredentialFile(base);
+  const lock = `${file}.lock`;
+  if (!(await takeLock(lock, sleep))) {
+    return (await readGitHubCredential(base).catch(() => undefined))?.token;
+  }
   try {
+    const before = changeOf(file);
     // Another process may have renewed it while this one waited.
     const kept = await readGitHubCredential(base).catch(() => undefined);
     if (kept === undefined) return undefined;
     if (!githubTokenDue(kept, now())) return kept.token;
     const renewed = await askRenewal(kept, o, now);
     if (renewed === undefined) return kept.token;
-    await writeGitHubCredential(base, renewed);
+    // The person may have disconnected or connected again while GitHub answered: then that stands.
+    const current = await readGitHubCredential(base).catch(() => undefined);
+    const same =
+      current !== undefined && current.token === kept.token && current.set_at === kept.set_at;
+    if (!same || !(await writeCredentialFile(base, renewed, () => changeOf(file) === before))) {
+      return (await readGitHubCredential(base).catch(() => undefined))?.token;
+    }
     for (const listener of renewedListeners) {
       await Promise.resolve()
         .then(listener)

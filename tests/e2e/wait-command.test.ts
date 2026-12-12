@@ -3,17 +3,18 @@
  * state base (`storage: home`) and the starter has a state dir of its own (`KODEL_STATE_DIR`), which
  * the agent's shell does not have: the command the server's waiting answer spells, run as it is in the
  * agent's environment, finds the run and reports the person's decision. Like the fork test, this one
- * builds `packages/cli/dist/kodel.js` itself (CI runs `bun test` before `bun run build`).
+ * builds `packages/cli/dist/kodel.js` first (`./built.ts`).
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { workerMcpConfig, workerWaitCommand } from "../../packages/cli/src/claude-worker";
 import { runCli } from "../../packages/cli/src/cli";
+import { ensureBuilt } from "./built";
 
 const REPO = resolve(import.meta.dir, "..", "..");
 const ARTIFACT = join(REPO, "packages", "cli", "dist", "kodel.js");
@@ -103,15 +104,7 @@ async function decide(root: string, env: Record<string, string>, runId: string):
 
 describe("t47 the wait command on the built binary", () => {
   beforeAll(() => {
-    const built = spawnSync("bun", ["run", "build"], {
-      cwd: REPO,
-      stdio: "pipe",
-      encoding: "utf8",
-    });
-    if (built.status !== 0) {
-      throw new Error(`the build failed: ${built.stdout}${built.stderr}`);
-    }
-    if (!existsSync(ARTIFACT)) throw new Error(`the build left no ${ARTIFACT}`);
+    ensureBuilt(REPO, ARTIFACT);
   }, 120_000);
 
   test("t47_wait_command_finds_the_run_under_a_state_dir", async () => {

@@ -90,6 +90,8 @@ export interface RunArgsInput {
   settings: DockerSandboxSettings;
   /** Every folder is mounted at the same path: a path the node names is the path inside. */
   mounts: readonly Mount[];
+  /** The label of the settings (`LABEL_CFG`); the hash of the settings and every mount by default. */
+  cfg?: string;
 }
 
 /**
@@ -138,7 +140,7 @@ export function buildRunArgs(i: RunArgsInput): string[] {
     "--label",
     `${LABEL_AREA}=${shortHash(i.area)}`,
     "--label",
-    `${LABEL_CFG}=${configHash(i.settings, i.uid, i.gid, i.mounts)}`,
+    `${LABEL_CFG}=${i.cfg ?? configHash(i.settings, i.uid, i.gid, i.mounts)}`,
     // The host as the container sees it (Linux: through `host-gateway`; Docker Desktop and OrbStack have the name).
     "--add-host",
     `${HOST_ALIAS}:host-gateway`,

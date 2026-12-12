@@ -9,7 +9,7 @@
  * package and no file comes from the request.
  */
 import { createHash } from "node:crypto";
-import { access, constants, rename, rm, stat, writeFile } from "node:fs/promises";
+import { access, constants, copyFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { realPath } from "@kodel-ai/local";
@@ -292,10 +292,18 @@ export function createSelfUpdate(deps: SelfUpdateDeps): SelfUpdate {
         if (lacking.length > 0) {
           return failure(502, "package_refused", `the package lacks ${lacking.join(", ")}`);
         }
-        await putInPlace(
-          dist,
-          wanted.map((f) => ({ name: f.name, body: f.body as Uint8Array })),
-        );
+        try {
+          await putInPlace(
+            dist,
+            wanted.map((f) => ({ name: f.name, body: f.body as Uint8Array })),
+          );
+        } catch (error) {
+          return failure(
+            500,
+            "install_failed",
+            `kodel ${version} could not be put in place: ${messageOf(error)}`,
+          );
+        }
         installed = version;
         return { ok: true, version };
       } finally {
@@ -307,23 +315,53 @@ export function createSelfUpdate(deps: SelfUpdateDeps): SelfUpdate {
 
 /**
  * Writes the new files beside the old ones and renames them over, the program last: a rename within one folder is
- * whole, so the node never starts from a half-written file. A file that cannot be written leaves the old ones.
+ * whole, so the node never starts from a half-written file. The old files are copied aside first, and a rename that
+ * fails midway puts back the ones already renamed over, so the folder never holds parts of two versions.
  */
 async function putInPlace(dir: string, files: { name: string; body: Uint8Array }[]): Promise<void> {
-  const staged: { from: string; to: string }[] = [];
+  const staged: { from: string; to: string; kept: string }[] = [];
+  const clean = () =>
+    Promise.all(staged.flatMap((s) => [rm(s.from, { force: true }), rm(s.kept, { force: true })]));
   try {
     for (const file of files) {
       const to = join(dir, file.name);
       const from = join(dir, `.${file.name}.update-${process.pid}`);
+      const kept = join(dir, `.${file.name}.previous-update-${process.pid}`);
       const mode = (await stat(to)).mode & 0o777;
+      staged.push({ from, to, kept });
       await writeFile(from, file.body, { mode });
-      staged.push({ from, to });
+      await copyFile(to, kept);
     }
   } catch (error) {
-    await Promise.all(staged.map((s) => rm(s.from, { force: true })));
-    throw error;
+    await clean();
+    throw new Error(`${messageOf(error)}; the installed version is kept`);
   }
-  for (const { from, to } of staged) await rename(from, to);
+  const renamed: { to: string; kept: string }[] = [];
+  try {
+    for (const { from, to, kept } of staged) {
+      await rename(from, to);
+      renamed.push({ to, kept });
+    }
+  } catch (error) {
+    // A copy that could not be put back is the only one of that old file left: it stays, and the answer names it.
+    const stuck: string[] = [];
+    for (const { to, kept } of renamed.reverse()) {
+      await rename(kept, to).catch(() => stuck.push(kept));
+    }
+    await Promise.all(
+      staged.flatMap((s) => [
+        rm(s.from, { force: true }),
+        ...(stuck.includes(s.kept) ? [] : [rm(s.kept, { force: true })]),
+      ]),
+    );
+    if (stuck.length > 0) {
+      throw new Error(
+        `${messageOf(error)}; the previous files could not all be put back, they are kept as ${stuck.join(", ")}`,
+      );
+    }
+    throw new Error(`${messageOf(error)}; the installed version is kept`);
+  }
+  await clean();
 }
 
 function messageOf(error: unknown): string {

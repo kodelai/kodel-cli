@@ -23,17 +23,19 @@ describe("the home", () => {
     await expect(column("waiting").$('[data-card="r-gate"]')).toHaveText(
       expect.stringContaining("T-1"),
     );
-    await expect(cards("done")).toBeElementsArrayOfSize(0);
+    // T-4 was closed in its tracker without a run: a card of its own in Done.
+    await expect(cards("done")).toBeElementsArrayOfSize(1);
+    await expect(column("done").$('[data-card="T-4"]')).toBeDisplayed();
     await expect($('[data-card="T-1"]')).not.toBeExisting();
-    await expect($('[data-card="T-4"]')).not.toBeExisting();
   });
 
-  it("pauses the queue and says who paused it, then starts it again (TASK-ZDXQ)", async () => {
+  it("pauses the queue and says so, then starts it again (TASK-ZDXQ)", async () => {
     const head = column("queue").$(".ws-qhead");
     await expect(head).toHaveAttribute("data-queue", "on");
     await head.$(".ws-qbtn").click();
     await expect(head).toHaveAttribute("data-queue", "paused");
-    await expect(head).toHaveText(expect.stringContaining("aused by this computer"));
+    // The board does not name who paused it (3e18d94f).
+    await expect(head).toHaveText(expect.stringContaining("paused"));
     await expect(column("queue").$('[data-card="T-2"]')).toHaveText(
       expect.stringContaining("paused"),
     );

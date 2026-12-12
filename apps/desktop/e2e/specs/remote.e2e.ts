@@ -148,6 +148,8 @@ describe("a remote node", () => {
   it("forgets the remote node and opens this machine's", async () => {
     await pick(REMOTE_ID).$(".node-pick-gear").click();
     await expect($("#ws-readiness")).toBeDisplayed();
+    // The settings show one section at a time: forgetting the node is in the section of this app.
+    await $('a[data-section="node:app"]').click();
     await $("#node-forget-ask").click();
     await expect($("#node-forget")).toHaveText(expect.stringContaining("kodel web revoke fakedev"));
     await $("#node-forget-yes").click();

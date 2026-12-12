@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { browser } from "@wdio/globals";
 import { FAKE_PROJECTS, type FakeNode, startFakeNode } from "../test/fake-node.ts";
+import { reloadPage } from "./page.ts";
 
 const tauriDir = join(import.meta.dirname, "..", "src-tauri");
 const binary =
@@ -64,5 +65,9 @@ export const config: WebdriverIO.Config = {
   // would wait 5 s for it. The app has one window: an explicit switch to it turns that probe off.
   before: async () => {
     await browser.switchToWindow(await browser.getWindowHandle());
+    // The build keeps its web storage in memory (incognito), but one app serves every spec: each starts from none,
+    // so what one spec leaves (drafts, open panels, the board's view) never reaches the next.
+    await browser.execute(() => localStorage.clear());
+    await reloadPage();
   },
 };

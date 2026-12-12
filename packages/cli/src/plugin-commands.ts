@@ -148,7 +148,9 @@ function statusLine(s: PluginStatus): string {
 
 /** The files added, removed and changed since the copy the person trusted last. */
 async function codeDiff(place: PluginPlace, s: PluginStatus): Promise<string[]> {
-  if (!s.record || !s.summary || s.record.hashes.tree === s.summary.hashes.tree) return [];
+  // A bundled plugin's record pins its source only (`config`): its code is kodel's and has no trusted copy.
+  if (!s.record || !s.summary || !(s.changed ?? []).includes("code")) return [];
+  if (s.record.hashes.tree === s.summary.hashes.tree) return [];
   try {
     const old = await hashTree(place.store.verifiedDir(s.record.hashes.tree));
     const dir = place.store.sourceDir(s.id, parseFrom(s.from));

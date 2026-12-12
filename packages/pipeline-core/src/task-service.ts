@@ -23,7 +23,7 @@ import { KodelError } from "./errors";
 import { redactDeep, redactText } from "./redact";
 import { blockedBy, hasLinkPatch } from "./schedule/links";
 import { failure, type ToolResult } from "./service";
-import type { SourceAutostart } from "./task-autostart";
+import { defaultAutostart, type SourceAutostart } from "./task-autostart";
 import {
   type CallOptions,
   checkKeyInput,
@@ -79,7 +79,7 @@ export interface TaskSource {
   create?: TaskSourcePolicy;
   /** Who may move the status of its tasks; `agent` when absent. */
   transition?: TaskSourcePolicy;
-  /** Which of its tasks the node may start on its own (`task-autostart.ts`); every task when absent. */
+  /** Which of its tasks the node may start on its own (`task-autostart.ts`); `defaultAutostart` of its kind when absent. */
   autostart?: SourceAutostart;
 }
 
@@ -281,7 +281,7 @@ export class TaskService {
       default_create: source.name === this.defaultCreate,
       create: source.create ?? "agent",
       transition: source.transition ?? "agent",
-      autostart: source.autostart ?? "all",
+      autostart: source.autostart ?? defaultAutostart(source.adapter.kind),
       ...(source.adapter.forced?.length ? { forced: [...source.adapter.forced] } : {}),
     }));
   }
@@ -289,7 +289,9 @@ export class TaskService {
   /** The autostart of one source; `undefined` for a name that is not one. */
   autostartOf(name: string): SourceAutostart | undefined {
     const source = this.sources.find((s) => s.name === name);
-    return source === undefined ? undefined : (source.autostart ?? "all");
+    return source === undefined
+      ? undefined
+      : (source.autostart ?? defaultAutostart(source.adapter.kind));
   }
 
   /** The capabilities of one source; `undefined` for a name that is not one. */

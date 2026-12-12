@@ -577,6 +577,20 @@ export class PipelineService {
     return caller === undefined ? {} : { caller };
   }
 
+  /**
+   * Refuses an action on a run this server does not work (`worked`): an agent acts on its own run only, never on
+   * another run whose id it learned.
+   */
+  private ownRun(runId: string, what: string, instead?: string): void {
+    if (this.worked.has(runId)) return;
+    throw new KodelError(
+      "INVALID_ARGUMENTS",
+      `run ${runId} is not one you work here, and an agent ${what} its own run only${
+        instead === undefined ? "" : `; ${instead}`
+      }. Call pipeline_next_step with the run you work first.`,
+    );
+  }
+
   private async run(runId: string): Promise<RunHandle> {
     const run = await this.host.open(runId);
     if (!run) throw new KodelError("UNKNOWN_RUN", `there is no run "${runId}"`);
@@ -1181,6 +1195,7 @@ export class PipelineService {
     return guarded(async () => {
       const run = await this.run(input.run_id);
       if (!run.ciLogs) return NO_CODE_HOST;
+      this.ownRun(input.run_id, "reads the checks of");
       const found = await run.ciLogs();
       return {
         ok: true,
@@ -1199,6 +1214,7 @@ export class PipelineService {
     return guarded(async () => {
       const run = await this.run(input.run_id);
       if (!run.ciRerun) return NO_CODE_HOST;
+      this.ownRun(input.run_id, "runs the checks of");
       const done = await run.ciRerun();
       return {
         ok: true,
@@ -1219,6 +1235,7 @@ export class PipelineService {
           message: "this server's runs do not work in a workspace of several repositories",
         };
       }
+      this.ownRun(input.run_id, "adds a repository to the workspace of");
       const done = await run.addRepo({
         name: input.name,
         ...(input.base_branch === undefined ? {} : { base_branch: input.base_branch }),
@@ -1249,6 +1266,7 @@ export class PipelineService {
     return guarded(async () => {
       const run = await this.run(input.run_id);
       if (!run.openPort) return NO_PORTS;
+      this.ownRun(input.run_id, "opens a port of");
       const forward = await run.openPort({
         port: input.port,
         ...(input.label === undefined ? {} : { label: input.label }),
@@ -1272,6 +1290,7 @@ export class PipelineService {
     return guarded(async () => {
       const run = await this.run(input.run_id);
       if (!run.listPorts) return NO_PORTS;
+      this.ownRun(input.run_id, "lists the ports of");
       return { ok: true, forwards: await run.listPorts() };
     });
   }
@@ -1288,6 +1307,7 @@ export class PipelineService {
           message: "name the forward by `port` or by `forward_id`, one of them",
         };
       }
+      this.ownRun(input.run_id, "closes a port of");
       return {
         ok: true,
         forward: await run.closePort({
@@ -1383,12 +1403,11 @@ export class PipelineService {
    */
   linkTask(input: { run_id: string; task_key: string }): Promise<ToolResult> {
     return guarded(async () => {
-      if (!this.worked.has(input.run_id)) {
-        throw new KodelError(
-          "INVALID_ARGUMENTS",
-          `run ${input.run_id} is not one you work here; only the person links another run to a task (kodel run link ${input.run_id} <key>)`,
-        );
-      }
+      this.ownRun(
+        input.run_id,
+        "links",
+        `only the person links another run to a task (kodel run link ${input.run_id} <key>)`,
+      );
       const run = await this.run(input.run_id);
       if (run.linkTask === undefined) {
         throw new KodelError("TASKS_DISABLED", "this host does not link runs to tasks");

@@ -218,12 +218,37 @@ async function headToApprove(
   run: DecisionRun,
   shown: string | undefined,
 ): Promise<string | undefined> {
-  const now = await run.head?.().catch(() => undefined);
+  const now = await currentHead(run, shown);
   if (shown !== undefined && now !== undefined && shown !== now) {
     throw new DecisionRefused(movedText(shown, now));
   }
   return shown ?? now;
 }
+
+/**
+ * The run's commit now, for an approval. Fail closed: a head that cannot be read, or that is gone while the
+ * person was shown one, cannot be compared with what they saw, so the approval is refused rather than
+ * recorded unchecked.
+ */
+async function currentHead(
+  run: DecisionRun,
+  shown: string | undefined,
+): Promise<string | undefined> {
+  if (!run.head) return undefined;
+  let now: string | undefined;
+  try {
+    now = await run.head();
+  } catch {
+    // Nothing was shown, so there is nothing to tie the approval to: the state's own checks decide.
+    if (shown === undefined) return undefined;
+    throw new DecisionRefused(HEAD_UNREADABLE);
+  }
+  if (shown !== undefined && now === undefined) throw new DecisionRefused(HEAD_UNREADABLE);
+  return now;
+}
+
+const HEAD_UNREADABLE =
+  "the run's commit could not be read, so the approval cannot be tied to the commit you saw: look again";
 
 const movedText = (shown: string, now: string): string =>
   `the run's commit moved since you looked (you saw ${shown.slice(0, 12)}, it is now at ${now.slice(0, 12)}): look again`;
@@ -275,7 +300,7 @@ async function recheckGate(
 ): Promise<void> {
   const state = await run.state();
   if (prepared.decision === "approve" && prepared.head !== undefined) {
-    const now = await run.head?.().catch(() => undefined);
+    const now = await currentHead(run, prepared.head);
     if (now !== undefined && now !== prepared.head)
       throw new DecisionRefused(movedText(prepared.head, now));
   }

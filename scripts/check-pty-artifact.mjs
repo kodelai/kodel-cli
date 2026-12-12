@@ -139,7 +139,9 @@ delete env.KODEL_ENGINE;
 
 const sh = (command, args, cwd, extra = {}) =>
   spawnSync(command, args, { cwd, env: { ...env, ...extra }, encoding: "utf8", timeout: 300_000 });
-const has = (command) => sh(command, ["--version"], root).status === 0;
+// Asked outside the repository: pnpm refuses to run at all in a project whose packageManager names another (bun).
+const probeDir = tempDir("probe");
+const has = (command) => sh(command, ["--version"], probeDir).status === 0;
 const must = (what, result) => {
   if (result.status !== 0)
     fail(`${what} failed (exit ${result.status}):\n${result.stdout}${result.stderr}`);

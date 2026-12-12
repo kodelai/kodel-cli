@@ -17,6 +17,7 @@ import {
   buildBwrapArgv,
   buildDiskPolicy,
   buildSeatbeltProfile,
+  canonicalPath,
   createSandbox,
   DiskSandbox,
   detectDiskBackend,
@@ -125,7 +126,11 @@ describe("TASK-M4CA disk policy", () => {
     const dotGit = join(f.repo, ".git");
     expect(access.write).toContain(join(dotGit, "objects"));
     expect(access.write).toContain(join(dotGit, "worktrees", "r1"));
-    expect(access.write).toContain(join(dotGit, "refs", "heads", "kodel"));
+    // The run's branch, its lock and its log; not the folder it shares with the other runs' branches.
+    expect(access.write).toContain(join(dotGit, "refs", "heads", "kodel", "r1"));
+    expect(access.write).toContain(join(dotGit, "refs", "heads", "kodel", "r1.lock"));
+    expect(access.write).toContain(join(dotGit, "logs", "refs", "heads", "kodel", "r1"));
+    expect(access.write).not.toContain(join(dotGit, "refs", "heads", "kodel"));
     expect(access.write).not.toContain(join(dotGit, "hooks"));
     expect(access.write).not.toContain(join(dotGit, "config"));
     const policy = buildDiskPolicy({
@@ -152,10 +157,10 @@ describe("TASK-M4CA disk policy", () => {
     const secret = join(f.home, ".ssh");
     mkdirSync(secret, { recursive: true });
     const gitdir = join(f.repo, ".git", "worktrees", "r1");
-    // As the policy opens them: links resolved.
+    // As the policy opens them: links resolved (a ref's lock is not there yet).
     const opened = (access: { checkout?: string; write: string[] }) =>
       [...(access.checkout === undefined ? [] : [access.checkout]), ...access.write].map((p) =>
-        realpathSync(p),
+        canonicalPath(p),
       );
     return { ...f, wt, secret, gitdir, opened };
   };

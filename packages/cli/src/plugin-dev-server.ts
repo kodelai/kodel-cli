@@ -5,13 +5,15 @@
  *
  * - `plugin_check` reads the folder as accepting it now would (no code runs): the next version, the files changed, what
  *   the plugin reads and where it talks, or why it cannot be accepted.
- * - `plugin_try_tool` calls one tool of the folder as it is, untrusted, with no secret: the plugin's own process under
- *   Node's `--permission`, reading the folder and writing a scratch folder.
+ * - `plugin_try_tool` calls one tool of the folder as it is, untrusted, with no secret: a private copy of the folder in
+ *   the plugin's own process, in the node's sandbox and under Node's `--permission`, writing a scratch folder. Its
+ *   holder runs outside the sandbox, so a try never runs without one (`pluginTrySandbox`).
  * - `plugin_versions` lists the versions the person accepted.
  *
  * Nothing here accepts, approves, grants or writes outside a scratch folder: a version is the person's.
  */
-import { KodelError } from "@kodel-ai/pipeline-core";
+import { createSandbox, sandboxSettingsOf } from "@kodel-ai/local";
+import { KodelError, type ProcessSandbox } from "@kodel-ai/pipeline-core";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 
@@ -34,6 +36,33 @@ export interface PluginDevServerDeps {
     signal: AbortSignal;
   }): Promise<unknown>;
   versions(): Promise<unknown>;
+}
+
+/**
+ * The sandbox a try of the agent's plugin runs in: the node's, with the mode in force. The agent wrote that code, and
+ * Node's `--permission` alone lets it open a unix socket (the node's `node.sock`, which signs in as the person): with
+ * the sandbox off (`executor.sandbox.mode: none`), or a mode that does not work here, the try is refused.
+ */
+export async function pluginTrySandbox(
+  base: string,
+  environment: Record<string, string | undefined>,
+  make: typeof createSandbox = createSandbox,
+): Promise<ProcessSandbox> {
+  const settings = await sandboxSettingsOf(base, environment);
+  if (settings.mode === "none") {
+    throw new KodelError(
+      "PLUGIN_FAILED",
+      "plugin_try_tool runs the plugin only in the node's sandbox, and the node's sandbox is off (executor.sandbox.mode: none); the person can try it with kodel plugin test",
+    );
+  }
+  try {
+    return make({ settings, stateBase: base, env: environment });
+  } catch (error) {
+    throw new KodelError(
+      "PLUGIN_FAILED",
+      `plugin_try_tool cannot run the plugin in the node's sandbox: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
 }
 
 export const pluginDevInstructions = (plugin: string, work: string): string =>
@@ -91,7 +120,7 @@ export function createPluginDevServer(deps: PluginDevServerDeps): McpServer {
     {
       title: "Call one tool of the plugin as it is",
       description:
-        "Call one tool the manifest declares, with these arguments (checked against its input first). The plugin runs in its own process under Node's --permission: it reads its folder and writes a scratch folder, and gets no secret (a variable it reads is unset). Nothing is recorded or approved. Answers the tool's result or why it did not answer, with what it wrote to its log.",
+        "Call one tool the manifest declares, with these arguments (checked against its input first). A copy of the folder as it is now runs in its own process, in the node's sandbox and under Node's --permission: it reads its copy and writes a scratch folder, and gets no secret (a variable it reads is unset). Nothing is recorded or approved. Answers the tool's result (isError when the tool said it failed) or why it did not answer, with what it wrote to its log.",
       inputSchema: z
         .object({
           tool: z.string().min(1).max(64).describe("The tool's name, as the manifest declares it."),

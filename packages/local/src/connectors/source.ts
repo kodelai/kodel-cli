@@ -22,7 +22,6 @@ import {
   filterTools,
   KodelError,
   type ProcessSandbox,
-  secretRefsOf,
 } from "@kodel-ai/pipeline-core";
 import type { ProjectSecrets } from "../project-secrets";
 import { connectMcp, type McpConnection, scrubSecrets } from "./client";
@@ -220,10 +219,15 @@ export class LocalConnectorSource implements ConnectorSource {
     values: Record<string, string>,
   ): Promise<McpConnection> {
     if (entry.transport.kind === "plugin") {
+      const approval = await this.input.store.readApproval(id).catch(() => undefined);
+      if (approval === undefined) {
+        throw new KodelError("CONNECTOR_UNAVAILABLE", `connector "${id}" is not approved`);
+      }
       return connectToolsPlugin({
         id,
         entry,
         base: this.input.store.base,
+        approved: approval.config,
         secrets: async (names) => this.secretValues(scope, names),
         ...(this.input.env === undefined ? {} : { env: this.input.env }),
       });

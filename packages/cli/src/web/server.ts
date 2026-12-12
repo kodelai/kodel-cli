@@ -17,6 +17,7 @@ import type { Socket } from "node:net";
 import { redactText } from "@kodel-ai/pipeline-core";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { ManagerService } from "../manager-service";
+import type { VoiceQuestion } from "../voice/relay";
 import { clientAddress } from "./address";
 import { type AgentStream, parseCursor } from "./agent";
 import { type ForwardProxy, forwardIdOfHost } from "./forwards";
@@ -129,17 +130,36 @@ const refuse = (res: ServerResponse, status: number, code: string, message: stri
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+/**
+ * Whether the client of a stream went away while the stream was being opened: its `close` comes once, before anyone
+ * listens for it on the stream, so it is listened for from the start (on the request too: Bun closes only that one).
+ */
+const watchLeave = (req: IncomingMessage, res: ServerResponse): (() => boolean) => {
+  let left = false;
+  const leave = () => {
+    left = true;
+  };
+  req.once("close", leave);
+  res.once("close", leave);
+  return () => left || req.destroyed || res.destroyed;
+};
+
 export function startWebServer(options: WebServerOptions): WebServer {
   const { handler, source } = options;
   const pollMs = options.pollMs ?? 2_000;
   const keepAliveMs = options.keepAliveMs ?? 25_000;
   /** Each open stream of the node's events, with the headers that opened it and whether it came by the socket: the device is checked again at every tick. */
   const streams = new Map<ServerResponse, { headers: WebRequest["headers"]; local: boolean }>();
-  /** Each open stream of a run's agent or of its feed, with the headers that opened it, its door and its project. */
+  /**
+   * Each open stream of a run's agent or of its feed, of a manager conversation and of a plugin's session, with the
+   * headers that opened it and its door (the device is checked again at every ping), and its project when it has one.
+   */
   const agentStreams = new Map<
     ServerResponse,
-    { headers: WebRequest["headers"]; local: boolean; stream: { close(): void }; project: string }
+    { headers: WebRequest["headers"]; local: boolean; stream: { close(): void }; project?: string }
   >();
+  /** The voices of manager conversations that are open, with what opened them: a stop or a revoke ends them. */
+  const voices = new Map<WsConnection, { headers: WebRequest["headers"]; local: boolean }>();
   /** The last list of runs each project's pages were sent, as sent. */
   const last = new Map<string, string>();
   /**
@@ -275,6 +295,15 @@ export function startWebServer(options: WebServerOptions): WebServer {
         .catch(() => undefined)
         .then((still) => (still ? res.write(": ping\n\n") : endAgent(res)));
     }
+    for (const [ws, open] of [...voices]) {
+      // The same for a talk: a revoked device neither hears the voice nor reads through its tools any more.
+      void handler
+        .authenticate(open.headers, open.local)
+        .catch(() => undefined)
+        .then((still) => {
+          if (!still) ws.close(1008, "the device is no longer paired");
+        });
+    }
   }, keepAliveMs);
   timer.unref?.();
   ping.unref?.();
@@ -292,11 +321,13 @@ export function startWebServer(options: WebServerOptions): WebServer {
   });
 
   const events = async (req: IncomingMessage, res: ServerResponse, url: URL, local: boolean) => {
+    const left = watchLeave(req, res);
     const passed = await handler.gate(requestOf(req, url, local));
     if (!passed.ok) {
       res.writeHead(passed.response.status, passed.response.headers).end(passed.response.body);
       return;
     }
+    if (left()) return;
     res.writeHead(200, STREAM_HEADERS);
     res.write("retry: 3000\n\n");
     streams.set(res, { headers: headersOf(req), local });
@@ -340,6 +371,7 @@ export function startWebServer(options: WebServerOptions): WebServer {
     url: URL,
     local: boolean,
   ) => {
+    const left = watchLeave(req, res);
     const passed = await handler.gate(requestOf(req, url, local));
     if (!passed.ok) {
       res.writeHead(passed.response.status, passed.response.headers).end(passed.response.body);
@@ -356,6 +388,11 @@ export function startWebServer(options: WebServerOptions): WebServer {
     const stream = open ? await open(params.run ?? "", from).catch(() => undefined) : undefined;
     if (stream === undefined) {
       refuse(res, 404, "not_found", "This run has nothing to show.");
+      return;
+    }
+    // A client gone while the feed was opened would never close it: its readers would poll for nobody.
+    if (left()) {
+      stream.close();
       return;
     }
     res.writeHead(200, STREAM_HEADERS);
@@ -401,6 +438,7 @@ export function startWebServer(options: WebServerOptions): WebServer {
       native: boolean,
     ) => Promise<AgentStream | undefined>,
   ) => {
+    const left = watchLeave(req, res);
     const passed = await handler.gate(requestOf(req, url, local));
     if (!passed.ok) {
       res.writeHead(passed.response.status, passed.response.headers).end(passed.response.body);
@@ -428,6 +466,10 @@ export function startWebServer(options: WebServerOptions): WebServer {
       );
       return;
     }
+    if (left()) {
+      stream.close();
+      return;
+    }
     res.writeHead(200, STREAM_HEADERS);
     res.write("retry: 3000\n\n");
     res.write(`event: agent\ndata: ${JSON.stringify(redactAll(stream.agent, redact))}\n\n`);
@@ -447,92 +489,87 @@ export function startWebServer(options: WebServerOptions): WebServer {
     });
   };
 
-  /** The stream of a conversation with a manager: every session of its chain in order, `id: <session>:<seq>`. */
-  const managerEvents = async (
+  type ConversationStream = Awaited<ReturnType<ManagerService["events"]>>;
+
+  /**
+   * The stream of a conversation of the node's (a manager's, a plugin's session): every session of its chain in order,
+   * `id: <session>:<seq>`. It is kept with the run's streams, so a revoked device is cut off at the next ping.
+   */
+  const conversationStream = async (
     req: IncomingMessage,
     res: ServerResponse,
     url: URL,
     local: boolean,
+    open: (
+      params: Record<string, string>,
+      from: ReturnType<typeof parseCursor>,
+    ) => Promise<ConversationStream | undefined>,
+    missing: string,
   ) => {
+    const left = watchLeave(req, res);
     const passed = await handler.gate(requestOf(req, url, local));
     if (!passed.ok) {
       res.writeHead(passed.response.status, passed.response.headers).end(passed.response.body);
       return;
     }
-    const service = source.managers?.();
     const headers = headersOf(req);
     const from = parseCursor(headers["last-event-id"]) ?? parseCursor(url.searchParams.get("from"));
-    let stream: Awaited<ReturnType<ManagerService["events"]>> | undefined;
+    let stream: ConversationStream | undefined;
     try {
-      stream = await service?.events(passed.params.manager ?? "", from);
+      stream = await open(passed.params, from);
     } catch {
       stream = undefined;
     }
     if (stream === undefined) {
-      refuse(res, 404, "not_found", "There is no such conversation.");
+      refuse(res, 404, "not_found", missing);
+      return;
+    }
+    if (left()) {
+      stream.close();
       return;
     }
     res.writeHead(200, STREAM_HEADERS);
     res.write("retry: 3000\n\n");
     res.write(`event: agent\ndata: ${JSON.stringify(redactAll(stream.manager, redactText))}\n\n`);
-    const open = stream;
-    const close = () => {
-      open.close();
-      res.end();
-    };
-    req.on("close", () => open.close());
+    agentStreams.set(res, { headers, local, stream });
+    req.on("close", () => endAgent(res));
     stream.onEvent((event, session) => {
       res.write(
         `id: ${session}:${event.seq}\ndata: ${JSON.stringify(redactAll(event, redactText))}\n\n`,
       );
     });
     stream.onEnd(() => {
+      if (!agentStreams.has(res)) return;
       res.write("event: end\ndata: {}\n\n");
-      close();
+      endAgent(res);
     });
   };
 
+  /** The stream of a conversation with a manager. */
+  const managerEvents = (req: IncomingMessage, res: ServerResponse, url: URL, local: boolean) =>
+    conversationStream(
+      req,
+      res,
+      url,
+      local,
+      async (params, from) => source.managers?.()?.events(params.manager ?? "", from),
+      "There is no such conversation.",
+    );
+
   /** The stream of a conversation about a plugin developed on the node (TASK-YX58), as a manager's. */
-  const pluginDevEvents = async (
-    req: IncomingMessage,
-    res: ServerResponse,
-    url: URL,
-    local: boolean,
-  ) => {
-    const passed = await handler.gate(requestOf(req, url, local));
-    if (!passed.ok) {
-      res.writeHead(passed.response.status, passed.response.headers).end(passed.response.body);
-      return;
-    }
-    const headers = headersOf(req);
-    const from = parseCursor(headers["last-event-id"]) ?? parseCursor(url.searchParams.get("from"));
-    let stream: Awaited<ReturnType<ManagerService["events"]>> | undefined;
-    try {
-      const service = await source.pluginDev?.()?.sessions(passed.params.plugin ?? "");
-      stream = await service?.events(passed.params.session ?? "", from);
-    } catch {
-      stream = undefined;
-    }
-    if (stream === undefined) {
-      refuse(res, 404, "not_found", "There is no such session.");
-      return;
-    }
-    res.writeHead(200, STREAM_HEADERS);
-    res.write("retry: 3000\n\n");
-    res.write(`event: agent\ndata: ${JSON.stringify(redactAll(stream.manager, redactText))}\n\n`);
-    const open = stream;
-    req.on("close", () => open.close());
-    stream.onEvent((event, session) => {
-      res.write(
-        `id: ${session}:${event.seq}\ndata: ${JSON.stringify(redactAll(event, redactText))}\n\n`,
-      );
-    });
-    stream.onEnd(() => {
-      res.write("event: end\ndata: {}\n\n");
-      open.close();
-      res.end();
-    });
-  };
+  const pluginDevEvents = (req: IncomingMessage, res: ServerResponse, url: URL, local: boolean) =>
+    conversationStream(
+      req,
+      res,
+      url,
+      local,
+      async (params, from) =>
+        (await source.pluginDev?.()?.sessions(params.plugin ?? ""))?.events(
+          params.session ?? "",
+          from,
+        ),
+      "There is no such session.",
+    );
 
   /** A call of the node's MCP endpoint: not found while MCP access is off; the endpoint checks the token. */
   const mcpCall = async (req: IncomingMessage, res: ServerResponse) => {
@@ -627,8 +664,6 @@ export function startWebServer(options: WebServerOptions): WebServer {
       res.end();
     });
   };
-  /** The voices of manager conversations that are open: a stop ends them. */
-  const voices = new Set<WsConnection>();
   /** A WebSocket of the node's own (`UPGRADE_ROUTES`): the voice of a manager conversation (`docs/voice.md`). */
   const voiceUpgrade = async (
     req: IncomingMessage,
@@ -651,6 +686,8 @@ export function startWebServer(options: WebServerOptions): WebServer {
     }
     const request = requestOf(req, url, local);
     const passed = await handler.gate(request);
+    // A client that went away while it was checked gets no answer, and no talk is opened (and paid for) for nobody.
+    if (socket.destroyed) return;
     if (!passed.ok) {
       refuseUpgrade(socket, passed.response.status, String(passed.response.body));
       return;
@@ -687,8 +724,13 @@ export function startWebServer(options: WebServerOptions): WebServer {
           .openVoiceRecorder({ root: voice.recordings, manager: id ?? "new", redact: redactText })
           .catch(() => undefined)
       : undefined;
+    if (socket.destroyed || closing) {
+      await recorder?.close();
+      socket.destroy();
+      return;
+    }
     const ws = acceptWebSocket(socket, key, head);
-    voices.add(ws);
+    voices.set(ws, { headers: request.headers, local });
     ws.onClose(() => voices.delete(ws));
     const read = async (path: string) => {
       const answer = await handler.handle({ ...request, path, query: new URLSearchParams() });
@@ -715,7 +757,10 @@ export function startWebServer(options: WebServerOptions): WebServer {
         conversation: () => bound,
         managers,
         read,
-        start: async (question) => (await managers.start({ text: question })).id,
+        start: async (question) => {
+          const first: VoiceQuestion = { text: question, via: "voice" };
+          return (await managers.start(first)).id;
+        },
         bind,
       }),
       onPage: (event) => {
@@ -753,6 +798,16 @@ export function startWebServer(options: WebServerOptions): WebServer {
     }
     void voiceUpgrade(req, socket, head, local).catch(() => socket.destroy());
   };
+  /**
+   * node:http stops listening for a socket's errors before it emits `upgrade`: a client that resets the connection
+   * while the node awaits a check would be an error nobody handles, and the node would go down with it.
+   */
+  const guarded =
+    (upgrade: (req: IncomingMessage, socket: Socket, head: Buffer) => void) =>
+    (req: IncomingMessage, socket: Socket, head: Buffer) => {
+      socket.on("error", () => socket.destroy());
+      upgrade(req, socket, head);
+    };
   // Every open socket, so a stop can end the ones `closeAllConnections` leaves (under Bun, a stream whose
   // client went away keeps its socket, and `server.close` never calls back).
   const sockets = new Set<Socket>();
@@ -770,34 +825,37 @@ export function startWebServer(options: WebServerOptions): WebServer {
   // A connection upgrade is a forwarded port's (a WebSocket of the program), the tunnel of one a client opens to
   // reach it from another machine, or the voice of a manager conversation; the node's other routes take none.
   const nodeUpgrade = upgradeOf(false);
-  server.on("upgrade", (req: IncomingMessage, socket: Socket, head: Buffer) => {
-    const forward = forwardIdOfHost(req.headers.host);
-    if (forward === undefined) {
-      const asked = matchRoute(
-        req.method ?? "GET",
-        new URL(req.url ?? "/", "http://local").pathname,
-      );
-      if (asked.found && UPGRADE_ROUTES.has(asked.key)) {
-        if (options.hostAllowed !== undefined && !options.hostAllowed(req.headers.host)) {
-          socket.destroy();
+  server.on(
+    "upgrade",
+    guarded((req: IncomingMessage, socket: Socket, head: Buffer) => {
+      const forward = forwardIdOfHost(req.headers.host);
+      if (forward === undefined) {
+        const asked = matchRoute(
+          req.method ?? "GET",
+          new URL(req.url ?? "/", "http://local").pathname,
+        );
+        if (asked.found && UPGRADE_ROUTES.has(asked.key)) {
+          if (options.hostAllowed !== undefined && !options.hostAllowed(req.headers.host)) {
+            socket.destroy();
+            return;
+          }
+          nodeUpgrade(req, socket, head);
           return;
         }
-        nodeUpgrade(req, socket, head);
+      }
+      if (closing || options.forwards === undefined) {
+        socket.destroy();
         return;
       }
-    }
-    if (closing || options.forwards === undefined) {
-      socket.destroy();
-      return;
-    }
-    if (forward !== undefined) {
-      void options.forwards.upgrade(req, socket, head, forward).catch(() => socket.destroy());
-      return;
-    }
-    void tunnel(req, socket, head).catch(() => socket.destroy());
-  });
+      if (forward !== undefined) {
+        void options.forwards.upgrade(req, socket, head, forward).catch(() => socket.destroy());
+        return;
+      }
+      void tunnel(req, socket, head).catch(() => socket.destroy());
+    }),
+  );
   const localServer = made(true);
-  localServer.on("upgrade", upgradeOf(true));
+  localServer.on("upgrade", guarded(upgradeOf(true)));
 
   /**
    * The tunnel of a forwarded port (`GET /v1/projects/{id}/forwards/{forward}/tunnel`, an upgrade): a paired device's
@@ -810,7 +868,6 @@ export function startWebServer(options: WebServerOptions): WebServer {
       socket.end(
         `HTTP/1.1 ${status} ${STATUS_CODES[status] ?? ""}\r\ncontent-type: text/plain; charset=utf-8\r\nconnection: close\r\ncontent-length: ${Buffer.byteLength(text)}\r\n\r\n${text}`,
       );
-    socket.on("error", () => socket.destroy());
     const url = new URL(req.url ?? "/", "http://local");
     const match = matchRoute(req.method ?? "GET", url.pathname);
     const proxy = options.forwards;
@@ -840,6 +897,7 @@ export function startWebServer(options: WebServerOptions): WebServer {
       answer(404, "There is no such open port in this project.");
       return;
     }
+    if (socket.destroyed) return;
     socket.write(
       "HTTP/1.1 101 Switching Protocols\r\nconnection: Upgrade\r\nupgrade: kodel-tunnel\r\n\r\n",
     );
@@ -893,7 +951,7 @@ export function startWebServer(options: WebServerOptions): WebServer {
       const localClosed = new Promise<void>((resolve) => localServer.close(() => resolve()));
       for (const res of streams.keys()) res.end();
       streams.clear();
-      for (const ws of [...voices]) ws.close(1001, "the node is stopping");
+      for (const ws of [...voices.keys()]) ws.close(1001, "the node is stopping");
       for (const res of [...agentStreams.keys()]) endAgent(res);
       const until = Date.now() + drainMs;
       const drained = (async () => {

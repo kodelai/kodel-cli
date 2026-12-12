@@ -6,7 +6,7 @@
  */
 import type { RepositoryView } from "@kodel-ai/node-client";
 import type { ComponentChildren } from "preact";
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { useClient } from "./context";
 import { PLAIN_TEXT } from "./prompt";
 import {
@@ -27,16 +27,26 @@ export function RepositoriesSection(props: { project: string }) {
   const [list, setList] = useState<RepositoryView[] | undefined>(undefined);
   const [error, setError] = useState<string | undefined>(undefined);
   const [busy, setBusy] = useState(false);
+  // The project shown now: an answer about the one shown before (a late read, a change) is not drawn under this one.
+  const shown = useRef(project);
+  shown.current = project;
+  const listOf = (asked: string) => (v: RepositoryView[]) => {
+    if (shown.current === asked) setList(v);
+  };
 
   useEffect(() => {
     setList(undefined);
-    api.repositories(project).then(setList, (e) => setError(messageOf(e)));
+    setError(undefined);
+    api.repositories(project).then(listOf(project), (e) => {
+      if (shown.current === project) setError(messageOf(e));
+    });
   }, [project]);
 
   const change = async (work: () => Promise<RepositoryView[]>): Promise<string | undefined> => {
+    const asked = project;
     setBusy(true);
     try {
-      setList(await work());
+      listOf(asked)(await work());
       return undefined;
     } catch (e) {
       return messageOf(e);
@@ -72,7 +82,7 @@ export function RepositoriesSection(props: { project: string }) {
                 repo={repo}
                 // Only a project of one repository keeps its checkout: several work in clones the node makes fresh.
                 withSync={repo.primary && list.length === 1}
-                onSaved={() => api.repositories(project).then(setList, () => undefined)}
+                onSaved={() => api.repositories(project).then(listOf(project), () => undefined)}
               />
             </RepositoryCard>
           ))}

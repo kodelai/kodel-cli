@@ -159,13 +159,15 @@ export function runCommand(command: string, options: CommandOptions): Promise<Co
     let timer: ReturnType<typeof setTimeout> | undefined;
 
     let exitTimer: ReturnType<typeof setTimeout> | undefined;
+    // Declared before `finish`, which a refused sandbox calls before any child or listener exists.
+    let onAbort: (() => void) | undefined;
 
     const finish = (exit: number) => {
       if (settled) return;
       settled = true;
       if (timer) clearTimeout(timer);
       if (exitTimer) clearTimeout(exitTimer);
-      options.signal?.removeEventListener("abort", onAbort);
+      if (onAbort) options.signal?.removeEventListener("abort", onAbort);
       let tail = Buffer.concat(chunks).toString("utf8").replace(/^�+/, "");
       if (options.redact) tail = options.redact(truncated ? redactCutPrivateKey(tail) : tail);
       const bytes = Buffer.byteLength(tail);
@@ -248,13 +250,14 @@ export function runCommand(command: string, options: CommandOptions): Promise<Co
     child.stdout?.on("data", collect);
     child.stderr?.on("data", collect);
 
-    const onAbort = () => {
+    const abort = () => {
       aborted = true;
       killTree(child);
     };
+    onAbort = abort;
     if (options.signal) {
-      if (options.signal.aborted) onAbort();
-      else options.signal.addEventListener("abort", onAbort, { once: true });
+      if (options.signal.aborted) abort();
+      else options.signal.addEventListener("abort", abort, { once: true });
     }
     if (options.timeoutMs !== undefined) {
       timer = setTimeout(() => {

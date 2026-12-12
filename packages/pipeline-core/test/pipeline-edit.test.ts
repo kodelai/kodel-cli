@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { editPipelineText, parsePipeline } from "../src";
+import { parse } from "yaml";
+import { editPipelineText, KodelError, parsePipeline } from "../src";
 
 const TEXT = [
   "# The review pipeline.",
@@ -106,5 +107,29 @@ describe("pe1 the form changes the text", () => {
     expect(() => editPipelineText(TEXT, [{ op: "set", path: ["version"], value: 2 }])).toThrow(
       "version",
     );
+  });
+
+  test("pe1_a_value_reads_back_as_it_was_set_with_its_line_breaks_and_flow_characters", () => {
+    const prompt = (out: string) =>
+      (parse(out) as { nodes: { prompt?: unknown; env?: unknown }[] }).nodes[0];
+    for (const value of ["a\n", "a\n\n\n", "\n  b\nc", "   \nx", "line\n\tx"]) {
+      const out = editPipelineText(TEXT, [{ op: "set", path: ["nodes", 0, "prompt"], value }]);
+      expect(prompt(out)?.prompt).toBe(value);
+      expect(parsePipeline(out).nodes.map((n) => n.slug)).toEqual(["write", "build", "look"]);
+    }
+    const list = ["a,b", "c]", "{d}", "e\nf"];
+    const out = editPipelineText(TEXT, [{ op: "set", path: ["nodes", 0, "env"], value: list }]);
+    expect(prompt(out)?.env).toEqual(list);
+  });
+
+  test("pe1_a_path_through_a_scalar_is_refused_as_an_edit", () => {
+    let error: unknown;
+    try {
+      editPipelineText(TEXT, [{ op: "set", path: ["name", "x"], value: 1 }]);
+    } catch (caught) {
+      error = caught;
+    }
+    expect(error).toBeInstanceOf(KodelError);
+    expect((error as KodelError).code).toBe("INVALID_ARGUMENTS");
   });
 });

@@ -141,6 +141,8 @@ export function startFakeGitHub(): FakeGitHub {
         data: { markPullRequestReadyForReview: { pullRequest: { isDraft: false } } },
       });
     }
+    // The sign-in is the one who writes the comments (and so the marks of runs).
+    if (path === "/user" && req.method === "GET") return json(200, { login: "someone" });
     const prefix = `/repos/${s.owner}/${s.repo}`;
     if (!path.startsWith(prefix)) return notFound();
     const rest = path.slice(prefix.length);

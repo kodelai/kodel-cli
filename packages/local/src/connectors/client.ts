@@ -18,7 +18,10 @@ import {
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import {
+  StreamableHTTPClientTransport,
+  StreamableHTTPError,
+} from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 
 /** How long a connection may take to open (a stdio server that installs itself with `npx` takes a while). */
@@ -79,7 +82,18 @@ function failure(
   );
 }
 
-const reason = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+/** The reason of a failure, with the HTTP status the SDK keeps apart from its message (`StreamableHTTPError.code`). */
+const reason = (e: unknown): string => {
+  if (e instanceof StreamableHTTPError && typeof e.code === "number" && e.code > 0) {
+    return `HTTP ${e.code}: ${e.message}`;
+  }
+  return e instanceof Error ? e.message : String(e);
+};
+
+/** A refusal of the server (401, 403): an answer of a server that speaks this transport, not one that speaks SSE only. */
+const refused = (e: unknown): boolean =>
+  (e instanceof StreamableHTTPError && (e.code === 401 || e.code === 403)) ||
+  /\b40[13]\b/.test(reason(e));
 
 async function withTimeout<T>(what: Promise<T>, ms: number, label: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -126,7 +140,7 @@ export async function connectMcp(input: ConnectInput): Promise<McpConnection> {
         client = await open(new StreamableHTTPClientTransport(url, { requestInit: { headers } }));
       } catch (error) {
         // An older server speaks SSE only; an answer of 401/403 is not that, and is reported as it is.
-        if (/\b40[13]\b/.test(reason(error))) throw error;
+        if (refused(error)) throw error;
         client = await open(new SSEClientTransport(url, { requestInit: { headers } }));
       }
     } else if (t.kind === "stdio") {

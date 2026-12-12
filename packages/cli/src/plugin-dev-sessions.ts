@@ -9,7 +9,8 @@
  * - the session runs in the node's sandbox, its area the working folder: the one folder of the state base a sandbox
  *   opens (`docs/sandbox.md`, "The working folder of a plugin");
  * - it has the file tools and a shell in that folder, and the tools of `kodel mcp --role plugin-dev --plugin <id>`,
- *   served by its holder outside the sandbox: check the folder, try a tool, list the versions;
+ *   served by its holder outside the sandbox: check the folder, try a tool, list the versions. With the node's sandbox
+ *   off it has no shell: nothing would fence one;
  * - its rules are the skill `kodel-plugin` (`plugin-dev-rules.ts`), not the manager's.
  *
  * Nothing here accepts a version: that is the person's (`kodel plugin accept`, the window).
@@ -114,20 +115,23 @@ export const pluginDevServerArgv = (
 
 /**
  * The deny list of a plugin's session: the decision tools, the person's commands in every spelling, the node's socket,
- * and the built-in tools it never has. Its files are fenced by the sandbox, which opens only its folder.
+ * and the built-in tools it never has. Its files are fenced by the sandbox, which opens only its folder; without the
+ * sandbox (`boxed: false`) the shell is denied whole.
  */
-export function pluginDevDenylist(): string[] {
+export function pluginDevDenylist(boxed = true): string[] {
   const out: string[] = [...WORKER_DENIED, ...PLUGIN_DEV_DENIED_BUILTINS];
   for (const spelling of WORKER_BINARY_SPELLINGS) {
     for (const verb of WORKER_DENIED_COMMANDS) out.push(`Bash(${spelling} ${verb})`);
   }
   out.push(`Bash(${NODE_SOCKET_PATTERN})`);
+  if (!boxed) out.push("Bash");
   return out;
 }
 
-export const pluginDevAllowlist = (): string[] => [
+/** The tools of a plugin's session; the shell only in the node's sandbox, which fences it. */
+export const pluginDevAllowlist = (boxed = true): string[] => [
   ...PLUGIN_DEV_TOOL_NAMES.map((name) => `mcp__kodel__${name}`),
-  ...PLUGIN_DEV_BUILTINS,
+  ...PLUGIN_DEV_BUILTINS.filter((tool) => boxed || tool !== "Bash"),
 ];
 
 /** The engine of a plugin's session over claude. */
@@ -169,8 +173,8 @@ export function claudePluginDevEngine(deps: PluginDevDeps, plugin: string): Mana
       const argv = sdkWorkerArgv({
         prompt: "",
         mcpConfig,
-        allowed: pluginDevAllowlist(),
-        denied: pluginDevDenylist(),
+        allowed: pluginDevAllowlist(boxed),
+        denied: pluginDevDenylist(boxed),
         permissions: "dontAsk",
         ...(input.sessionId === undefined ? {} : { sessionId: input.sessionId }),
         ...(input.resume === undefined ? {} : { resume: input.resume }),

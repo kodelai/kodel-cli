@@ -35,6 +35,9 @@ const SECRET_PAIRS = new Set([
   "auth key",
 ]);
 
+/** The same pairs written as one word (`SECRETKEY`, `authkey`). */
+const FUSED_PAIRS = new Set([...SECRET_PAIRS].map((pair) => pair.replace(" ", "")));
+
 /** The words of a field name: `claimToken`, `claim_token` and `claim-token` are `claim`, `token`. */
 const wordsOf = (name: string): string[] =>
   name
@@ -51,7 +54,7 @@ export function isSecretFieldName(name: string): boolean {
   const words = wordsOf(name);
   const last = words.at(-1);
   if (last === undefined) return false;
-  if (SECRET_WORDS.has(last)) return true;
+  if (SECRET_WORDS.has(last) || FUSED_PAIRS.has(last)) return true;
   const pair = words.slice(-2).join(" ");
   return SECRET_PAIRS.has(pair);
 }

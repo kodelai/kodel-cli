@@ -228,6 +228,8 @@ interface Slot {
   pauseSeen?: string;
   /** A refused or failed serve record: taken again at the next look. */
   heldBy?: string;
+  /** The checkout's sync and the workspaces' sweep, still at work from an earlier look. */
+  chores?: Promise<void>;
 }
 
 const messageOf = (error: unknown): string =>
@@ -738,14 +740,26 @@ export function createNodeDaemon(deps: NodeDaemonDeps): NodeDaemon {
           if (slot.state !== "active") await slot.runtime?.report?.();
           // The host drives its runs on every look, with no client attached and whether serve is on or not.
           if (deps.platform !== "win32" && slot.state !== "missing") await slot.runtime?.drive?.();
-          if (slot.state !== "missing") await slot.runtime?.syncCheckout?.();
-          if (sweepWorkspaces && slot.state !== "missing") {
-            const removed = (await slot.runtime?.sweepWorkspaces?.()) ?? [];
-            if (removed.length > 0) {
-              deps.log(
-                `${id}: ${removed.length} idle workspace(s) removed, their branches kept: ${removed.join(", ")}`,
-              );
-            }
+          // A fetch of the checkout or a sweep can take minutes: in the background, one at a time per project, so
+          // they never hold up the looks of this project's runs or of the other projects.
+          const runtime = slot.runtime;
+          if (slot.state !== "missing" && runtime !== undefined && slot.chores === undefined) {
+            const chores = (async () => {
+              await runtime.syncCheckout?.();
+              if (!sweepWorkspaces) return;
+              const removed = (await runtime.sweepWorkspaces?.()) ?? [];
+              if (removed.length > 0) {
+                deps.log(
+                  `${id}: ${removed.length} idle workspace(s) removed, their branches kept: ${removed.join(", ")}`,
+                );
+              }
+            })()
+              .catch((error: unknown) => deps.log(`${id}: ${messageOf(error)}`))
+              .finally(() => {
+                if (slot.chores === chores) delete slot.chores;
+              });
+            slot.chores = chores;
+            later(chores);
           }
         } catch (error) {
           deps.log(`${id}: ${messageOf(error)}`);

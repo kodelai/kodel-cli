@@ -312,6 +312,7 @@ describe("what a card line draws", () => {
     expect(Object.keys(CARD_CATALOGUE).sort()).toEqual([
       "ui://kodel/gate",
       "ui://kodel/inbox",
+      "ui://kodel/plugin-proposal",
       "ui://kodel/run",
       "ui://kodel/task",
       "ui://kodel/tasks",

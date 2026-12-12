@@ -1,6 +1,6 @@
 /**
- * A fork run on the built binary (T-40). CI runs `bun test` before `bun run build`, so this test
- * builds `packages/cli/dist/kodel.js` itself, then drives the fork of `scripts/check-artifact-fork.mjs`
+ * A fork run on the built binary (T-40). It builds `packages/cli/dist/kodel.js` first (`./built.ts`),
+ * then drives the fork of `scripts/check-artifact-fork.mjs`
  * on it: two command branches at the same time, both failing once, the join told of both and
  * restarting them, and `status`/`report` opening the run. The artifact runs under plain Node when a
  * `node` is on the PATH, else under the Bun running the test (CI's `check-artifact.mjs` runs the same
@@ -8,11 +8,11 @@
  */
 import { beforeAll, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { checkForkRun, commandsValidInCmd } from "../../scripts/check-artifact-fork.mjs";
+import { ensureBuilt } from "./built";
 
 const REPO = resolve(import.meta.dir, "..", "..");
 
@@ -35,15 +35,7 @@ async function sdk(): Promise<{ Client: unknown; StdioClientTransport: unknown }
 
 describe("t40 a fork run on the built binary", () => {
   beforeAll(() => {
-    const built = spawnSync("bun", ["run", "build"], {
-      cwd: REPO,
-      stdio: "pipe",
-      encoding: "utf8",
-    });
-    if (built.status !== 0) {
-      throw new Error(`the build failed: ${built.stdout}${built.stderr}`);
-    }
-    if (!existsSync(ARTIFACT)) throw new Error(`the build left no ${ARTIFACT}`);
+    ensureBuilt(REPO, ARTIFACT);
   }, 120_000);
 
   test("t40_e2e_fork_run_on_built_binary", async () => {

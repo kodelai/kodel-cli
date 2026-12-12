@@ -76,7 +76,7 @@ export function RunBody(props: {
     : undefined;
   const snapGate = snap?.waiting.find((w) => w.kind === "gate" && w.node_slug !== undefined);
   const slug = live ? atGate?.slug : snapGate?.node_slug;
-  const attempt = (live ? atGate?.attempt : snapGate?.attempt) ?? 1;
+  const attempt = live ? atGate?.attempt : snapGate?.attempt;
   const gate = useCardGate({
     data,
     project,

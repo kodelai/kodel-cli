@@ -4,7 +4,7 @@
  * start, the text redacted and the audio as its size) and two WAV files, what the person said as it went to the
  * provider and what the voice said as it came back. Audio cannot be redacted: it is kept as given.
  */
-import { mkdir, open } from "node:fs/promises";
+import { type FileHandle, mkdir, open } from "node:fs/promises";
 import { join } from "node:path";
 import { VOICE_SAMPLE_RATE } from "@kodel-ai/pipeline-core";
 
@@ -38,26 +38,70 @@ export function wavHeader(bytes: number): Buffer {
   return h;
 }
 
+/**
+ * The writes of one file, one after another. A write that fails (a full disk) stops the file's record: the ones after
+ * it are dropped and nothing rejects, so a debug record never takes the node down with it.
+ */
+function writer() {
+  let chain: Promise<void> = Promise.resolve();
+  let failed = false;
+  return {
+    add(write: () => Promise<unknown>) {
+      chain = chain.then(async () => {
+        if (failed) return;
+        try {
+          await write();
+        } catch {
+          failed = true;
+        }
+      });
+    },
+    done: () => chain,
+  };
+}
+
+/** How the recorder opens its files: `fs.open` (a test gives one whose writes fail). */
+export type OpenFile = (path: string, flags: string, mode: number) => Promise<FileHandle>;
+
 /** A WAV whose header is written again with the real length when it is closed. */
-async function wavTrack(path: string) {
-  const file = await open(path, "w", 0o600);
-  await file.write(wavHeader(0), 0, 44, 0);
+async function wavTrack(path: string, openFile: OpenFile) {
+  const file = await openFile(path, "wx", 0o600);
+  try {
+    await file.write(wavHeader(0), 0, 44, 0);
+  } catch (error) {
+    await file.close().catch(() => undefined);
+    throw error;
+  }
   let bytes = 0;
-  let chain: Promise<unknown> = Promise.resolve();
+  const writes = writer();
   return {
     add(pcm: Uint8Array) {
       if (bytes + pcm.length > RECORD_MAX_AUDIO_BYTES) return;
       const at = 44 + bytes;
       bytes += pcm.length;
       const copy = Buffer.from(pcm);
-      chain = chain.then(() => file.write(copy, 0, copy.length, at));
+      writes.add(() => file.write(copy, 0, copy.length, at));
     },
     async close() {
-      await chain;
-      await file.write(wavHeader(bytes), 0, 44, 0);
-      await file.close();
+      writes.add(() => file.write(wavHeader(bytes), 0, 44, 0));
+      await writes.done();
+      await file.close().catch(() => undefined);
     },
   };
+}
+
+/** A folder of its own for a session: two opened in the same millisecond for one conversation get two. */
+async function folderOf(root: string, name: string): Promise<string> {
+  await mkdir(root, { recursive: true, mode: 0o700 });
+  for (let n = 1; ; n++) {
+    const dir = join(root, n === 1 ? name : `${name}-${n}`);
+    try {
+      await mkdir(dir, { mode: 0o700 });
+      return dir;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST" || n >= 100) throw error;
+    }
+  }
 }
 
 export async function openVoiceRecorder(input: {
@@ -66,16 +110,29 @@ export async function openVoiceRecorder(input: {
   manager: string;
   now?: () => number;
   redact(text: string): string;
+  openFile?: OpenFile;
 }): Promise<VoiceRecorder> {
   const now = input.now ?? Date.now;
+  const openFile = input.openFile ?? open;
   const started = now();
   const stamp = new Date(started).toISOString().replace(/[:.]/g, "-");
-  const dir = join(input.root, `${stamp}-${input.manager.replace(/[^A-Za-z0-9_-]/g, "_")}`);
-  await mkdir(dir, { recursive: true, mode: 0o700 });
-  const events = await open(join(dir, "events.jsonl"), "w", 0o600);
-  const person = await wavTrack(join(dir, "person.wav"));
-  const voice = await wavTrack(join(dir, "voice.wav"));
-  let chain: Promise<unknown> = Promise.resolve();
+  const dir = await folderOf(
+    input.root,
+    `${stamp}-${input.manager.replace(/[^A-Za-z0-9_-]/g, "_")}`,
+  );
+  const events = await openFile(join(dir, "events.jsonl"), "wx", 0o600);
+  // A record that cannot be opened whole (a full disk) leaves no file open behind it: the talk goes on without one.
+  let person: Awaited<ReturnType<typeof wavTrack>> | undefined;
+  let voice: Awaited<ReturnType<typeof wavTrack>>;
+  try {
+    person = await wavTrack(join(dir, "person.wav"), openFile);
+    voice = await wavTrack(join(dir, "voice.wav"), openFile);
+  } catch (error) {
+    await Promise.all([events.close().catch(() => undefined), person?.close()]);
+    throw error;
+  }
+  const tracks = { person, voice };
+  const writes = writer();
   let closed = false;
   let closing: Promise<void> | undefined;
   return {
@@ -83,22 +140,22 @@ export async function openVoiceRecorder(input: {
     event(kind, data) {
       if (closed) return;
       const line = `${input.redact(JSON.stringify({ t: now() - started, kind, ...data }))}\n`;
-      chain = chain.then(() => events.write(line));
+      writes.add(() => events.write(line));
     },
     personAudio(pcm) {
-      if (!closed) person.add(pcm);
+      if (!closed) tracks.person.add(pcm);
     },
     voiceAudio(pcm) {
-      if (!closed) voice.add(pcm);
+      if (!closed) tracks.voice.add(pcm);
     },
     close() {
       // Each caller waits for the files to be whole: the relay closes on the socket's end, a test or a stop again.
       if (closing === undefined) {
         closed = true;
         closing = (async () => {
-          await chain;
-          await events.close();
-          await Promise.all([person.close(), voice.close()]);
+          await writes.done();
+          await events.close().catch(() => undefined);
+          await Promise.all([tracks.person.close(), tracks.voice.close()]);
         })();
       }
       return closing;

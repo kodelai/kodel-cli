@@ -338,6 +338,36 @@ describe("E1: the answers of the loop", () => {
     expect(missing.status).toBe("none");
   });
 
+  test("e1_claim_on_a_run_marked_to_stop_says_none_not_queued", async () => {
+    const fork = parsePipeline(
+      [
+        "name: f",
+        "nodes:",
+        "  - { slug: plan, kind: agent, prompt: plan }",
+        "  - { slug: a, kind: agent, prompt: a }",
+        "  - { slug: b, kind: agent, prompt: b }",
+        "  - { slug: merge, kind: agent, prompt: merge, join: all }",
+        "edges:",
+        "  - { from: plan, to: a }",
+        "  - { from: plan, to: b }",
+        "  - { from: a, to: merge }",
+        "  - { from: b, to: merge }",
+        "",
+      ].join("\n"),
+    );
+    const loop = loopOf(new Kept(), {}, {}, fork);
+    await loop.apply(start);
+    expect((await loop.apply({ type: "agent_completed", node: "plan", attempt: 1 })).ok).toBe(true);
+    const take = (node: string, tokenHash: string) =>
+      loop.claim({ node, tokenHash, ttlMs: 60_000, maxParallel: 4 });
+    expect(await take("a", "t1")).toEqual({ status: "held", node: "a", renewed: false });
+    expect((await loop.apply({ type: "stop_after_step" })).ok).toBe(true);
+    // The step the mark set aside is held back by the mark, not by the cap.
+    expect(await take("b", "t2")).toEqual({ status: "none" });
+    expect(await take("a", "t2")).toMatchObject({ status: "taken" });
+    expect(await take("a", "t1")).toEqual({ status: "held", node: "a", renewed: true });
+  });
+
   test("e1_a_rejection_carries_the_comments_and_an_approval_must_say_what_becomes_of_them", async () => {
     const kept = new Kept();
     let rows: Record<string, unknown>[] = [];

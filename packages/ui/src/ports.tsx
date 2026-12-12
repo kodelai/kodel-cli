@@ -4,7 +4,7 @@
  * port, with Open (a one-time link of the node, opened in a browser), Share (a link for anyone, shown once) and Close.
  * The agent opens a port; what is done with it is the person's.
  */
-import type { ForwardItemView } from "@kodel-ai/node-client";
+import { ApiError, type ForwardItemView } from "@kodel-ai/node-client";
 import { useEffect, useState } from "preact/hooks";
 import { useClient, usePlatform } from "./context";
 import type { Platform } from "./platform";
@@ -20,14 +20,17 @@ export function PortsSection(props: { project: string; workspace: string | undef
   const [hidden, setHidden] = useState(false);
   useEffect(() => {
     let alive = true;
+    setList(undefined);
+    setHidden(false);
     const read = () =>
       api.forwards(props.project).then(
         (all) => {
           if (alive) setList(all);
         },
-        // A node that forwards no port (an older one, the demo): no section at all.
-        () => {
-          if (alive) setHidden(true);
+        // A node that forwards no port (an older one, the demo): no section at all. A read that failed on the way is
+        // tried again at the next refresh.
+        (e: unknown) => {
+          if (alive && e instanceof ApiError && e.status === 404) setHidden(true);
         },
       );
     void read();
@@ -116,8 +119,10 @@ function PortCard(props: {
         );
       }
       // The link is good once for a minute: opened at once, and shown in case the browser kept the tab from opening.
-      const tab = window.open(url, "_blank", "noopener,noreferrer");
+      // `noopener` makes `window.open` answer null even when the tab opened: the opener is cut by hand instead.
+      const tab = window.open(url, "_blank");
       if (tab === null) setLink(url);
+      else tab.opener = null;
     });
   return (
     <article class="wh-repo wh-port" data-forward={f.id} data-status={f.status}>

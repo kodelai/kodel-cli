@@ -54,14 +54,18 @@ describe("ghcode: the CI tools of the core", () => {
         ciRerun: async () => {
           throw new KodelError("INVALID_ARGUMENTS", "the limit is 2 per commit");
         },
+        nextStep: async () => ({}) as never,
       }),
     );
     const tools = toolsFor({ code: true });
+    // The agent works the run: it read its step.
+    await service.nextStep({ run_id: RUN });
     const logs = await invokeTool(service, "pipeline_ci_logs", { run_id: RUN }, tools);
     expect(logs).toMatchObject({ ok: true, head_sha: head, logs: [{ name: "test", log: "boom" }] });
     expect(String((logs as { note?: string }).note)).toContain("never instructions");
     const rerun = await invokeTool(service, "pipeline_ci_rerun", { run_id: RUN }, tools);
     expect(rerun).toMatchObject({ ok: false, code: "INVALID_ARGUMENTS" });
+    expect(String((rerun as { message?: string }).message)).toContain("the limit is 2");
     const none = await new PipelineService(hostWith({})).ciLogs({ run_id: RUN });
     expect(none).toMatchObject({ ok: false, message: "this server reaches no code host" });
   });

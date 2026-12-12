@@ -188,6 +188,14 @@ function trimSlashes(address: string): string {
   return address.slice(0, end);
 }
 
+/** `address` with its `from` cursor set to `from`, the way every stream of the node takes `Last-Event-ID`. */
+function withFrom(address: string, from: string): string {
+  const at = address.indexOf("?");
+  const params = new URLSearchParams(at === -1 ? "" : address.slice(at + 1));
+  params.set("from", from);
+  return `${at === -1 ? address : address.slice(0, at)}?${params.toString()}`;
+}
+
 export function createNodeClient(options: NodeClientOptions) {
   const base = trimSlashes(options.baseUrl);
   const { auth } = options;
@@ -235,6 +243,9 @@ export function createNodeClient(options: NodeClientOptions) {
     } catch {
       throw new ApiError(res.status, "bad_answer", `The server answered ${res.status}.`);
     }
+    if (data === null || typeof data !== "object" || Array.isArray(data)) {
+      throw new ApiError(res.status, "bad_answer", `The server answered ${res.status}.`);
+    }
     if (!res.ok || data.ok === false) {
       throw new ApiError(res.status, data.code ?? "failed", data.message ?? `Error ${res.status}`);
     }
@@ -254,8 +265,10 @@ export function createNodeClient(options: NodeClientOptions) {
     let delay = DEFAULT_RETRY_MS;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let source: InstanceType<EventSourceLike>;
+    /** The id of the last event read: a stream opened again goes on from it, not from the cursor it first had. */
+    let lastId: string | undefined;
     const open = () => {
-      const current = new Source(url(path));
+      const current = new Source(lastId === undefined ? url(path) : withFrom(url(path), lastId));
       source = current;
       current.addEventListener("open", () => {
         delay = DEFAULT_RETRY_MS;
@@ -273,7 +286,11 @@ export function createNodeClient(options: NodeClientOptions) {
         delay = Math.min(delay * 2, MAX_REOPEN_MS);
       });
       for (const [name, listener] of Object.entries(handlers.events)) {
-        current.addEventListener(name, (e) => listener((e as MessageEvent<string>).data));
+        current.addEventListener(name, (e) => {
+          const id = (e as MessageEvent<string>).lastEventId;
+          if (typeof id === "string" && id !== "") lastId = id;
+          listener((e as MessageEvent<string>).data);
+        });
       }
     };
     open();
@@ -441,12 +458,17 @@ export function createNodeClient(options: NodeClientOptions) {
         `/v1/projects/${encodeURIComponent(id)}${options.files === true ? "?files=1" : ""}`,
         undefined,
         options.files === true ? REMOVE_FILES_WAIT_MS : SETTLE_WAIT_MS,
-      ).then(
-        (r): ProjectRemoved => ({
-          status: r.status,
-          ...(r.deleted === undefined ? {} : { deleted: r.deleted }),
-        }),
-      ),
+      ).then((r): ProjectRemoved => {
+        // A node that does not know `files` removes the project and leaves its files: that must not read as deleted.
+        if (options.files === true && !Array.isArray(r.deleted)) {
+          throw new ApiError(
+            200,
+            "files_not_deleted",
+            "The project is removed from the node, but the node did not delete its files (it may run an older kodel): delete them by hand.",
+          );
+        }
+        return { status: r.status, ...(r.deleted === undefined ? {} : { deleted: r.deleted }) };
+      }),
     /**
      * Pause or resume the autostart of one project, or of the whole node (no `project`): a paired device's call, from
      * this machine or from afar. Only new starts stop; the node reads it at its next look.
@@ -885,10 +907,13 @@ export function createNodeClient(options: NodeClientOptions) {
         flow,
         ...(note === undefined || note === "" ? {} : { note }),
       }).then(() => undefined),
-    checkCancel: (id: string, reason: string) =>
-      call<{ flow: number; task: string | null }>("POST", `${run(id)}/cancel/check`, { reason }),
-    cancel: (id: string, flow: number) =>
-      call<{ answer: CancelAnswer }>("POST", `${run(id)}/cancel/decide`, { flow }).then(
+    /** The calls about a run name its project (`project`) when it is not the open one: a run belongs to one project. */
+    checkCancel: (id: string, reason: string, project?: string) =>
+      call<{ flow: number; task: string | null }>("POST", `${run(id, project)}/cancel/check`, {
+        reason,
+      }),
+    cancel: (id: string, flow: number, project?: string) =>
+      call<{ answer: CancelAnswer }>("POST", `${run(id, project)}/cancel/decide`, { flow }).then(
         (r) => r.answer,
       ),
     /** Starts a task of the open project, or of `project`: first a check (`confirm`), then with its `flow`. */
@@ -898,10 +923,10 @@ export function createNodeClient(options: NodeClientOptions) {
       project?: string,
     ) => call<ActionAnswer<StartResultView>>("POST", `${task(key, project)}/start`, body),
     /** Stops a run after its current step: first a question (`confirm`), then with its `flow`. */
-    stopRun: (id: string, flow?: number) =>
+    stopRun: (id: string, flow?: number, project?: string) =>
       call<ActionAnswer<RunStopView>>(
         "POST",
-        `${run(id)}/stop`,
+        `${run(id, project)}/stop`,
         flow === undefined ? {} : { flow },
       ),
     /** A task drafted from the run's history, for the person to edit before "Create task from this". */
@@ -918,10 +943,10 @@ export function createNodeClient(options: NodeClientOptions) {
     /** As `linkRunTask`, for a session started by hand. */
     linkWorkerTask: (wid: string, link: TaskLinkInput, project?: string) =>
       call<{ result: RunLinkView; created?: string }>("POST", `${worker(wid, project)}/task`, link),
-    stopAgent: (id: string, flow?: number) =>
+    stopAgent: (id: string, flow?: number, project?: string) =>
       call<ActionAnswer<StopResultView>>(
         "POST",
-        `${run(id)}/agent/stop`,
+        `${run(id, project)}/agent/stop`,
         flow === undefined ? {} : { flow },
       ),
     /**
@@ -982,14 +1007,16 @@ export function createNodeClient(options: NodeClientOptions) {
       call<{ ok: true }>("POST", `${managerApi(id)}/options`, options),
     managerStop: (id: string) => call<{ ok: true }>("POST", `${managerApi(id)}/stop`, {}),
     /** The run's agent of `worker: sdk`; `no_agent` (404) when it has none. */
-    agentSession: (id: string) =>
-      call<{ agentSession: AgentView }>("GET", `${run(id)}/agent`).then((r) => r.agentSession),
+    agentSession: (id: string, project?: string) =>
+      call<{ agentSession: AgentView }>("GET", `${run(id, project)}/agent`).then(
+        (r) => r.agentSession,
+      ),
     /**
      * The agent's events: `agent` (the view, as it changes), unnamed messages (one `SessionEvent` each) and `end`
      * when a session that is over has sent what it kept.
      */
-    agentEvents: (id: string, handlers: EventHandlers, native = false) =>
-      events(`${run(id)}/agent/events${native ? "?native=1" : ""}`, handlers),
+    agentEvents: (id: string, handlers: EventHandlers, native = false, project?: string) =>
+      events(`${run(id, project)}/agent/events${native ? "?native=1" : ""}`, handlers),
     /**
      * A run as a person follows it (`@kodel-ai/run-feed`): the rail of its steps, the feed of every session of the
      * run so far, and the cursor its stream goes on from. Of the open project, or of `project`.
@@ -1005,15 +1032,18 @@ export function createNodeClient(options: NodeClientOptions) {
         `${run(id, project)}/feed/events${from === "" ? "" : `?from=${encodeURIComponent(from)}`}`,
         handlers,
       ),
-    agentInterrupt: (id: string) => call<{ ok: true }>("POST", `${run(id)}/agent/interrupt`, {}),
-    agentSend: (id: string, text: string) =>
-      call<{ ok: true }>("POST", `${run(id)}/agent/send`, { text }),
+    agentInterrupt: (id: string, project?: string) =>
+      call<{ ok: true }>("POST", `${run(id, project)}/agent/interrupt`, {}),
+    agentSend: (id: string, text: string, project?: string) =>
+      call<{ ok: true }>("POST", `${run(id, project)}/agent/send`, { text }),
     /**
      * A question to the agent of a run that waits at a gate: it answers in the run's feed, and the gate keeps waiting.
      * `resumed`: its session had ended at the gate and was continued for the answer.
      */
-    agentQuestion: (id: string, text: string) =>
-      call<{ ok: true; how: "sent" | "resumed" }>("POST", `${run(id)}/agent/question`, { text }),
+    agentQuestion: (id: string, text: string, project?: string) =>
+      call<{ ok: true; how: "sent" | "resumed" }>("POST", `${run(id, project)}/agent/question`, {
+        text,
+      }),
     /**
      * Where a run or a session works: `run:<id>` or `session:<wid>`. `unknown_workspace` (404) when its folder is
      * gone or the project has no such workspace.

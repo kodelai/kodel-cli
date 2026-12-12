@@ -6,7 +6,9 @@
  * remote is pushed with the person's own git setup. Nothing is ever pushed to the repository's default branch or to
  * the base of the pull request, and only `HEAD` of the run's worktree goes, to the run's own branch.
  */
-import { devNull } from "node:os";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { isAbsolute, join } from "node:path";
 import {
   type CheckRun,
   type CodeHost,
@@ -22,6 +24,7 @@ import { git, readHead } from "./git";
 import { githubToken } from "./github-credential";
 import type { RunHostAnswer, RunHostContext, RunHostOp } from "./host";
 import { type OpenedCodeHost, openCodeHost } from "./plugins/code-host";
+import { readPlainFile } from "./sandbox/policy";
 import { HARDENED_ENV, HARDENED_GIT } from "./workspace-clones";
 
 /** The variable the push's credential helper reads the token from; set only in the environment of that push. */
@@ -94,9 +97,10 @@ export function envCredentialHelper(name: string): string {
 
 /**
  * The arguments and environment of the push of the run's branch. `token` is given only for an https remote on
- * github.com: the helpers of the machine are set aside (none of them may keep it) and ours, scoped to
- * `https://github.com`, reads it from the environment. Hooks are off: a hook in the repository would run with the
- * token in its environment.
+ * github.com: the helpers of the machine are set aside (none of them may keep it), ours, scoped to
+ * `https://github.com`, reads it from the environment, and TLS is checked whatever a config says. Git is hardened as
+ * for a mirror (`HARDENED_GIT`): no hooks (a hook would run with the token in its environment), no `ext::`, no
+ * submodules.
  */
 export function pushCommand(input: {
   branch: string;
@@ -111,20 +115,24 @@ export function pushCommand(input: {
   env: Record<string, string>;
 } {
   const env: Record<string, string> = { GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" };
+  const token = input.token !== undefined && tokenRemote(input.pushUrl) ? input.token : undefined;
   const withToken =
-    input.token !== undefined && tokenRemote(input.pushUrl)
-      ? [
+    token === undefined
+      ? []
+      : [
+          "-c",
+          "http.sslVerify=true",
           "-c",
           "credential.helper=",
           "-c",
           `credential.https://github.com.helper=${envCredentialHelper(PUSH_TOKEN_ENV)}`,
-        ]
-      : [];
-  if (withToken.length > 0 && input.token !== undefined) env[PUSH_TOKEN_ENV] = input.token;
+        ];
+  if (token !== undefined) env[PUSH_TOKEN_ENV] = token;
   return {
     args: [
+      ...HARDENED_GIT,
       "-c",
-      `core.hooksPath=${devNull}`,
+      "push.recurseSubmodules=no",
       ...withToken,
       "push",
       "--quiet",
@@ -134,6 +142,59 @@ export function pushCommand(input: {
     ],
     env,
   };
+}
+
+/**
+ * The push that carries the node's token reads nothing of the run's repository but its objects. Its config, the
+ * worktree's `commondir` and `config.worktree`, even the `.git` pointer, are the agent's to write, and a proxy, a CA, a
+ * TLS switch or a rewrite of the address there would hand the token over (a `-c` cannot outrank a setting scoped to a
+ * longer address). So the commit is pushed from an empty bare repository of the node's that borrows the run's objects
+ * (`objects/info/alternates`), with the person's own git setup and `pushCommand`'s hardening on top.
+ */
+export async function pushWithToken(input: {
+  /** The run's worktree: only where its objects are is read from it. */
+  cwd: string;
+  branch: string;
+  /** The commit to push. */
+  head: string;
+  pushUrl: string;
+  token: string;
+  timeoutMs?: number;
+}): Promise<void> {
+  const out = await git(
+    ["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    input.cwd,
+    {},
+    undefined,
+    60_000,
+  );
+  const common = out.stdout.trim();
+  if (!isAbsolute(common)) throw new Error("the run's repository was not found");
+  const dir = await mkdtemp(join(tmpdir(), "kodel-push-"));
+  try {
+    await git([...HARDENED_GIT, "init", "--quiet", "--bare", dir], dir, HARDENED_ENV);
+    await writeFile(join(dir, "objects", "info", "alternates"), `${join(common, "objects")}\n`);
+    // A shallow clone's boundary goes along: without it the push would look for parents it never had. Read without
+    // waiting: `commondir` is the agent's to point elsewhere, and a FIFO there would hold the push forever.
+    const shallow = readPlainFile(join(common, "shallow"), 64 * 1024 * 1024);
+    if (shallow !== undefined) await writeFile(join(dir, "shallow"), shallow);
+    const command = pushCommand({
+      branch: input.branch,
+      pushUrl: input.pushUrl,
+      token: input.token,
+      remote: input.pushUrl,
+      source: input.head,
+    });
+    await git(
+      command.args,
+      dir,
+      { ...command.env, GIT_DIR: dir },
+      undefined,
+      input.timeoutMs ?? 300_000,
+    );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 }
 
 /** Whether a push url is one the node's GitHub sign-in is given to: https on github.com. */
@@ -238,13 +299,14 @@ export function codeHostRunner(o: CodeHostRunnerOptions): CodeHostRunner {
       await git(["remote", "get-url", "--push", "origin"], ctx.cwd).catch(() => ({ stdout: "" }))
     ).stdout.trim();
     const token = tokenRemote(pushUrl) ? await credential("github") : undefined;
-    const command = pushCommand({
-      branch,
-      pushUrl,
-      ...(token === undefined ? {} : { token }),
-    });
     try {
-      await git(command.args, ctx.cwd, command.env, undefined, 300_000);
+      if (token === undefined) {
+        // The person's own git setup pushes it, as they would by hand.
+        const command = pushCommand({ branch, pushUrl, source: head });
+        await git(command.args, ctx.cwd, command.env, undefined, 300_000);
+      } else {
+        await pushWithToken({ cwd: ctx.cwd, branch, head, pushUrl, token });
+      }
     } catch (error) {
       throw new Refused(
         `the push of ${branch} was refused: ${tail(scrub(describe(error), token))}`,
@@ -525,13 +587,7 @@ export function codeHostRunner(o: CodeHostRunnerOptions): CodeHostRunner {
       ...(token === undefined ? {} : { token }),
     });
     try {
-      await git(
-        [...HARDENED_GIT, ...command.args],
-        r.mirror,
-        { ...HARDENED_ENV, ...command.env },
-        undefined,
-        300_000,
-      );
+      await git(command.args, r.mirror, { ...HARDENED_ENV, ...command.env }, undefined, 300_000);
     } catch (error) {
       throw new Refused(
         `the push of ${r.name} was refused: ${tail(scrub(describe(error), token))}`,

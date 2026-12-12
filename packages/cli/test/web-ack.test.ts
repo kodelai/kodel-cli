@@ -51,7 +51,10 @@ const bodyOf = (r: WebResponse) => JSON.parse(String(r.body)) as Record<string, 
 /** Runs as `kodel ack` reads them: their state, whether it is as kodel wrote it, and what accepting it wrote. */
 function fakeRuns() {
   const accepted: { runId: string; note?: string; source?: DecidedVia }[] = [];
-  const runs = new Map<string, { status: RunState["status"]; modified: boolean }>([
+  const runs = new Map<
+    string,
+    { status: RunState["status"]; modified: boolean; note?: string; unreadable?: boolean }
+  >([
     ["r_hand", { status: "running", modified: true }],
     ["r_ok", { status: "running", modified: false }],
     ["r_done", { status: "completed", modified: true }],
@@ -61,12 +64,14 @@ function fakeRuns() {
       const run = runs.get(runId);
       if (!run) return undefined;
       return {
-        state: async () =>
-          ({
+        state: async () => {
+          if (run.unreadable) throw new Error("state.json: not JSON");
+          return {
             status: run.status,
             active: [{ node: "impl", attempt: 2 }],
-            note: "token sk-abcdefghijklmnop",
-          }) as unknown as RunState,
+            note: run.note ?? "token sk-abcdefghijklmnop",
+          } as unknown as RunState;
+        },
         integrityStatus: async () => (run.modified ? "modified" : "ok"),
         acknowledge: async (note?: string, source?: DecidedVia): Promise<Decision> => {
           accepted.push({
@@ -80,11 +85,11 @@ function fakeRuns() {
       };
     },
   };
-  return { host, accepted };
+  return { host, accepted, runs };
 }
 
 async function setup(withAck = true) {
-  const { host, accepted } = fakeRuns();
+  const { host, accepted, runs } = fakeRuns();
   const api: WebApi = {
     source: "project",
     project: "p",
@@ -118,7 +123,7 @@ async function setup(withAck = true) {
         ...(note === undefined ? {} : { note }),
       }),
     );
-  return { handler, audit, accepted, pair, look, ack };
+  return { handler, audit, accepted, runs, pair, look, ack };
 }
 
 describe("e2e_ux_17 a state changed outside kodel, accepted from the web UI", () => {
@@ -154,6 +159,40 @@ describe("e2e_ux_17 a state changed outside kodel, accepted from the web UI", ()
     expect(audit.some((l) => l.includes("ack r_hand") && l.includes("written"))).toBe(true);
     const again = await ack(cookie, "r_hand", flow3);
     expect(bodyOf(again).code).toBe("not_checked");
+  });
+
+  test("review_ack_a_state_changed_again_after_the_look_is_not_accepted", async () => {
+    const { pair, look, ack, accepted, runs, audit } = await setup();
+    const cookie = await pair();
+    const { flow } = bodyOf(await look(cookie, "r_hand")) as { flow: number };
+    // Between the look and the tap, the state is written once more outside kodel: the person never saw this one.
+    const run = runs.get("r_hand");
+    if (!run) throw new Error("no run");
+    run.note = "the agent wrote this after the look";
+    const refused = await ack(cookie, "r_hand", flow);
+    expect(refused.status).toBe(409);
+    expect(bodyOf(refused).code).toBe("state_changed");
+    expect(accepted).toEqual([]);
+    expect(audit.some((l) => l.includes("ack r_hand") && l.includes("refused"))).toBe(true);
+    // Looked at again, the state that is shown now is the one accepted.
+    const again = bodyOf(await look(cookie, "r_hand")) as { flow: number; look: { state: string } };
+    expect(again.look.state).toContain("after the look");
+    expect((await ack(cookie, "r_hand", again.flow)).status).toBe(200);
+    expect(accepted).toEqual([{ runId: "r_hand" }]);
+  });
+
+  test("review_ack_a_state_that_no_longer_reads_after_the_look_is_not_accepted", async () => {
+    const { pair, look, ack, accepted, runs, audit } = await setup();
+    const cookie = await pair();
+    const { flow } = bodyOf(await look(cookie, "r_hand")) as { flow: number };
+    const run = runs.get("r_hand");
+    if (!run) throw new Error("no run");
+    run.unreadable = true;
+    const refused = await ack(cookie, "r_hand", flow);
+    expect(refused.status).toBe(409);
+    expect(bodyOf(refused).code).toBe("state_changed");
+    expect(accepted).toEqual([]);
+    expect(audit.some((l) => l.includes("ack r_hand") && l.includes("refused"))).toBe(true);
   });
 
   test("e2e_ux_17_a_run_as_kodel_wrote_it_a_finished_one_and_a_read_only_server_are_refused", async () => {

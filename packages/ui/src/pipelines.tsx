@@ -16,7 +16,7 @@ import {
   type PipelineSpecView,
   type PipelineSummaryView,
 } from "@kodel-ai/node-client";
-import type { ComponentChildren } from "preact";
+import { type ComponentChildren, Fragment } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { useClient } from "./context";
 import { useDraft } from "./draft";
@@ -28,7 +28,9 @@ import {
   dropDraft,
   loadPipeline,
   type PipelineSession,
+  REDACTED_EDIT,
   selectStep,
+  sessionOf,
   startDraft,
   updateSession,
   usePipelineSession,
@@ -41,7 +43,7 @@ import {
   diffCounts,
   emptyPipeline,
   failRate,
-  failWhen,
+  failWhenAll,
   holderOf,
   hunks,
   type Layout,
@@ -1306,6 +1308,8 @@ export function ProposalScreen(props: { project: string; name: string; data: Dat
     );
   }
   const accept = async () => {
+    // Part of the text is hidden: what would be accepted is not what the person read.
+    if (p.redacted) return;
     setBusy(true);
     try {
       await api.acceptProposal(name, p.hash, project);
@@ -1367,6 +1371,11 @@ export function ProposalScreen(props: { project: string; name: string; data: Dat
           {p.refused ? (
             <p class="ws-bad" id="pl-refused">
               {p.refused}
+            </p>
+          ) : null}
+          {p.redacted ? (
+            <p class="ws-bad" id="pl-redacted">
+              {REDACTED_ACCEPT}: <code>kodel pipeline proposals apply {name}</code>
             </p>
           ) : null}
           <h2 class="pl-h">What changes</h2>
@@ -1434,7 +1443,8 @@ export function ProposalScreen(props: { project: string; name: string; data: Dat
                   type="button"
                   class="ws-btn primary"
                   id="pl-accept"
-                  disabled={busy || p.refused !== undefined}
+                  disabled={busy || p.refused !== undefined || p.redacted === true}
+                  title={p.redacted ? REDACTED_ACCEPT : undefined}
                   onClick={() => void accept()}
                 >
                   Accept
@@ -1456,6 +1466,10 @@ export function ProposalScreen(props: { project: string; name: string; data: Dat
     </div>
   );
 }
+
+/** Why a proposal with a part hidden by the redaction is not accepted in the window. */
+const REDACTED_ACCEPT =
+  "Part of this text looks like a secret and is hidden here, so it is accepted at a terminal in the project's folder, where it is shown whole";
 
 // ── a new pipeline ───────────────────────────────────────────────────────────
 
@@ -1479,6 +1493,8 @@ export function NewPipelineScreen(props: { project?: string; data: Data; filter:
     };
   }, [project]);
   const taken = new Set(list?.pipelines.map((p) => p.name) ?? []);
+  // A new pipeline not saved yet is a draft of the page under its name: a template never starts over it.
+  const drafted = (n: string) => sessionOf(project, n).draft !== undefined;
   const problem =
     name === ""
       ? undefined
@@ -1486,11 +1502,14 @@ export function NewPipelineScreen(props: { project?: string; data: Data; filter:
         ? "Lowercase letters, digits and dashes: it is also the file's name."
         : taken.has(name)
           ? `There is a pipeline named ${name} already.`
-          : undefined;
+          : drafted(name)
+            ? `There is a draft named ${name} not saved yet: open it, or pick another name.`
+            : undefined;
+  const draftOpen = problem !== undefined && PIPELINE_NAME.test(name) && !taken.has(name);
   const begin = (yaml: string, suggested: string) => {
     const chosen = name !== "" && problem === undefined ? name : suggested;
     let final = chosen;
-    for (let n = 2; taken.has(final); n++) final = `${chosen}-${n}`;
+    for (let n = 2; taken.has(final) || drafted(final); n++) final = `${chosen}-${n}`;
     const text = renamed(yaml, final);
     startDraft(project, final, { text });
     void changeDraft(api, project, final, text);
@@ -1578,6 +1597,11 @@ export function NewPipelineScreen(props: { project?: string; data: Data; filter:
               onInput={(e) => setName((e.target as HTMLInputElement).value.trim().toLowerCase())}
             />
             {problem ? <span class="ws-bad pl-nameerr">{problem}</span> : null}
+            {draftOpen ? (
+              <a class="ws-btn pl-hbtn" id="pl-new-draft" href={pipelineHash(project, name)}>
+                Open the draft
+              </a>
+            ) : null}
           </div>
           <h2 class="pl-h">Or start from a template</h2>
           <div class="pl-tpls">
@@ -1671,7 +1695,11 @@ export function StepWindow(props: { project: string; pipeline: string; slug: str
       </p>
     );
   }
+  // A step is edited by its place in the steps the engine last read. While the text does not read, those are of an
+  // older text, and a place in them may be another step's in the text: the form waits for the YAML to be fixed.
+  const unread = editing && s.check?.ok === false;
   const edit = (edits: PipelineEdit[]) => {
+    if (unread) return;
     const text = s.draft?.text ?? s.view?.yaml;
     if (text === undefined) return;
     if (!editing && s.view) startDraft(project, pipeline, draftOf(s.view));
@@ -1683,12 +1711,20 @@ export function StepWindow(props: { project: string; pipeline: string; slug: str
     ]);
   return (
     <div class="pl-step" data-step={slug}>
+      {unread ? (
+        <p class="ws-faint pl-small" id="pl-step-unread">
+          {s.check?.issues[0]?.message === REDACTED_EDIT
+            ? `${REDACTED_EDIT}.`
+            : "The YAML does not read: fix it there first."}{" "}
+          This is the step as it last read.
+        </p>
+      ) : null}
       <StepBody
         spec={spec}
         node={node}
         index={index}
         s={s}
-        editing={editing && !s.view?.redacted}
+        editing={editing && !s.view?.redacted && !unread}
         set={set}
         edit={edit}
         project={project}
@@ -1843,7 +1879,7 @@ function StepBody(props: {
             </p>
           ) : null}
           {node.checks.map((c, ci) => {
-            const fw = failWhen(c);
+            const fws = failWhenAll(c);
             return (
               <div class="pl-check" key={ci}>
                 <span class="pl-ck">{c.kind}</span>
@@ -1858,35 +1894,42 @@ function StepBody(props: {
                   ) : (
                     <span class={c.kind === "command" ? "mono" : undefined}>{checkWords(c)}</span>
                   )}
-                  {fw ? (
+                  {fws.length > 0 ? (
                     <span class="pl-fails">
-                      <span class="ws-faint">fails on </span>
-                      {(fw.values.length > 0 ? fw.values : fw.failing).map((v) => {
-                        const on = fw.failing.includes(v);
-                        return editing ? (
-                          <button
-                            key={v}
-                            type="button"
-                            class={`pl-pill${on ? " on" : ""}`}
-                            aria-pressed={on}
-                            onClick={() => {
-                              const next = on
-                                ? fw.failing.filter((x) => x !== v)
-                                : [...fw.failing, v];
-                              set(
-                                ["checks", ci, "fail_when", fw.column],
-                                next.length > 0 ? next : undefined,
-                              );
-                            }}
-                          >
-                            {v}
-                          </button>
-                        ) : on ? (
-                          <span key={v} class="pl-pill on">
-                            {v}
+                      {fws.map((fw, fi) => (
+                        <Fragment key={fw.column}>
+                          <span class="ws-faint">
+                            {fi === 0 ? "fails on " : " or "}
+                            {fws.length > 1 ? `${fw.column} ` : ""}
                           </span>
-                        ) : null;
-                      })}
+                          {(fw.values.length > 0 ? fw.values : fw.failing).map((v) => {
+                            const on = fw.failing.includes(v);
+                            return editing ? (
+                              <button
+                                key={v}
+                                type="button"
+                                class={`pl-pill${on ? " on" : ""}`}
+                                aria-pressed={on}
+                                onClick={() => {
+                                  const next = on
+                                    ? fw.failing.filter((x) => x !== v)
+                                    : [...fw.failing, v];
+                                  set(
+                                    ["checks", ci, "fail_when", fw.column],
+                                    next.length > 0 ? next : undefined,
+                                  );
+                                }}
+                              >
+                                {v}
+                              </button>
+                            ) : on ? (
+                              <span key={v} class="pl-pill on">
+                                {v}
+                              </span>
+                            ) : null;
+                          })}
+                        </Fragment>
+                      ))}
                       {c.on_fail !== "failed" ? <span class="ws-faint"> → {c.on_fail}</span> : null}
                     </span>
                   ) : c.on_fail !== "failed" ? (

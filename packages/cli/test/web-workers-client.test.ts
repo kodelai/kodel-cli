@@ -27,7 +27,9 @@ describe("the node client's calls for sessions started by hand", () => {
         origin: `http://${HOST}`,
         cookie: n.cookie,
       };
-      for (const [k, v] of new Headers(init?.headers).entries()) headers[k] = v;
+      new Headers(init?.headers).forEach((v, k) => {
+        headers[k] = v;
+      });
       const request: WebRequest = {
         method: init?.method ?? "GET",
         path: url.pathname,

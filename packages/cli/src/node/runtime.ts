@@ -5,7 +5,6 @@
  * changes; the old one takes no new call and finishes the ones in hand.
  */
 import { realpathSync } from "node:fs";
-import { realpath } from "node:fs/promises";
 import {
   createCheckoutSyncer,
   createHostDriver,
@@ -20,6 +19,7 @@ import {
   projectHome,
   readAgentLimits,
   readProjectSettings,
+  realPath,
   resolveBase,
   type ServeRecordHandle,
   type ServeSlotsPort,
@@ -30,23 +30,18 @@ import {
   syncCheckout as syncCheckoutOf,
   type WorkspaceOccupant,
 } from "@kodel-ai/local";
-import {
-  type HostQueue,
-  type InboxItem,
-  isTerminalState,
-  type SessionListEntry,
-} from "@kodel-ai/pipeline-core";
+import type { HostQueue, InboxItem, SessionListEntry } from "@kodel-ai/pipeline-core";
 import type { RegistryEntry } from "@kodel-ai/pipeline-core/node";
 import type { ServeMemory } from "@kodel-ai/pipeline-core/serve";
 import { servePlaces } from "@kodel-ai/pipeline-core/serve";
 import { liveHandSessions } from "../host-limits";
+import { handSessionOccupants } from "../manager-workspaces";
 import { openMonitorSource } from "../monitor-command";
 import type { WorkHandle } from "../tui/decide";
 import type { WebApi } from "../web/handler";
 import type { NodeWebProject } from "../web/node-web";
 import { serveLauncherOf } from "../worker-factory";
 import type { WorkerLauncher } from "../worker-launcher";
-import { workerSessionWidOf } from "../worker-launcher";
 import type { ProjectRuntime } from "./daemon";
 
 const realOr = (path: string): string => {
@@ -279,20 +274,11 @@ export async function openProjectRuntime<S extends RuntimeScope>(
           }
           const rows =
             scope.sessionAdapter === undefined ? [] : await (await scope.sessionAdapter()).list();
-          for (const row of rows) {
-            const wid = row.name === undefined ? undefined : workerSessionWidOf(row.name);
-            if (wid === undefined || row.cwd === undefined) continue;
-            found.push({
-              user: { kind: "session", wid },
-              path: realOr(row.cwd),
-              live: !isTerminalState(row.status.state),
-            });
-          }
-          return found;
+          return [...found, ...handSessionOccupants(rows)];
         };
         // A list that cannot be read keeps every workspace: nothing is taken away on a guess.
         const known = await occupants();
-        return await sweepWorkspaces(resolveBase(input.environment), await realpath(root), {
+        return await sweepWorkspaces(resolveBase(input.environment), await realPath(root), {
           liveUsers: async (record) => liveUsersAmong(record, known),
         });
       } catch (error) {

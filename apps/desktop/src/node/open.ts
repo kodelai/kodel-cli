@@ -11,6 +11,11 @@ export const runHash = (run: string): string => `#/run/${encodeURIComponent(run)
 export interface Opening {
   /** The open node. */
   current: string | undefined;
+  /**
+   * The nodes the window knows, when it has their list: a click on a run of any other (a node forgotten since the
+   * notification was shown) changes nothing.
+   */
+  known?: readonly string[];
   /** Opens another node. */
   select(node: string): void;
   /** Sets the window's address. */
@@ -18,6 +23,7 @@ export interface Opening {
 }
 
 export function openTarget(target: NoteTarget, window: Opening): void {
+  if (window.known !== undefined && !window.known.includes(target.node)) return;
   window.go(runHash(target.run));
   if (target.node !== window.current) window.select(target.node);
 }

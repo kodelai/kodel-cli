@@ -39,6 +39,7 @@ import {
   writeFakeCodexServer,
   writeFakeOpencodeServer,
 } from "../../packages/testkit/src";
+import { ensureBuilt } from "./built";
 
 const REPO = resolve(import.meta.dir, "..", "..");
 const ARTIFACT = join(REPO, "packages", "cli", "dist", "kodel.js");
@@ -79,9 +80,7 @@ afterAll(() => {
 
 beforeAll(() => {
   if (skip !== undefined) return;
-  const built = spawnSync("bun", ["run", "build"], { cwd: REPO, stdio: "pipe", encoding: "utf8" });
-  if (built.status !== 0) throw new Error(`the build failed: ${built.stdout}${built.stderr}`);
-  if (!existsSync(ARTIFACT)) throw new Error(`the build left no ${ARTIFACT}`);
+  ensureBuilt(REPO, ARTIFACT);
 }, 180_000);
 
 const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));

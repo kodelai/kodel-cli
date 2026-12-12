@@ -1,8 +1,9 @@
 /**
  * What a working copy needs of git under a sandbox (TASK-M4CA). A run's worktree keeps its `.git` in the main
- * checkout: a commit from the worktree writes the objects, the worktree's own folder and the folder of the run's
- * branch and its log there. `.git/hooks`, `.git/config`, `HEAD` and the other branches stay closed. A folder that is
- * not a linked worktree needs nothing outside itself. (Found for codex's own sandbox first, `codex-worker.ts`.)
+ * checkout: a commit from the worktree writes the objects, the worktree's own folder, the run's branch (its ref, the
+ * lock git renames onto it) and the branch's log there. `.git/hooks`, `.git/config`, `HEAD` and the other branches stay
+ * closed, those of the other runs in the same folder (`refs/heads/kodel/`) included. A folder that is not a linked
+ * worktree needs nothing outside itself. (Found for codex's own sandbox first, `codex-worker.ts`.)
  *
  * Everything read here lies in folders an agent of the area may write: the area's `.git` file, and the worktree's own
  * folder in the main checkout (`HEAD`, `commondir`, `gitdir`). None of it is trusted to name a folder to open. The
@@ -10,17 +11,33 @@
  * back pointer of another worktree), `commondir` is not read, the branch must be a plain ref name, and every folder
  * opened must stay inside the common `.git` once links are resolved. Anything else opens nothing.
  */
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import type { WorkspaceRecord } from "@kodel-ai/pipeline-core";
 import { workspaceOfFolder } from "../workspace-records";
-import { canonicalPath, isSameOrInside } from "./policy";
+import {
+  canonicalPath,
+  type DiskPlatform,
+  isInside,
+  isSameOrInside,
+  readPlainFile,
+} from "./policy";
+
+/** The run's branch in the main checkout's `.git`. */
+export interface BranchFiles {
+  /** Its ref, the ref's lock and its log: the only paths of the branches a commit writes. */
+  files: string[];
+  /** The folders that hold them, shared with the other branches of the same prefix. */
+  folders: string[];
+}
 
 export interface GitAccess {
   /** The main checkout of a linked worktree: read only. */
   checkout?: string;
-  /** The folders of the main checkout's `.git` a commit writes. */
+  /** The folders of the main checkout's `.git` a commit writes, and the files of the run's branch (`branch`). */
   write: string[];
+  /** The run's branch, when one is opened: its files are in `write`. */
+  branch?: BranchFiles;
   /** Inside the area, kept read-only: the parts of a clone's `.git` the node made and later trusts. */
   readOnly?: string[];
   /**
@@ -32,13 +49,8 @@ export interface GitAccess {
 
 const NONE: GitAccess = { write: [] };
 
-const read = (path: string): string | undefined => {
-  try {
-    return readFileSync(path, "utf8");
-  } catch {
-    return undefined;
-  }
-};
+/** The agent writes these files: a link or a FIFO in their place is read as nothing. */
+const read = (path: string): string | undefined => readPlainFile(path);
 
 const real = (path: string): string | undefined => {
   try {
@@ -80,26 +92,110 @@ export function gitAccessOf(area: string): GitAccess {
   };
   const write = [within(join(commonDir, "objects")), gitdir];
   const ref = /^ref:\s*(\S+)\s*$/m.exec(read(join(gitdir, "HEAD")) ?? "")?.[1];
-  if (ref !== undefined && plainBranch(ref)) {
-    const branchDir = dirname(ref);
-    if (branchDir.startsWith("refs/heads/")) {
-      const refs = within(join(commonDir, branchDir));
-      const logs = within(join(commonDir, "logs", branchDir));
-      if (refs !== undefined && logs !== undefined) {
-        try {
-          mkdirSync(logs, { recursive: true });
-        } catch {
-          // git makes it at the first commit; the sandbox then refuses that commit's log
-        }
-        // Made now: a link that appeared on the way is caught by the second look.
-        write.push(within(refs), within(logs));
+  const branch = ref === undefined ? undefined : branchFilesOf(commonDir, ref);
+  return withBranch({ checkout: dirname(commonDir), write: existing(write) }, branch);
+}
+
+const existing = (paths: (string | undefined)[]): string[] => [
+  ...new Set(paths.filter((p): p is string => p !== undefined && existsSync(p))),
+];
+
+const withBranch = (access: GitAccess, branch: BranchFiles | undefined): GitAccess =>
+  branch === undefined
+    ? access
+    : { ...access, write: [...new Set([...access.write, ...branch.files])], branch };
+
+/**
+ * The files of a branch below a folder of `refs/heads` (never `refs/heads` itself: it holds the default branch). Not
+ * the folder: it holds the branches of every other run. The folders are resolved, the files never followed: they are the
+ * agent's to write, and one it replaced with a link (to `.git/config`, to a file of the person) or a folder closes the
+ * branch rather than open what it names (`buildDiskPolicy` does not follow them either).
+ */
+function branchFilesOf(commonDir: string, ref: string): BranchFiles | undefined {
+  if (!plainBranch(ref) || !dirname(ref).startsWith("refs/heads/")) return undefined;
+  const below = (root: string, path: string): string | undefined => {
+    const canonical = canonicalPath(path);
+    return isInside(canonicalPath(join(commonDir, root)), canonical) ? canonical : undefined;
+  };
+  const refsDir = join(commonDir, dirname(ref));
+  const logsDir = join(commonDir, "logs", dirname(ref));
+  const logsRoot = join("logs", "refs", "heads");
+  if (below(logsRoot, logsDir) === undefined) return undefined;
+  try {
+    mkdirSync(logsDir, { recursive: true });
+  } catch {
+    // git makes it at the first commit; the sandbox then refuses that commit's log
+  }
+  // Looked at again once made: a link that appeared on the way is caught here.
+  const refs = existsSync(refsDir) ? below(join("refs", "heads"), refsDir) : undefined;
+  const logs = existsSync(logsDir) ? below(logsRoot, logsDir) : undefined;
+  if (refs === undefined || logs === undefined) return undefined;
+  const name = basename(ref);
+  const files = [join(refs, name), join(refs, `${name}.lock`), join(logs, name)];
+  if (files.some((file) => lstatSync(file, { throwIfNoEntry: false })?.isFile() === false)) {
+    return undefined;
+  }
+  return { files, folders: [refs, logs] };
+}
+
+/**
+ * What a sandbox of a platform opens of git. Seatbelt opens the files of the run's branch one by one. A bind mount
+ * cannot: git renames the ref's lock onto the ref, and a file mounted on its own cannot be replaced (EBUSY). On Linux
+ * the folders of the branch are opened, and every other entry in them is mounted read-only again, so the branches of
+ * the other runs stay closed. One made after the start is not: bubblewrap and docker fix their mounts at the start.
+ */
+export function gitGrantFor(
+  access: GitAccess,
+  platform: DiskPlatform,
+): { write: string[]; readOnly: string[] } {
+  const readOnly = [...(access.readOnly ?? [])];
+  if (access.branch === undefined || platform === "darwin") {
+    return { write: access.write, readOnly };
+  }
+  const own = new Set(access.branch.files);
+  const write = [...access.write.filter((p) => !own.has(p)), ...access.branch.folders];
+  for (const folder of access.branch.folders) {
+    let names: string[] = [];
+    try {
+      names = readdirSync(folder);
+    } catch {
+      // gone: the mount of the folder fails or opens nothing
+    }
+    for (const name of names) {
+      const path = join(folder, name);
+      // A link is not another run's branch: the folder is writable to the agent, and a link it planted there would
+      // have the sandbox mount whatever it names. Writing through one lands where its target is closed.
+      if (own.has(path) || lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() !== false) {
+        continue;
       }
+      readOnly.push(path);
     }
   }
-  return {
-    checkout: dirname(commonDir),
-    write: [...new Set(write.filter((p): p is string => p !== undefined && existsSync(p)))],
-  };
+  return { write: [...new Set(write)], readOnly: [...new Set(readOnly)] };
+}
+
+/**
+ * A main checkout (its own `.git` folder, not a linked worktree): its hooks and config would run the agent's code later
+ * as the person, so both stay read-only in every mode. A missing `hooks` folder is made first: a mount of a missing
+ * path opens nothing, and the agent could then make the folder itself.
+ */
+export function mainCheckoutReadOnly(area: string, access: GitAccess): string[] {
+  if (access.checkout !== undefined || access.write.length > 0 || access.areaReadOnly === true) {
+    return [];
+  }
+  const ownGit = join(area, ".git");
+  try {
+    if (!statSync(ownGit).isDirectory()) return [];
+  } catch {
+    return [];
+  }
+  const hooks = join(ownGit, "hooks");
+  try {
+    mkdirSync(hooks, { recursive: true });
+  } catch {
+    // a file in its place: kept read-only as it is
+  }
+  return [hooks, join(ownGit, "config")];
 }
 
 /** A folder whose `.git` is not the pointer the node made: nothing is started in it. */
@@ -114,6 +210,7 @@ export function gitAccessOfRecord(record: WorkspaceRecord): GitAccess {
   if (record.isolation === "clone") return cloneAccessOf(record);
   const write: (string | undefined)[] = [];
   let checkout: string | undefined;
+  let branch: BranchFiles | undefined;
   for (const repo of record.repos) {
     const dir = repo.clone_path === "." ? record.path : join(record.path, repo.clone_path);
     const dotGit = join(dir, ".git");
@@ -136,25 +233,19 @@ export function gitAccessOfRecord(record: WorkspaceRecord): GitAccess {
       return isSameOrInside(commonDir, canonical) ? canonical : undefined;
     };
     write.push(within(join(commonDir, "objects")), repo.gitdir);
-    if (plainBranch(repo.branch)) {
-      const branchDir = dirname(repo.branch);
-      const refs = within(join(commonDir, branchDir));
-      const logs = within(join(commonDir, "logs", branchDir));
-      if (refs !== undefined && logs !== undefined) {
-        try {
-          mkdirSync(logs, { recursive: true });
-        } catch {
-          // git makes it at the first commit; the sandbox then refuses that commit's log
-        }
-        write.push(within(refs), within(logs));
-      }
+    const files = branchFilesOf(commonDir, repo.branch);
+    if (files !== undefined) {
+      branch = {
+        files: [...(branch?.files ?? []), ...files.files],
+        folders: [...new Set([...(branch?.folders ?? []), ...files.folders])],
+      };
     }
     checkout ??= dirname(commonDir);
   }
-  return {
-    ...(checkout === undefined ? {} : { checkout }),
-    write: [...new Set(write.filter((p): p is string => p !== undefined && existsSync(p)))],
-  };
+  return withBranch(
+    { ...(checkout === undefined ? {} : { checkout }), write: existing(write) },
+    branch,
+  );
 }
 
 /**

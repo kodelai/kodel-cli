@@ -63,6 +63,7 @@ import {
 } from "./registry";
 import { renderContextOf, renderDeep, renderTemplate } from "./render";
 import { runSlug } from "./slug";
+import { TASK_LIMITS } from "./tasks";
 import {
   MAX_TOOL_CALL_EVENTS,
   MAX_TOOL_CALL_SESSIONS,
@@ -725,6 +726,8 @@ const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const HEX64 = /^[0-9a-f]{64}$/;
 /** A worker's record name or id in a `worker_note`: bounded and opaque. */
 const WORKER_NAME = /^[A-Za-z0-9._-]{1,64}$/;
+/** A branch name as git allows it, kept short: no `..`, no leading `-`. */
+const BRANCH_NAME = /^(?!-)(?!.*\.\.)[A-Za-z0-9._/-]{1,200}$/;
 
 /** The longest reason a cancel keeps in the journal; the commands and the tool refuse a longer one. */
 export const MAX_CANCEL_REASON = 2_000;
@@ -2914,12 +2917,11 @@ class Machine {
           ...(event.byAgent === undefined ? sourceMark(event.source, this.caps) : {}),
           ...(event.head === undefined ? {} : { head: event.head }),
         });
-        // The latest approval is the one a merge stands on; one that named no commit leaves it none.
-        if (approved) {
-          const gate = this.run(event.node);
-          if (event.head === undefined) delete gate.approvedHead;
-          else gate.approvedHead = event.head;
-        }
+        // The latest decision is the one a merge stands on: an approval that named no commit, and a
+        // rejection, leave it none.
+        const gate = this.run(event.node);
+        if (approved && event.head !== undefined) gate.approvedHead = event.head;
+        else delete gate.approvedHead;
         // Put on the steps before they are entered: the approval enters them right below.
         if (carried !== undefined) {
           for (const slug of to) {
@@ -3086,9 +3088,21 @@ class Machine {
     if (own === undefined && event.maxParallel !== undefined && held.length >= event.maxParallel) {
       throw new Repeat();
     }
-    const slug = event.node ?? own?.node ?? open.find((v) => !held.includes(v))?.node;
+    // A run marked to stop hands out no step: the holder of a claim renews it and hands it in, even after it
+    // lapsed (nobody else took it), and nobody else takes one, neither a step the mark set aside nor one
+    // whose claim lapsed since.
+    if (
+      this.s.stopAfterStep !== undefined &&
+      own === undefined &&
+      (event.node === undefined || this.s.nodes[event.node]?.claim?.tokenHash !== event.token)
+    ) {
+      throw new Repeat();
+    }
+    const slug =
+      event.node ?? own?.node ?? open.find((v) => !held.includes(v) && v.stopped !== true)?.node;
     if (slug === undefined) throw new Repeat();
     const visit = this.visitFor(slug, undefined, ["agent"]);
+    if (visit.stopped === true) throw new Repeat();
     const run = this.run(slug);
     const live = liveClaim(run, this.now);
     if (live !== undefined && live.tokenHash !== event.token) throw new Repeat();
@@ -3310,8 +3324,11 @@ class Machine {
    */
   private taskLinked(event: Extract<RunEvent, { type: "task_linked" }>) {
     const key = event.task.trim();
-    if (key === "" || key.length > 100)
+    // A key as an adapter resolved it: one word with no control character, never text that runs on.
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what is refused
+    if (key === "" || key.length > TASK_LIMITS.key || /[\s\u0000-\u001f\u007f]/.test(key)) {
       throw fail("INVALID_ARGUMENTS", "task_linked needs a task key");
+    }
     if (this.s.taskKey === key) throw new Repeat();
     if (this.s.taskKey !== undefined) {
       throw fail(
@@ -3402,7 +3419,7 @@ class Machine {
       this.ended ||
       typeof event.name !== "string" ||
       !/^[a-z0-9][a-z0-9_-]{0,62}$/.test(event.name) ||
-      (event.base_branch !== undefined && typeof event.base_branch !== "string") ||
+      (event.base_branch !== undefined && !BRANCH_NAME.test(event.base_branch)) ||
       (event.base_commit !== undefined && !/^[0-9a-f]{40,64}$/.test(event.base_commit))
     ) {
       throw new Repeat();
@@ -3410,7 +3427,7 @@ class Machine {
     this.log("repo_added", {
       by: "agent",
       name: event.name,
-      ...(event.base_branch === undefined ? {} : { base_branch: event.base_branch.slice(0, 200) }),
+      ...(event.base_branch === undefined ? {} : { base_branch: event.base_branch }),
       ...(event.base_commit === undefined ? {} : { base_commit: event.base_commit }),
     });
   }

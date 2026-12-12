@@ -13,7 +13,6 @@ import {
   mkdir,
   readdir,
   readFile,
-  realpath,
   rename,
   rm,
   stat,
@@ -1610,14 +1609,14 @@ async function writeCloned(base: string, list: string[]): Promise<void> {
 }
 
 async function markCloned(base: string, path: string): Promise<void> {
-  const real = await realpath(path).catch(() => path);
+  const real = await realPath(path).catch(() => path);
   const list = (await readCloned(base)).filter((p) => p !== real);
   await writeCloned(base, [...list, real]);
 }
 
 /** Whether the node cloned `path`; it is taken off the list, so only the first add of it counts. */
 async function takeCloned(base: string, path: string): Promise<boolean> {
-  const real = await realpath(path).catch(() => path);
+  const real = await realPath(path).catch(() => path);
   const list = await readCloned(base);
   if (!list.includes(real)) return false;
   await writeCloned(

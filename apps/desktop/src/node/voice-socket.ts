@@ -57,7 +57,8 @@ export class IpcVoiceSocket implements VoiceSocket {
         this.#id = id;
         if (this.#closeAsked) {
           this.#state = CLOSING;
-          void calls.voiceClose(id).catch(() => undefined);
+          // As `close` does: a close Rust refuses comes on no channel, so the socket says it here.
+          void calls.voiceClose(id).catch(() => this.#closed(1006));
         } else {
           this.#state = OPEN;
           this.onopen?.();

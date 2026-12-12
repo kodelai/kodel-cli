@@ -5,7 +5,7 @@
  * type them; the deny rules in the agent's settings are a second line, not the only one.
  */
 
-import { appendFile, mkdir, realpath, stat } from "node:fs/promises";
+import { appendFile, mkdir, stat } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import {
   type AddedProject,
@@ -49,6 +49,7 @@ import {
   readRegistry,
   readServeStatus,
   readWorkspaceRecord,
+  realPath,
   removeProject,
   removeProjectRepository,
   removeWorkspace,
@@ -1027,7 +1028,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     const worktrees = async () => {
       // A project of several repositories gives its sessions a workspace of clones too (TASK-WS).
       const identity = await readProjectIdentity(root, environment).catch(() => undefined);
-      const clones = clonesOf(identity, await realpath(root));
+      const clones = clonesOf(identity, await realPath(root));
       return new GitWorktreeProvider(root, (await loadConfig(dataDir)).worktree, {
         stateBase: resolveBase(environment),
         env: { KODEL_SANDBOX: process.env.KODEL_SANDBOX, ...environment },
@@ -1833,12 +1834,15 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
   /** `kodel mcp --role manager --node --session-required`: the server of a manager session of the node. */
   /** The server of a session that develops a plugin on the node (TASK-YX58): run by its holder, outside the sandbox. */
   async function servePluginDev(plugin: string): Promise<void> {
+    const { PLUGIN_ID } = await import("@kodel-ai/pipeline-core/plugins");
+    if (!PLUGIN_ID.test(plugin))
+      throw new UserError(`--plugin takes a plugin's id, not "${plain(plugin)}"`);
     const environment = env.environment ?? process.env;
     const base = resolveBase(environment);
     const { devPaths, listVersions, snapshotDevPlugin, tryPluginTool } = await import(
       "@kodel-ai/local"
     );
-    const { createPluginDevServer } = await import("./plugin-dev-server");
+    const { createPluginDevServer, pluginTrySandbox } = await import("./plugin-dev-server");
     const { StdioServerTransport } = await import("@modelcontextprotocol/sdk/server/stdio.js");
     const work = devPaths(base, plugin).work;
     const server = createPluginDevServer({
@@ -1862,13 +1866,15 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
           await snap.dispose();
         }
       },
-      tryTool: (input) =>
+      // The agent's code: a private copy of the folder, in the node's sandbox, never with this holder's rights.
+      tryTool: async (input) =>
         tryPluginTool({
           folder: work,
           tool: input.tool,
           args: input.args,
           ...(input.options === undefined ? {} : { options: input.options }),
           hostEnv: environment,
+          sandbox: await pluginTrySandbox(base, environment),
           signal: input.signal,
         }),
       versions: async () =>
@@ -3508,7 +3514,7 @@ export async function runCli(argv: string[], env: CliEnv): Promise<number> {
     .option("--json", "the records as JSON")
     .action(async (opts: { all?: boolean; json?: boolean }) => {
       const base = resolveBase(env.environment ?? process.env);
-      const project = opts.all === true ? undefined : await realpath((await locateFromCwd()).root);
+      const project = opts.all === true ? undefined : await realPath((await locateFromCwd()).root);
       const found = listWorkspaceRecords(base, project).filter((w) => w.status !== "deleted");
       if (opts.json === true) {
         env.out(`${JSON.stringify(found, null, 2)}\n`);

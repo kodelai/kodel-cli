@@ -106,6 +106,40 @@ describe("yx58 the connectors routes of the node", () => {
     expect(ok(await c.remove("echo")).removed).toBe(true);
   });
 
+  test("review_an_approval_of_a_connector_changed_after_it_was_shown_is_refused", async () => {
+    const c = port();
+    const entry = (extra: Record<string, string>) => ({
+      transport: {
+        kind: "stdio" as const,
+        command: [process.execPath, SERVER],
+        env: { ECHO_TOKEN: "${secret:ECHO_TOKEN}", ...extra },
+      },
+    });
+    ok(await c.put("echo", entry({})));
+    ok(await c.setSecret({ name: "ECHO_TOKEN", value: "tok-node-abcdefgh" }, "device d1"));
+    const shown = ok(await c.probe("echo")).probe;
+    // After the person looked, the entry changes (an agent's edit, another device): its tools are the same, it is not.
+    ok(await c.put("echo", entry({ EXTRA: "1" })));
+    const refused = await c.approve(
+      "echo",
+      { config: shown.config, tools_hash: shown.tools_hash },
+      { local: false, device: "d1" },
+    );
+    expect(refused).toMatchObject({ ok: false, status: 409, code: "connector_changed" });
+    expect(ok(await c.list()).connectors[0]?.approval).toBeUndefined();
+    // What is shown now is what is approved.
+    const now = ok(await c.probe("echo")).probe;
+    expect(now.config).not.toBe(shown.config);
+    expect(now.tools_hash).toBe(shown.tools_hash);
+    ok(
+      await c.approve(
+        "echo",
+        { config: now.config, tools_hash: now.tools_hash },
+        { local: false, device: "d1" },
+      ),
+    );
+  });
+
   test("yx58_a_bad_entry_is_refused_with_the_reason", async () => {
     const r = await port().put("echo", {
       transport: { kind: "http", url: "https://h/x?t=${secret:T}" },

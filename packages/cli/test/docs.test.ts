@@ -376,7 +376,9 @@ describe("vakc the docs name the monitor", () => {
 describe("projects from the window (AC-14)", () => {
   // The calls of the desktop's onboarding: a person's commands, open to the socket and to a paired device. The code's own list, so the
   // documentation is held to whatever it holds.
-  const ROUTES: string[] = [...ADMIN_ROUTES];
+  // The update of the node's own kodel is a person's command too, served by the self-update with an audit line of its
+  // own rather than through the admin adapter (`docs/daemon.md`, "Updating the node").
+  const ROUTES: string[] = [...ADMIN_ROUTES, "GET /v1/node/update", "POST /v1/node/update"];
 
   test("onboard_docs_and_instructions_name_the_new_routes", () => {
     // The table of "Projects of this machine" in docs/web.md is the routes of the code, no more and no less.

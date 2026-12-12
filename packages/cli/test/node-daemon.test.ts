@@ -811,6 +811,40 @@ describe("the node keeps checkouts up to date", () => {
     // The project's runtime decides by its settings whether the interval is up; the node only asks.
     expect(calls).toBe(2);
   });
+
+  test("review_a_slow_sync_holds_up_no_look_and_is_not_started_twice", async () => {
+    const w = world([entry("etude"), entry("other")]);
+    let syncs = 0;
+    let drives = 0;
+    let release: () => void = () => undefined;
+    const fetching = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const open = w.deps.open;
+    w.deps.open = async (e) => ({
+      ...(await open(e)),
+      drive: async () => {
+        drives++;
+      },
+      syncCheckout: async () => {
+        syncs++;
+        await fetching;
+      },
+    });
+    const node = createNodeDaemon(w.deps);
+    await node.tick();
+    await settle();
+    await node.tick();
+    await settle();
+    // Both looks ended while the fetches still run; each project fetches once at a time.
+    expect(drives).toBe(4);
+    expect(syncs).toBe(2);
+    release();
+    await settle();
+    await node.tick();
+    await settle();
+    expect(syncs).toBe(4);
+  });
 });
 
 describe("TASK-M4CA the node sweeps the sandbox's leftovers", () => {

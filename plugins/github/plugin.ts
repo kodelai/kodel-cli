@@ -85,6 +85,14 @@ function repoOf(url: string, webHost: string): RepoRef | undefined {
   return { host, owner, name };
 }
 
+function originOf(url: string): string | undefined {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return undefined;
+  }
+}
+
 interface Reply {
   status: number;
   headers: Headers;
@@ -101,7 +109,14 @@ class GitHub {
   constructor(host: PluginHost) {
     this.host = host;
     const o = host.options as { api_url?: string; web_host?: string };
-    // The variable is set by kodel for its own tests (a fake GitHub); a person sets the option.
+    // The node's sign-in goes in every request: an API given in the options (trusted by the person with the source)
+    // is reached over https only. The variable is set by kodel for its own tests (a fake GitHub).
+    if (o.api_url && !/^https:\/\/[^/\s]/i.test(o.api_url)) {
+      throw new PluginError(
+        "PLUGIN_INVALID",
+        `api_url must be an https address (the node's GitHub sign-in is sent there): ${o.api_url}`,
+      );
+    }
     this.api = (o.api_url || process.env.KODEL_GITHUB_API || DEFAULT_API).replace(/\/+$/, "");
     this.webHost = (o.web_host || "github.com").toLowerCase();
   }
@@ -132,8 +147,13 @@ class GitHub {
     body?: unknown,
     accept = "application/vnd.github+json",
   ): Promise<Reply> {
+    const url = path.startsWith("/") ? `${this.api}${path}` : path;
+    // Only the API's own host: the sign-in is never sent to an address an answer named.
+    const api = originOf(this.api);
+    if (!path.startsWith("/") && (api === undefined || originOf(url) !== api)) {
+      throw new PluginError(undefined, `${path.split("?")[0]} is not an address of the GitHub API`);
+    }
     const token = await this.token(surface);
-    const url = /^https?:\/\//.test(path) ? path : `${this.api}${path}`;
     let res: Response;
     try {
       res = await this.host.fetch(url, {
@@ -200,6 +220,14 @@ class GitHub {
     }
     if (r.status === 404 && surface === "CODE") return new PluginError("CODE_NOT_FOUND", what);
     return new PluginError(undefined, what);
+  }
+
+  /** The login of the node's sign-in (asked at each use, like the token). */
+  async login(surface: Surface, o: CallOptions): Promise<string> {
+    const r = await this.call(surface, "GET", "/user", o);
+    const login = isRecord(r.body) ? str(r.body.login) : undefined;
+    if (!login) throw new PluginError(undefined, "GitHub did not say whose the sign-in is");
+    return login;
   }
 
   /** Every item of a listing, page by page (100 each), at most `MAX_PAGES` pages. */
@@ -336,18 +364,24 @@ class IssueTracker {
   private async task(issue: Json, o: CallOptions): Promise<Task & { labels: string[] }> {
     const n = issue.number as number;
     const { items } = await this.gh.pages("TASK", `${this.base()}/issues/${n}/comments`, o);
-    const runs: string[] = [];
+    const marks: { run: string; by: string | undefined }[] = [];
     const comments: { text: string; at: string; by?: string }[] = [];
     for (const c of items) {
       if (!isRecord(c)) continue;
       const text = str(c.body) ?? "";
+      const by = isRecord(c.user) ? str(c.user.login) : undefined;
       const run = RUN_MARK.exec(text);
       if (run) {
-        if (!runs.includes(run[1] as string)) runs.push(run[1] as string);
+        marks.push({ run: run[1] as string, by });
         continue;
       }
-      const by = isRecord(c.user) ? str(c.user.login) : undefined;
       comments.push({ text, at: str(c.created_at) ?? "", ...(by ? { by } : {}) });
+    }
+    // A mark is the node's only when the node's sign-in wrote it: anyone may comment on an issue.
+    const me = marks.length > 0 ? (await this.gh.login("TASK", o)).toLowerCase() : "";
+    const runs: string[] = [];
+    for (const m of marks) {
+      if (m.by?.toLowerCase() === me && !runs.includes(m.run)) runs.push(m.run);
     }
     const s = this.summary(issue);
     const task: Task & { labels: string[] } = {
@@ -439,9 +473,10 @@ class IssueTracker {
       return { tasks: [], truncated: false, problems: [] };
     }
     const state = open && closed ? "all" : open ? "open" : "closed";
+    // Newest first, so a repository past the limit keeps its newest issues; listed oldest first.
     const { items, truncated } = await this.gh.pages(
       "TASK",
-      `${this.base()}/issues?state=${state}&sort=created&direction=asc`,
+      `${this.base()}/issues?state=${state}&sort=created&direction=desc`,
       o,
     );
     const all = items
@@ -449,6 +484,7 @@ class IssueTracker {
         (i): i is Json =>
           isRecord(i) && i.pull_request === undefined && typeof i.number === "number",
       )
+      .sort((a, b) => (a.number as number) - (b.number as number))
       .map((i) => this.summary(i))
       .filter(
         (s) =>
@@ -465,7 +501,7 @@ class IssueTracker {
       ...(end < all.length ? { next: String(end) } : {}),
       truncated,
       problems: truncated
-        ? [{ message: `only the first ${MAX_PAGES * 100} issues of the repository are read` }]
+        ? [{ message: `only the newest ${MAX_PAGES * 100} issues of the repository are read` }]
         : [],
     };
   }
@@ -645,10 +681,14 @@ class CodeHost {
       [422],
     );
     if (r.status === 422) {
-      // One pull request per branch: a second open finds the first.
+      // One pull request per branch: a second open finds the first, if it goes where this one would.
       const existing = await this.findPr(repo, input.head_ref, o);
-      if (existing) return existing;
-      throw this.gh.failure("CODE", "POST", `${this.base(repo)}/pulls`, r);
+      if (existing && existing.base_ref === input.base_ref) return existing;
+      const failure = this.gh.failure("CODE", "POST", `${this.base(repo)}/pulls`, r);
+      if (existing) {
+        failure.message = `${failure.message}; the open pull request #${existing.number} of ${input.head_ref} goes into ${existing.base_ref}, not ${input.base_ref}`;
+      }
+      throw failure;
     }
     return this.pr(r.body as Json);
   }
@@ -699,6 +739,8 @@ class CodeHost {
       undefined,
       [403, 404],
     );
+    // 404: no rules apply to the branch (or none can be read where none exist); protection still holds.
+    if (rules.status === 404) return names;
     if (rules.status !== 200) return undefined;
     for (const rule of Array.isArray(rules.body) ? rules.body : []) {
       if (!isRecord(rule) || rule.type !== "required_status_checks" || !isRecord(rule.parameters))
@@ -736,18 +778,23 @@ class CodeHost {
     return items.filter(isRecord);
   }
 
+  /** Every status of a commit, page by page: a failing one past the first page counts like the others. */
   private async statuses(repo: RepoRef, sha: string, o: CallOptions): Promise<Json[]> {
-    const r = await this.gh.call(
-      "CODE",
-      "GET",
-      `${this.base(repo)}/commits/${sha}/status`,
-      o,
-      undefined,
-      [404],
-    );
-    return r.status === 200 && isRecord(r.body) && Array.isArray(r.body.statuses)
-      ? r.body.statuses.filter(isRecord)
-      : [];
+    const out: Json[] = [];
+    for (let page = 1; page <= MAX_PAGES; page += 1) {
+      const r = await this.gh.call(
+        "CODE",
+        "GET",
+        `${this.base(repo)}/commits/${sha}/status?per_page=100&page=${page}`,
+        o,
+        undefined,
+        [404],
+      );
+      if (r.status !== 200 || !isRecord(r.body) || !Array.isArray(r.body.statuses)) break;
+      out.push(...r.body.statuses.filter(isRecord));
+      if (r.body.statuses.length < 100) break;
+    }
+    return out;
   }
 
   async checks(repo: RepoRef, sha: string, o: CallOptions) {
@@ -790,6 +837,12 @@ class CodeHost {
       const url = str(s.target_url);
       if (url) c.url = url;
       checks.push(c);
+    }
+    // A required check that has not reported yet is waited for, not passed over.
+    for (const name of required ?? []) {
+      if (!checks.some((c) => c.name === name)) {
+        checks.push({ id: `required:${name}`, name, status: "queued", required: true });
+      }
     }
     return { checks, required_known: required !== undefined };
   }

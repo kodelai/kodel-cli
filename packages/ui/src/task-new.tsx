@@ -57,13 +57,16 @@ export function NewTaskScreen(props: { data: NodeData; project?: string }) {
     setBusy(true);
     setError(undefined);
     try {
-      // The client writes to the open project: open the chosen one first.
+      // The task goes to the chosen project by name, whichever the page has open when the call is made.
       if (project !== data.project) data.choose(project);
-      const key = await api.createTask({
-        title: title.trim(),
-        ...(body.trim() === "" ? {} : { body }),
-        ...(priority === "" ? {} : { priority }),
-      });
+      const key = await api.createTask(
+        {
+          title: title.trim(),
+          ...(body.trim() === "" ? {} : { body }),
+          ...(priority === "" ? {} : { priority }),
+        },
+        project,
+      );
       data.notify(`Created ${key}`, true);
       clearDraft();
       back();
