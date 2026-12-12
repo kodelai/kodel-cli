@@ -595,12 +595,13 @@ x86_64. Its number only grows, so the alpha channel always moves on; the
 alpha channel takes only alpha builds, since a beta of the same version would count as newer than every alpha of it.
 Alpha builds pile up as prereleases with their tags: delete the old ones by hand from time to time.
 
-Its jobs: `plan` (the version, the channel and the platforms: from the inputs, and for an alpha from package.json and the
-next free alpha number, checked against the channel); `check` (the tag not taken yet, typecheck, lint, and for a release the
+Its jobs: `plan` (the channel's branch: the run is started from it and its commit is on it, a dry run too, as
+`release-local.ts` holds it; then the version, the channel and the platforms: from the inputs, and for an alpha from
+package.json and the next free alpha number, checked against the channel); `check` (the tag not taken yet, typecheck, lint, and for a release the
 tests); `desktop` on `macos-15` (Apple silicon), `macos-15-intel` (not for an alpha) and `ubuntu-22.04` (the oldest
 glibc we build on), each with the version
 set in `packages/cli` and `apps/desktop`, `bun run build` with the release configuration, the smoke check and, when
-signed, a check of the signature, the entitlements and the notarization; `assemble` (the notes, `latest.json`,
+signed, a check of the signature, the entitlements (the bundled node's JIT, the app's microphone) and the notarization; `assemble` (the notes, `latest.json`,
 `SHA256SUMS`, kept as the artifact `release-<version>`). A **dry run** stops there and publishes nothing; download that
 artifact to try what would be released. A real run goes on: `npm` publishes the CLI (trusted publishing, as before),
 then `github` creates the tag `v<version>` and its release with the assets, and moves the update channel on.
