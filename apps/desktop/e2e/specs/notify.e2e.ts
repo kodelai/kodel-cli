@@ -27,7 +27,7 @@ describe("notifications", () => {
     const at = told().length;
     await reloadPage();
     await expect($("#node-state")).toHaveAttribute("data-state", "ready");
-    await expect($("#ws-nodes [data-live='true']")).toBeExisting();
+    await expect($("#ws-node[data-state='live']")).toBeExisting();
     await browser.pause(500);
     // The run that waits at a gate when the window opens is not told.
     expect(told().length).toBe(at);

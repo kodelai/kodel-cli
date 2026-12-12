@@ -30,7 +30,7 @@ describe("the app starts the node", () => {
     await expect($("#ws-project")).toHaveText(expect.stringContaining("3 projects"));
     // The runs of the node are on its board (the left column lists no run).
     await expect($("#ws-board")).toBeDisplayed();
-    await expect($("#ws-nodes [data-live='true']")).toBeExisting();
+    await expect($("#ws-node[data-state='live']")).toBeExisting();
     expect(starts()).toBe(1);
   });
 

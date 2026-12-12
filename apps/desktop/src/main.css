@@ -53,12 +53,6 @@
   margin: 0;
 }
 
-/* The open node runs another release of kodel than the app (`node/build.ts`): a hint above the foot's line. */
-.node-build-hint {
-  color: var(--wait);
-  overflow-wrap: anywhere;
-}
-
 /* Where the window's buttons lie over the page (macOS), the strip at its top moves the window. */
 .desktop-drag {
   position: fixed;
@@ -69,76 +63,6 @@
   z-index: 30;
 }
 
-/* The nodes of the window (node/picker.tsx): in the left column, and under a notice when the open node is not there. */
-.node-picker {
-  display: grid;
-  gap: 2px;
-}
-.node-pick {
-  gap: 0;
-}
-.node-pick-open {
-  display: flex;
-  flex: 1;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  padding: 3px 4px;
-  border: 0;
-  border-radius: 6px;
-  background: none;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-.node-pick-open b {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-/* The whole row lights up, its gear included. */
-.node-pick {
-  border-radius: 6px;
-}
-.node-pick[aria-current="true"],
-.node-pick:hover {
-  background: var(--ws-line, rgba(127, 127, 127, 0.12));
-}
-.node-pick-state {
-  color: var(--ws-faint, #999);
-}
-.node-pick-state.is-live {
-  color: var(--ws-done, #2f8a55);
-}
-.node-pick-state.is-off {
-  color: var(--ws-fail, #e5484d);
-}
-.node-pick .ws-dot.d-off {
-  background: var(--ws-faint, #999);
-}
-/* The gear of a node: its settings (readiness, forgetting it). Shown on the open node, and on hover of the others. */
-.node-pick-gear {
-  display: grid;
-  place-items: center;
-  width: 24px;
-  height: 24px;
-  border: 0;
-  border-radius: 6px;
-  background: none;
-  color: var(--ws-faint, #999);
-  cursor: pointer;
-  opacity: 0;
-  transition: opacity 0.12s;
-}
-.node-pick[aria-current="true"] .node-pick-gear,
-.node-pick:hover .node-pick-gear,
-.node-pick-gear:focus-visible {
-  opacity: 1;
-}
-.node-pick-gear:hover {
-  color: var(--ws-ink, inherit);
-}
 .node-forget p {
   margin: 0 0 10px;
   font-size: 13px;
@@ -156,32 +80,6 @@
 }
 .ws-btn.danger:hover {
   border-color: var(--ws-fail);
-}
-/* Adding a remote node: a row of the list, quiet until hovered. */
-.node-picker .node-add {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  margin-top: 2px;
-  padding: 4px 6px;
-  border: 0;
-  border-radius: 6px;
-  background: none;
-  color: var(--ws-muted, #888);
-  font: inherit;
-  font-size: 12.5px;
-  text-align: left;
-  cursor: pointer;
-}
-.node-picker .node-add:hover {
-  background: var(--ws-line, rgba(127, 127, 127, 0.12));
-  color: var(--ws-ink, inherit);
-}
-.node-notice-picker {
-  margin-top: 20px;
-  padding-top: 10px;
-  border-top: 1px solid var(--line, rgba(127, 127, 127, 0.25));
 }
 /* Pairing a remote node (node/picker.tsx): the card of the screen that adds a project, narrower. */
 .ws-ap.node-pair {

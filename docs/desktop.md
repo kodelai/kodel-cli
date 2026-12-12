@@ -133,7 +133,7 @@ in `fetchEvents` of `node-client`, as for any client: Rust only carries bytes. A
 stream's body, closes the stream in Rust, also when it is given up on while it opens.
 
 Before it shows the node's screens, the window checks the node (`src/node/api.ts`). The frame of the workspace (the
-left column with its sections, the nodes and the foot, the middle) stands from the first moment and through every
+left column with the node switch at its top, its sections and the foot, the middle) stands from the first moment and through every
 state: while the node is not `ready`, the projects and sessions of the left column are muted rows of their shape, and
 the middle shows the notice of the state:
 
@@ -151,8 +151,9 @@ The version of the API (`Kodel-Api`, one constant in `@kodel-ai/node-client`: `N
 first release, while the API itself changes without keeping the old one working: an app and a node of two releases
 may both speak `1` and still not understand each other. So once a node is `ready` the window also reads its build
 (`GET /v1/node`, `<version>+<commit>`) and compares its release with the kodel the app runs (`src/node/build.ts`). When
-they differ, the foot of the left column says so (`#node-build-hint`): "This node runs kodel 0.1.0-beta.2, and this
-app 0.1.0-beta.3", and which side to update (the older one; a release that is no semantic version is the node's to
+they differ, the node switch at the top of the left column says which side to update under the node's name
+(`#node-build-flag`), and its menu says the whole of it (`#node-build-hint`): "This node runs kodel 0.1.0-beta.2, and
+this app 0.1.0-beta.3", and which side to update (the older one; a release that is no semantic version is the node's to
 update). The node opens all the same. Commits do not count: two builds of one release from source are the same.
 
 From `ready` on the shared screens do the rest, as in the web UI: the projects, their runs, the inbox, the node's
@@ -212,7 +213,7 @@ no way to the node but the allow-list above, and there is no token it could leak
 ### A remote node
 
 A node on another machine (`kodel daemon run` on a server) is reached over HTTPS, at the address the person gives,
-as a **paired device**: the left column's "Add a remote node…" asks for the address and a pairing code that `kodel
+as a **paired device**: "Add a node…" in the menu of the node switch (the top of the left column) asks for the address and a pairing code that `kodel
 web pair` shows on that machine (it works once, for five minutes). A pairing code rather than a token of `kodel web
 token add`: those tokens are the MCP endpoint's, with a manager's (an agent's) rights, and the node refuses them on
 the paths for a person by design; a pairing makes a device, a person, which `kodel web devices` lists there and
@@ -251,9 +252,13 @@ until a person there runs `kodel web revoke <device>`, which the window names.
   that id), `NODE_NOT_PAIRED` (the keychain has no credential for it any more: pair it again), `NODES_STORE_FAILED`
   (`nodes.json` unreadable), and the keychain's `SECRET_STORE_LOCKED`, `SECRET_STORE_DENIED`,
   `SECRET_STORE_UNAVAILABLE` and `SECRET_STORE_FAILED`.
-- **The window** lists the nodes in the left column (`src/node/picker.tsx`, given to the shared workspace as
-  `Platform.nodes`), with the open one's live state, and under every notice of a node that is not there, so the
-  person can always go back to this machine's. A remote node is never started by the app: when it does not answer
+- **The window** shows the open node at the top of the left column, above its projects: its name, its state in a word
+  and what waits on every node; its menu lists the nodes with where each is, its state and what waits on it, their
+  settings, and "Add a node…" (`src/node/menu.ts` gives the shared workspace the nodes as data, `Platform.nodes`;
+  `packages/ui/src/node-switch-top.tsx` draws them, and the web page of a node draws its one node with the same
+  switch). The switch stays through every notice of a node that is not there, so the person can always go back to
+  this machine's. A node that is not open is not asked: its state is known only once its stream in the background
+  has said what waits. A remote node is never started by the app: when it does not answer
   the window says so with its address and asks again every 3 s. Switching nodes keeps the frame of the workspace
   (the left column, its width and folded groups, the middle): only what the node fills in is drawn afresh on a client
   of the other node, its windows are closed, and while it is checked the middle shows its notice. The nodes that are not open are still watched (a stream of each): what waits on them is counted in
@@ -271,15 +276,15 @@ kodel daemon run --host 100.101.102.103 --port 4317
 kodel web pair
 ```
 
-then, in the app, "Add a remote node…" with `http://100.101.102.103:4317` (or the `https://` address of the proxy)
+then, in the app, "Add a node…" with `http://100.101.102.103:4317` (or the `https://` address of the proxy)
 and the code. `kodel web devices` on the server lists the app as a device; `kodel web revoke <id>` unpairs it.
 `docs/daemon.md`, "On a server", walks through the whole setup of such a server: the engines and git, the systemd unit
 `kodel daemon unit` prints, and `kodel daemon check`.
 
-**Node readiness.** "Node readiness" in the left column (`#/readiness`, `packages/ui/src/readiness.tsx`) shows
-whether the open node can run tasks on its own: its machine (git), its engines (installed, signed in), and for each
-project whether git reaches `origin`, whether the folder the agents work in is trusted, and whether the node can
-start an agent there. One compact row a thing, a dot for its state (green holds, red is a problem, amber is not
+**Node readiness.** The settings of a node (its gear in the node switch, `#/readiness`,
+`packages/ui/src/readiness.tsx`) show whether the open node can run tasks on its own: its machine (git), its engines
+(installed, signed in), and for each project whether git reaches `origin`, whether the folder the agents work in is
+trusted, and whether the node can start an agent there. One compact row a thing, a dot for its state (green holds, red is a problem, amber is not
 known, grey is not set up and not needed) and under it what to do on the node's machine. It reads
 `GET /v1/node/readiness`, which is not a local-only call: a remote node answers it to the paired app (`routes.rs`
 allows it on both), and it is the same check as `kodel daemon check` there. "Check again" asks anew; the node keeps
@@ -516,7 +521,7 @@ follows.
 | Rust unit | parsing, finding `kodel` (the bundled one too), the runner, the node's socket by the state base, the allow-list of its paths (pinned to `scope.ts`), the headers sent on, text cut between chunks, the checks of `notify`, the tray's text and close action, the `kodel` command: missing, ours, another copy of the app, a dangling link, someone else's, a folder, the AppImage script, an unwritable folder; the node's record (its file, a live or a gone process, a broken one), the mark of the node the app started and its graceful stop, how an update installs (`src/update.rs`: by the kind of bundle, the release page from a version only), the logs of a node the app starts and the first line of its errors, how it is started (through the AppImage) (`#[cfg(test)]` in `src/`) | `bun run test:rust` |
 | Rust integration | each command through the real IPC path and the real capabilities, on the mock runtime, with fake `kodel` programs (`src-tauri/tests/fixtures`): success, bad output, failure, timeout, missing, a window without the grant; the `kodel` command installed into a temporary folder, a conflict and `replace`, a build without a bundled kodel (`tests/cli_command.rs`); `notify` and `tray_set_waiting` with good and bad arguments, and the plugin's own API refused (notifications are recorded, not shown: `Notifications::record`); the node's commands against a fake node on a real unix socket in a temporary folder (`tests/node.rs`): a call and its answer, a write with its body, 401 and 404 passed through, `Set-Cookie`, a cookie and `Authorization` never passed on, refused paths that never reach the node, no socket, a node that hangs, a stream through the channel (a character cut between chunks), closing it hangs up on the node, an event forwarded whole with no write after it (WebKitGTK's own `fetch` held it back), a new page ends the old page's streams with an error, a window without the grant; `update_check` and `update_install` in a build with no updater (no update, `UPDATE_UNAVAILABLE`, a window without the grant; `tests/commands.rs`); `node_start` with the fake `kodel` of `test/fake-kodel.ts` (`tests/fixtures/kodel-daemon`, run with Bun) in a state base of its own (`tests/node_start.rs`): no node, so it starts one that answers and outlives the app, and is not started again; a node that comes up slowly; two starts at once start one; a daemon that exits (its code and first error line), one that never answers (given up on, left running, then not started again); a live node in the record is not started again, a dead one's record does not stop a start; no kodel; a socket the app was pointed at; a window without the grant | `bun run test:rust` (opens unix sockets: outside a sandbox that forbids it; `node_start.rs` needs `bun`) |
 | Rust, remote nodes | the address rules, the credential read from the pairing's cookie, the keychain's errors and the file store (0600, the fallback where no Secret Service runs), `nodes.json` (no secret in it, the same node paired again, choosing and forgetting, a lost secret) (`#[cfg(test)]` in `src/node/remote.rs`, `remotes.rs`, `secrets.rs`); through the real IPC path against a fake remote node on a loopback TCP port (`tests/remote.rs`): the pairing (a wrong code, a bad address, nothing listening), a call and a stream with the credential that no answer to the window carries, a refused path that never reaches it, a revoked device's 401 passed through, choosing, forgetting, an unknown node | `bun run test:rust` (binds a loopback port) |
-| TypeScript unit | `bridge.ts` and `platform.ts` against `mockIPC` from `@tauri-apps/api/mocks`; the IPC `fetch` against `mockIPC` (a call, a refusal of the node, the shell's errors, aborts, a stream fed from the channel, its close, and `node-client` reading the node's stream over it with `Last-Event-ID`; a remote node's id on its calls and streams); the check of a remote node and its pairing against the fake node on a loopback port (`node-remote.test.ts`); the words of a failed pairing (`node-picker.test.ts`); the check of the node against the fake node on a unix socket (`test/fake-node.ts`); the shell's watch of the stream (`node-watch.test.ts`); what new wait is notified (`node-notes.test.ts`); the `kodel` command line; the pure parts of `prepare-kodel.ts` (targets, the pinned hashes, the `bun.lock` integrity, the Mach-O files it signs and how); the update line (`update.test.ts`: what a check shows, the progress, the schedule); `scripts/release.ts` (`release.test.ts`: version and channel, the release configuration, `latest.json`) | `bun run test` (also part of `bun test` at the root) |
+| TypeScript unit | `bridge.ts` and `platform.ts` against `mockIPC` from `@tauri-apps/api/mocks`; the IPC `fetch` against `mockIPC` (a call, a refusal of the node, the shell's errors, aborts, a stream fed from the channel, its close, and `node-client` reading the node's stream over it with `Last-Event-ID`; a remote node's id on its calls and streams); the check of a remote node and its pairing against the fake node on a loopback port (`node-remote.test.ts`); the words of a failed pairing (`node-picker.test.ts`); the node switch's rows (`node-menu.test.ts`); the check of the node against the fake node on a unix socket (`test/fake-node.ts`); the shell's watch of the stream (`node-watch.test.ts`); what new wait is notified (`node-notes.test.ts`); the `kodel` command line; the pure parts of `prepare-kodel.ts` (targets, the pinned hashes, the `bun.lock` integrity, the Mach-O files it signs and how); the update line (`update.test.ts`: what a check shows, the progress, the schedule); `scripts/release.ts` (`release.test.ts`: version and channel, the release configuration, `latest.json`) | `bun run test` (also part of `bun test` at the root) |
 | End-to-end | the real window driven by WebdriverIO: it loads, shows the version from the Rust command, asks about the `kodel` command, refuses a call it was not granted, sets the tray's count, refuses a bad notification and the plugin's API; against the fake node on a unix socket: its projects and runs in the shared screens, the screens kept current by its stream, offline and live again, and every state of the node; a remote node (the second fake node, on a loopback port) paired with a wrong code and then the right one, its projects and board, a task's pipeline, a session on a task and a manager session there, switching to this machine's node and back, the choice kept across a reload, a device revoked there and a node not answering, and forgetting it (`remote.e2e.ts`); a new gate on the fake node told once as a notification, and not what waited when the window opened; with no node, the app starting it ("Starting the Kodel node…", then the projects; `kodel daemon run` started once) | see below |
 | Smoke | each built bundle starts with `--smoke`, loads its window and exits 0; the release binary carries no test-only code; its bundled kodel answers `--version` with the version of packages/cli and starts a terminal (`pty-check --spawn`), and `LICENSE.node` is there. An AppImage's kodel is run as `<image> --kodel` | `bun run smoke` after `bun run build` |
 

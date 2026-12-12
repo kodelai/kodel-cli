@@ -4,7 +4,10 @@
  * shows a control only where the platform has it.
  */
 import type { ComponentChildren } from "preact";
+import type { NodeMenu } from "./node-menu";
 import type { MicHelp } from "./voice-model";
+
+export type { NodeKind, NodeMenu, NodeRow, NodeRowState } from "./node-menu";
 
 /**
  * The socket of a talk, as the screens use it: the part of a browser's `WebSocket` they need, so the desktop can carry
@@ -40,10 +43,11 @@ export interface Platform {
   /** What the app puts at the foot of the workspace's left column (the desktop: its kodel and the kodel command). */
   sideFooter?: ComponentChildren;
   /**
-   * The nodes of the left column, in place of "This node": the desktop lists the nodes it can open (this machine's
-   * and the remote ones it paired) and switches between them. `live` says whether the open node's stream is up.
+   * The nodes the window can open, for the switch at the top of the left column (`node-switch-top.tsx`): the desktop
+   * lists this machine's node and the remote ones it paired, and switches between them. Without it the switch shows
+   * the page's own node alone.
    */
-  nodes?(state: { live: boolean }): ComponentChildren;
+  nodes?(): NodeMenu;
   /** The name of the node the window shows, where the app opens more than one. */
   nodeName?: string;
   /** More sections of the node's settings, under its readiness (the desktop: forgetting a remote node). */

@@ -15,6 +15,8 @@ import { FileWindow } from "./file-window";
 import { useTasks } from "./home";
 import { Icon } from "./icons";
 import type { NodeData } from "./node-data";
+import type { NodeMenu } from "./node-menu";
+import { NodeSwitchTop } from "./node-switch-top";
 import { type PanelHead, Panels, type RefWords } from "./panels";
 import {
   CENTER_MIN,
@@ -375,6 +377,26 @@ function SessionsPending() {
   );
 }
 
+/** The page's own node, where the platform lists no nodes (the web UI of a node): one row, with its settings. */
+function pageNode(data: NodeData | undefined): NodeMenu {
+  return {
+    open: "this",
+    rows: [
+      {
+        id: "this",
+        name: "This node",
+        kind: "local",
+        where: "this node",
+        state: data === undefined ? "starting" : data.live ? "live" : "down",
+        waiting: null,
+      },
+    ],
+    settings: () => {
+      location.hash = hashOf({ kind: "readiness" });
+    },
+  };
+}
+
 /**
  * The left column. Its frame (the space under the window's buttons, the sections, the nodes and the foot) stays
  * through a switch of node; what the node fills in (its projects and sessions) is drawn afresh for each node, and
@@ -401,6 +423,7 @@ function Left(props: {
           style={{ height: `${platform.titleBarInset}px` }}
         />
       ) : null}
+      <NodeSwitchTop menu={platform.nodes?.() ?? pageNode(data)} />
       {data ? (
         <ProjectSwitch
           key={props.node ?? ""}
@@ -454,26 +477,7 @@ function Left(props: {
           <SessionsPending />
         )}
       </div>
-      <div class="ws-nodes" id="ws-nodes">
-        {platform.nodes ? (
-          platform.nodes({ live: data?.live ?? false })
-        ) : (
-          <div class="ws-node" data-live={data?.live ?? false}>
-            <span class={`ws-dot ${data?.live ? "d-done" : "d-fail"}`} />
-            <b>This node</b>
-            <span class="ws-sp" />
-            <span class="ws-faint">{data?.live ? "live" : "offline"}</span>
-            <a
-              class="ws-nodegear"
-              id="ws-node-settings"
-              href={hashOf({ kind: "readiness" })}
-              title="Settings of this node"
-              aria-label="Settings of this node"
-            >
-              <Icon name="gear" size={14} />
-            </a>
-          </div>
-        )}
+      <div class="ws-sidefoot">
         <div class="ws-footer">
           {platform.sideFooter ?? (
             <div class="ws-footer-line">

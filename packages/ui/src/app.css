@@ -1821,6 +1821,135 @@ body.ws-resizing {
   color: var(--ws-faint);
   font-size: 10px;
 }
+/* The node of the window, at the top of the left column (node-switch-top.tsx): the same shape as the project switch. */
+.ws-nsw {
+  position: relative;
+  margin-bottom: 2px;
+}
+.ws-nswbtn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  text-align: left;
+  border: 1px solid var(--ws-line);
+  background: none;
+  border-radius: 8px;
+  padding: 6px 8px;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+button.ws-nswbtn:hover {
+  background: var(--ws-hover);
+}
+.ws-nsw[data-state="down"] .ws-nswbtn,
+.ws-nsw[data-state="error"] .ws-nswbtn {
+  border-color: color-mix(in srgb, var(--ws-fail) 45%, transparent);
+}
+.ws-nswstill {
+  cursor: default;
+}
+.ws-nswbtn > .ws-dot,
+.ws-nswpick > .ws-dot {
+  flex: none;
+  margin: 0 3px 0 4px;
+}
+.ws-ps.is-down,
+.ws-nswword.is-down {
+  color: var(--ws-fail);
+}
+.ws-ps.is-starting,
+.ws-nswword.is-starting {
+  color: var(--ws-wait);
+}
+.ws-nswword {
+  color: var(--ws-ink);
+}
+.ws-nswgear {
+  display: inline-flex;
+  flex: none;
+  padding: 5px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--ws-faint);
+  cursor: pointer;
+}
+.ws-nswgear:hover {
+  color: var(--ws-ink);
+}
+.ws-nswmenu {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(100% + 4px);
+  z-index: 13;
+  background: var(--ws-bg);
+  border: 1px solid var(--ws-line-2);
+  border-radius: 10px;
+  box-shadow: var(--ws-shadow);
+  padding: 5px;
+  display: grid;
+  gap: 1px;
+}
+.ws-nswrow {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  border-radius: 6px;
+}
+.ws-nswrow[aria-current="true"],
+.ws-nswrow:hover {
+  background: var(--ws-sunk);
+}
+.ws-nswpick,
+.ws-nswadd {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 0;
+  background: none;
+  border-radius: 6px;
+  padding: 6px 8px;
+  text-align: left;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.ws-nswrow[aria-current="true"] .ws-pn {
+  font-weight: 600;
+}
+.ws-nswrow .ws-pn {
+  font-weight: 500;
+}
+.ws-nswadd:hover {
+  background: var(--ws-sunk);
+}
+.ws-nswsep {
+  height: 1px;
+  margin: 4px 2px;
+  background: var(--ws-line);
+}
+.ws-nswhint {
+  margin: 4px 8px 2px;
+  font-size: 12px;
+  color: var(--ws-wait);
+  overflow-wrap: anywhere;
+}
+.ws-nswtip {
+  margin: 2px 8px 4px;
+  font-size: 11.5px;
+  color: var(--ws-faint);
+}
+.ws-nswflag {
+  display: block;
+  margin: 3px 8px 0;
+  font-size: 11.5px;
+  color: var(--ws-wait);
+}
 .ws-projmenu {
   position: absolute;
   left: 0;
@@ -2013,19 +2142,13 @@ button.ws-sproj:hover {
 .ws-dot.d-failed {
   background: var(--ws-fail);
 }
-.ws-nodes {
+.ws-sidefoot {
   border-top: 1px solid var(--ws-line);
   padding: 10px 8px 2px;
   display: grid;
   gap: 3px;
   font-size: 12.5px;
   margin-top: 6px;
-}
-.ws-node {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--ws-muted);
 }
 .ws-footer {
   display: grid;
@@ -2075,18 +2198,6 @@ button.ws-sproj:hover {
 .ws-drag {
   flex: none;
   margin: -10px -8px 0;
-}
-.ws-node b {
-  color: var(--ws-ink);
-  font-weight: 400;
-}
-.ws-node .ws-nodegear {
-  display: inline-flex;
-  padding: 3px;
-  color: var(--ws-faint);
-}
-.ws-node .ws-nodegear:hover {
-  color: var(--ws-ink);
 }
 
 /* What shows only when a wait lasts: a quick switch of node or project flashes nothing. */
@@ -4015,44 +4126,6 @@ body:has(.ws) {
 .ws-broken-rm:disabled {
   opacity: 0.5;
   cursor: default;
-}
-/* The node of the window, top right of a screen with no left column (node-switch.tsx). */
-.ws-nodeswitch {
-  position: fixed;
-  top: 12px;
-  right: 16px;
-  z-index: 40;
-}
-.ws-nodeswitch-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  padding: 4px 10px;
-  border: 1px solid var(--ws-line-2);
-  border-radius: 999px;
-  background: var(--ws-side);
-  color: var(--ws-ink);
-  font: inherit;
-  font-size: 12.5px;
-  cursor: pointer;
-}
-.ws-nodeswitch-btn:hover {
-  border-color: var(--ws-faint);
-}
-.ws-nodeswitch-btn svg {
-  color: var(--ws-faint);
-}
-.ws-nodeswitch-list {
-  position: absolute;
-  top: calc(100% + 6px);
-  right: 0;
-  width: 260px;
-  padding: 6px;
-  border: 1px solid var(--ws-line-2);
-  border-radius: 10px;
-  background: var(--ws-side);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
-  font-size: 13px;
 }
 .ws-solo-foot {
   margin-top: 18px;

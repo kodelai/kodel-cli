@@ -4,7 +4,7 @@
  * remote one the app paired with a code of `kodel web pair`), whether it is there and speaks this API; then the
  * screens of the node (`App` of `@kodel-ai/ui`), with one client whose calls go through the shell to that node
  * (`node/ipc-fetch.ts`). One node is open at a time; the list holds every node the person paired, and the left
- * column switches between them (`node/picker.tsx`). Every paired node is watched, the open one through its screens'
+ * column switches between them (`node/menu.ts`). Every paired node is watched, the open one through its screens'
  * stream and the others in the background (`node/background.ts`): what waits or failed on any of them is told in a
  * system notification and counted in the tray, also while the window is hidden, and a click on a notification opens
  * the run (`node/open.ts`).
@@ -44,9 +44,10 @@ import { AutoStart } from "./node/autostart.ts";
 import { BackgroundWatch } from "./node/background.ts";
 import { buildHint } from "./node/build.ts";
 import { ipcFetch, NODE_ORIGIN } from "./node/ipc-fetch.ts";
+import { countKey, nodeMenu, ofNode, openStateOf, withoutNode } from "./node/menu.ts";
 import { WaitNotes } from "./node/notes.ts";
 import { openTarget } from "./node/open.ts";
-import { NodeForget, NodePicker, PairScreen } from "./node/picker.tsx";
+import { NodeForget, PairScreen } from "./node/picker.tsx";
 import { startFailedText } from "./node/start-failed.ts";
 import { type NodeWatch, teeHandlers, watchedClient, watchedFetch } from "./node/watch.ts";
 import { DESKTOP_PLATFORM, tell } from "./platform.ts";
@@ -313,14 +314,6 @@ function NodeNotice(props: {
   }
 }
 
-/** The key of a project of a node in the tray's count: two nodes may each have a project of the same id. */
-const countKey = (node: string, project: string): string => `${node}\u0000${project}`;
-const ofNode = (key: string, node: string): boolean => key.startsWith(`${node}\u0000`);
-
-/** The counts without those of `node`. */
-const withoutNode = (counts: Record<string, number>, node: string): Record<string, number> =>
-  Object.fromEntries(Object.entries(counts).filter(([key]) => !ofNode(key, node)));
-
 /** A client of node `id` for the shell itself, its calls over the IPC. */
 const clientOf = (id: string) =>
   createNodeClient({
@@ -557,23 +550,26 @@ export function Shell() {
     if (!ready) document.title = "Kodel";
   }, [ready]);
 
-  const picker = useCallback(
-    (live: boolean) =>
-      list ? (
-        <NodePicker
-          list={list}
-          live={live}
-          onChoose={(id) => void choose(id)}
-          onAdd={() => {
-            location.hash = "#/node-add";
-          }}
-          onSettings={(id) => {
-            location.hash = "#/node";
-            if (id !== list.current) void choose(id);
-          }}
-        />
-      ) : null,
-    [list, choose],
+  // The nodes of the switch at the top of the left column, with the open one's state and what waits on each.
+  const openKind = ready ? "ready" : shownFor === currentId ? node.kind : "connecting";
+  const menu = useMemo(
+    () =>
+      nodeMenu({
+        list: list ?? LOCAL_ONLY,
+        openState: openStateOf(openKind),
+        waiting,
+        openReady: ready,
+        hint,
+        select: (id) => void choose(id),
+        settings: (id) => {
+          location.hash = "#/node";
+          if (id !== list?.current) void choose(id);
+        },
+        add: () => {
+          location.hash = "#/node-add";
+        },
+      }),
+    [list, openKind, waiting, ready, hint, choose],
   );
 
   // The window's own buttons lie over the page on macOS (`titleBarStyle: Overlay`); the left column lists the nodes,
@@ -582,7 +578,7 @@ export function Shell() {
     () => ({
       ...DESKTOP_PLATFORM,
       ...(MAC ? { titleBarInset: 42 } : {}),
-      nodes: ({ live }) => picker(live),
+      nodes: () => menu,
       addRemoteNode: () => {
         location.hash = "#/node-add";
       },
@@ -618,11 +614,6 @@ export function Shell() {
       sideFooter: (
         <>
           <UpdateLine />
-          {hint ? (
-            <p id="node-build-hint" class="node-build-hint" data-update={hint.update}>
-              {hint.text}
-            </p>
-          ) : null}
           <div class="ws-footer-line">
             <KodelStatus status={kodel} />
             <ThemeButton />
@@ -631,7 +622,7 @@ export function Shell() {
         </>
       ),
     }),
-    [picker, remote, current, forget, paired, kodel, hint],
+    [menu, remote, current, forget, paired, kodel],
   );
 
   // One client for the open node, its calls over the IPC: the screens pick the project themselves. A call or the stream
