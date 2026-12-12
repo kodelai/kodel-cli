@@ -13,12 +13,13 @@ pub mod node_setup;
 pub mod node_start;
 pub mod node_stream;
 pub mod nodes_list;
+pub mod nodes_watch;
 pub mod notify;
 pub mod open_external;
 pub mod pick_folder;
-pub mod tray_set_waiting;
 pub mod update;
 pub mod voice;
+pub mod window_open;
 
 use tauri::Runtime;
 use tauri::ipc::Invoke;
@@ -33,6 +34,7 @@ pub fn handler<R: Runtime>() -> impl Fn(Invoke<R>) -> bool + Send + Sync + 'stat
         node_stream::node_stream_open,
         node_stream::node_stream_close,
         nodes_list::nodes_list,
+        nodes_watch::nodes_watch_listen,
         node_select::node_select,
         node_setup::node_setup,
         node_pair::node_pair,
@@ -43,11 +45,11 @@ pub fn handler<R: Runtime>() -> impl Fn(Invoke<R>) -> bool + Send + Sync + 'stat
         notify::notify_listen,
         open_external::open_external,
         pick_folder::pick_folder,
-        tray_set_waiting::tray_set_waiting,
         update::update_check,
         update::update_install,
         voice::voice_open,
         voice::voice_send,
         voice::voice_close,
+        window_open::window_open,
     ]
 }

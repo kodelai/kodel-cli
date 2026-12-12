@@ -15,7 +15,8 @@ use crate::node::voice::{self, Outgoing, VoiceMessage, Voices};
 pub const MAX_SEND: usize = 256 * 1024;
 
 #[tauri::command]
-pub async fn voice_open(
+pub async fn voice_open<R: tauri::Runtime>(
+    webview: tauri::Webview<R>,
     state: State<'_, Node>,
     voices: State<'_, Voices>,
     node: Option<String>,
@@ -23,14 +24,15 @@ pub async fn voice_open(
     channel: Channel<VoiceMessage>,
 ) -> Result<u32, CommandError> {
     let target = state.target(node.as_deref()).await?;
-    let id = voices.reserve()?;
+    let window = webview.label().to_owned();
+    let id = voices.reserve(&window)?;
     let io = voice::connect(&target, &path).await?;
     let (send, outgoing) = mpsc::unbounded_channel();
     let pongs = send.clone();
     let task = tokio::spawn(voice::carry(io, outgoing, pongs, move |message| {
         let _ = channel.send(message);
     }));
-    voices.insert(id, send, task.abort_handle())?;
+    voices.insert(&window, id, send, task.abort_handle())?;
     Ok(id)
 }
 

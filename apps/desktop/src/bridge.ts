@@ -173,10 +173,12 @@ export interface NodeEntry {
   address: string;
   /** On a remote node, the id of the app's device there: `kodel web revoke <device>` unpairs it. */
   device?: string;
+  /** Another window of the app shows it: choosing it brings that window forward. */
+  openElsewhere: boolean;
 }
 
 export interface NodesAnswer {
-  /** The id of the open node. */
+  /** The node of this window; empty when the window asks which node to open. */
   current: string;
   /** This machine's node first. */
   nodes: NodeEntry[];
@@ -311,9 +313,26 @@ export function forwardTunnel(
   return call<{ port: number }>("forward_tunnel", { id, project, forward });
 }
 
-/** How many things wait for the person, shown by the tray icon. `count` is a whole number from 0. */
-export function traySetWaiting(count: number): Promise<void> {
-  return call<void>("tray_set_waiting", { count });
+/** What the app's watch of its nodes says (`src-tauri/src/node/watch.rs`). */
+export type WatchMessage =
+  | { kind: "counts"; nodes: { node: string; waiting: number; live: boolean }[] }
+  /** The list of nodes changed (paired, forgotten, set up): read `nodes_list` again. */
+  | { kind: "nodes" };
+
+/**
+ * The window's channel for the app's watch of its nodes: what waits on each node and whether it answers, at once and
+ * on every change, and a word when the list of nodes changed. The app counts the tray and tells notifications itself.
+ */
+export function nodesWatchListen(channel: Channel<WatchMessage>): Promise<void> {
+  return call<void>("nodes_watch_listen", { channel });
+}
+
+/**
+ * A window of its own for node `id`, or one that asks which node to open; a node another window shows brings that
+ * window forward instead. The label of the window that shows it.
+ */
+export function windowOpen(id?: string): Promise<{ window: string }> {
+  return call<{ window: string }>("window_open", id === undefined ? {} : { id });
 }
 
 /** How the app takes an update: it replaces itself (`.app`, AppImage), the person downloads it (deb), or none. */

@@ -3,14 +3,14 @@
  * The desktop's own level above the shared screens: which node is open (this machine's, over its unix socket, or a
  * remote one the app paired with a code of `kodel web pair`), whether it is there and speaks this API; then the
  * screens of the node (`App` of `@kodel-ai/ui`), with one client whose calls go through the shell to that node
- * (`node/ipc-fetch.ts`). One node is open at a time; the list holds every node the person paired, and the left
- * column switches between them (`node/menu.ts`). Every paired node is watched, the open one through its screens'
- * stream and the others in the background (`node/background.ts`): what waits or failed on any of them is told in a
- * system notification and counted in the tray, also while the window is hidden, and a click on a notification opens
- * the run (`node/open.ts`).
+ * (`node/ipc-fetch.ts`). One node is open in a window; the list holds every node the person paired, the switch at the
+ * top of the left column changes the window's node or opens one in a window of its own (`node/menu.ts`), and a window
+ * that shows none asks which (`node/choose.tsx`). The app itself watches every node (`src-tauri/src/node/watch.rs`):
+ * what waits or failed on any of them is told in a system notification and counted in the tray, also while the
+ * windows are hidden, and the window hears the counts; a click on a notification opens the run (`node/open.ts`).
  */
 
-import { createNodeClient, type Session } from "@kodel-ai/node-client";
+import { createNodeClient } from "@kodel-ai/node-client";
 import { App, ClientContext, type Platform, PlatformContext, ThemeButton } from "@kodel-ai/ui";
 import { Channel } from "@tauri-apps/api/core";
 import type { ComponentChildren } from "preact";
@@ -32,27 +32,28 @@ import {
   nodeSetup,
   nodeStart,
   nodesList,
+  nodesWatchListen,
   notifyListen,
   openExternal,
-  traySetWaiting,
   type UpdateProgress,
   updateCheck,
   updateInstall,
+  type WatchMessage,
+  windowOpen,
 } from "./bridge.ts";
 import { type CliView, cliView, loadStatus, type Status, statusText } from "./kodel-status.ts";
 import { API_VERSION, type NodeState, probeNode } from "./node/api.ts";
 import { AutoStart } from "./node/autostart.ts";
-import { BackgroundWatch } from "./node/background.ts";
 import { buildHint } from "./node/build.ts";
+import { ChooseNode } from "./node/choose.tsx";
 import { ipcFetch, NODE_ORIGIN } from "./node/ipc-fetch.ts";
-import { countKey, nodeMenu, ofNode, openStateOf, withoutNode } from "./node/menu.ts";
-import { WaitNotes } from "./node/notes.ts";
+import { type NodeCounts, nodeMenu, openStateOf } from "./node/menu.ts";
 import { Onboarding } from "./node/onboarding.tsx";
 import { openTarget } from "./node/open.ts";
 import { NodeForget, PairScreen } from "./node/picker.tsx";
 import { startFailedText } from "./node/start-failed.ts";
-import { type NodeWatch, teeHandlers, watchedClient, watchedFetch } from "./node/watch.ts";
-import { DESKTOP_PLATFORM, tell } from "./platform.ts";
+import { type NodeWatch, watchedClient, watchedFetch } from "./node/watch.ts";
+import { DESKTOP_PLATFORM } from "./platform.ts";
 import { afterCheck, scheduleChecks, type UpdateState, updateView } from "./update.ts";
 
 /** macOS lays the window's buttons over the page; elsewhere the window keeps its title bar. */
@@ -327,7 +328,7 @@ const clientOf = (id: string) =>
 /** This machine's node alone: the list before it is read, or where it cannot be. */
 const LOCAL_ONLY: NodesAnswer = {
   current: LOCAL_NODE,
-  nodes: [{ id: LOCAL_NODE, kind: "local", name: "This node", address: "" }],
+  nodes: [{ id: LOCAL_NODE, kind: "local", name: "This node", address: "", openElsewhere: false }],
   setup: { local: "on", onboarding: false, canStart: false },
 };
 
@@ -434,31 +435,27 @@ export function Shell() {
     return () => clearInterval(t);
   }, [node.kind, check]);
 
-  // Each new thing that waits at a gate or a pause, and each run that fails, while the app runs is told once
-  // (`node/notes.ts`), for as long as the app runs: a new stream or a node that came back does not tell it again.
-  // One memory per node: two nodes may each have a project of the same id.
-  const notes = useRef(new Map<string, WaitNotes>());
-  // The tray counts what waits in every project of every node (`countKey`): the open one's from the stream that `App`
-  // opens (`node/watch.ts`), which also tells the shell when the node changed or went away, and the others' from
-  // their streams in the background.
-  const [waiting, setWaiting] = useState<Record<string, number>>({});
-
-  /** What a `runs` event of `node` says: the count for the tray, and what is new for a notification. */
-  const watchOf = useCallback(
-    (node: string, changed: () => void): NodeWatch => ({
-      waiting: (project, count) => setWaiting((w) => ({ ...w, [countKey(node, project)]: count })),
-      runs: (project: string, sessions: Session[]) => {
-        let seen = notes.current.get(node);
-        if (seen === undefined) {
-          seen = new WaitNotes();
-          notes.current.set(node, seen);
-        }
-        for (const note of seen.next(project, sessions)) tell(note, { node, run: note.runId });
-      },
-      changed,
-    }),
-    [],
-  );
+  // What waits on each node and whether it answers, from the app's watch of every node (`src-tauri/src/node/watch.rs`),
+  // which also counts the tray and tells the notifications whatever window is open; a change of the list of nodes
+  // (paired, forgotten or set up in another window) is read again here.
+  const [counts, setCounts] = useState<NodeCounts>({});
+  useEffect(() => {
+    const channel = new Channel<WatchMessage>();
+    channel.onmessage = (message) => {
+      if (message.kind === "counts") {
+        setCounts(
+          Object.fromEntries(
+            message.nodes.map((n) => [n.node, { waiting: n.waiting, live: n.live }]),
+          ),
+        );
+      } else {
+        nodesList()
+          .then(setList)
+          .catch((e: unknown) => console.warn("nodes:", e));
+      }
+    };
+    nodesWatchListen(channel).catch((e: unknown) => console.warn("watch:", e));
+  }, []);
 
   /** Opens another node: its counts stay, and the one it replaces is watched in the background from now on. */
   const choose = useCallback(
@@ -474,9 +471,7 @@ export function Shell() {
   );
 
   const forget = useCallback(async (id: string) => {
-    const next = await nodeForget(id);
-    setWaiting((w) => withoutNode(w, id));
-    setList(next);
+    setList(await nodeForget(id));
   }, []);
 
   const paired = useCallback((next: NodesAnswer) => {
@@ -500,34 +495,6 @@ export function Shell() {
     notifyListen(channel).catch((e: unknown) => console.warn("notify:", e));
   }, []);
 
-  // Every paired node but the open one, in the background; a stream that fails drops its node's counts until it is
-  // back (its first event then counts them again).
-  const background = useRef<BackgroundWatch | undefined>(undefined);
-  useEffect(() => {
-    const watcher = new BackgroundWatch((node) =>
-      clientOf(node).nodeEvents(
-        teeHandlers(
-          {
-            events: {},
-            error: () => setWaiting((w) => withoutNode(w, node)),
-          },
-          watchOf(node, () => {}),
-        ),
-      ),
-    );
-    background.current = watcher;
-    return () => watcher.close();
-  }, [watchOf]);
-  useEffect(() => {
-    if (list === undefined) return;
-    // This machine's node is not watched while it is not set up: nothing answers there.
-    background.current?.sync(
-      list.nodes
-        .map((n) => n.id)
-        .filter((id) => id !== currentId && (id !== LOCAL_NODE || list.setup.local === "on")),
-    );
-  }, [list, currentId]);
-
   const ready = node.kind === "ready" && shownFor === currentId;
 
   // The kodel the open node runs, read once it is ready (`node/build.ts`); a node that does not say is not told about.
@@ -549,18 +516,12 @@ export function Shell() {
   const appRelease = kodel.kind === "ok" ? kodel.version : undefined;
   const openBuild = nodeBuild?.node === currentId ? nodeBuild?.build : undefined;
   const hint = useMemo(() => buildHint(appRelease, openBuild), [appRelease, openBuild]);
+  // The open node's stream (its screens') tells the shell when the node changed or went away; what waits is counted
+  // by the app's watch.
   const watch = useMemo<NodeWatch>(
-    () => watchOf(currentId ?? LOCAL_NODE, () => void check()),
-    [watchOf, check, currentId],
+    () => ({ waiting: () => undefined, changed: () => void check() }),
+    [check],
   );
-  // The open node counts only while its screens show it: one that went away is not known to wait for anything.
-  const waitingAll = Object.entries(waiting)
-    .filter(([key]) => ready || currentId === undefined || !ofNode(key, currentId))
-    .reduce((sum, [, count]) => sum + count, 0);
-  useEffect(() => {
-    // The tray is a hint: a failure is only logged.
-    traySetWaiting(waitingAll).catch((e: unknown) => console.warn("tray:", e));
-  }, [waitingAll]);
   // Once the node is ready, `App` titles the window (with what waits); before that it is just the app's name.
   useEffect(() => {
     if (!ready) document.title = "Kodel";
@@ -573,7 +534,7 @@ export function Shell() {
       nodeMenu({
         list: list ?? LOCAL_ONLY,
         openState: openStateOf(openKind),
-        waiting,
+        counts,
         openReady: ready,
         hint,
         select: (id) => void choose(id),
@@ -584,6 +545,9 @@ export function Shell() {
         add: () => {
           location.hash = "#/node-add";
         },
+        openInNewWindow: (id) => {
+          windowOpen(id).catch((e: unknown) => console.warn("window:", e));
+        },
         setupLocal: () => {
           startAsked.current = true;
           nodeSetup("on")
@@ -591,7 +555,7 @@ export function Shell() {
             .catch((e: unknown) => console.warn("node setup:", e));
         },
       }),
-    [list, openKind, waiting, ready, hint, choose],
+    [list, openKind, counts, ready, hint, choose],
   );
 
   // The window's own buttons lie over the page on macOS (`titleBarStyle: Overlay`); the left column lists the nodes,
@@ -663,6 +627,20 @@ export function Shell() {
           ),
     [fetchNode, watch],
   );
+
+  // A window opened to show a node that it has not been told yet (File → New Window, or its node was forgotten).
+  if (list !== undefined && list.current === "") {
+    return (
+      <ChooseNode
+        list={list}
+        counts={counts}
+        drag={MAC}
+        choose={(id) => void choose(id)}
+        pair={nodePair}
+        onPaired={setList}
+      />
+    );
+  }
 
   // The first run: nothing is set up and no node answers here, so the window asks where tasks run.
   if (list?.setup.onboarding) {

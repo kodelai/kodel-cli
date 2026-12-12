@@ -599,7 +599,7 @@ fn a_new_page_ends_the_streams_of_the_old_one_with_an_error() {
     send.send(b"data: one\n\n".to_vec()).ok();
     wait_until("the first event", || !messages.lock().unwrap().is_empty());
     // What `page_loaded` does when a page starts loading.
-    app.state::<Node>().streams().close_all();
+    app.state::<Node>().streams().close_all("main");
     wait_until("the error", || {
         messages
             .lock()

@@ -2,7 +2,7 @@
 //! named by its address; its credential never leaves Rust.
 
 use serde::Serialize;
-use tauri::State;
+use tauri::{Manager, State};
 
 use std::time::Duration;
 
@@ -22,6 +22,8 @@ pub struct NodeEntry {
     /// On a remote node, the id of the app's device there (`kodel web revoke <device>` unpairs it).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub device: Option<String>,
+    /// Another window of the app shows it: choosing it here brings that window forward.
+    pub open_elsewhere: bool,
 }
 
 impl From<RemoteNode> for NodeEntry {
@@ -32,6 +34,7 @@ impl From<RemoteNode> for NodeEntry {
             name: node.name,
             address: node.address,
             device: Some(node.device),
+            open_elsewhere: false,
         }
     }
 }
@@ -39,6 +42,7 @@ impl From<RemoteNode> for NodeEntry {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NodesAnswer {
+    /// The node of the window that asked; empty for a window that asks which node to open.
     pub current: String,
     pub nodes: Vec<NodeEntry>,
     pub setup: Setup,
@@ -93,8 +97,8 @@ pub async fn settle(node: &Node) {
     }
 }
 
-/// The list as the window is shown it.
-pub fn answer(node: &Node) -> NodesAnswer {
+/// The list as the window `window` is shown it: its own node open, and which nodes other windows show.
+pub fn answer(node: &Node, window: &str) -> NodesAnswer {
     let local = NodeEntry {
         id: LOCAL_ID.to_owned(),
         kind: "local",
@@ -104,12 +108,22 @@ pub fn answer(node: &Node) -> NodesAnswer {
             .map(|s| s.display().to_string())
             .unwrap_or_else(|e| e.message),
         device: None,
+        open_elsewhere: false,
     };
     let mut nodes = vec![local];
     nodes.extend(node.remotes().list().into_iter().map(NodeEntry::from));
+    for entry in &mut nodes {
+        entry.open_elsewhere = node
+            .windows()
+            .holder(&entry.id, node.remotes())
+            .is_some_and(|label| label != window);
+    }
     let local = node.remotes().local();
     NodesAnswer {
-        current: node.remotes().current(),
+        current: node
+            .windows()
+            .node_of(window, node.remotes())
+            .unwrap_or_default(),
         nodes,
         setup: Setup {
             local: match local {
@@ -124,7 +138,14 @@ pub fn answer(node: &Node) -> NodesAnswer {
 }
 
 #[tauri::command]
-pub async fn nodes_list(node: State<'_, Node>) -> Result<NodesAnswer, CommandError> {
+pub async fn nodes_list<R: tauri::Runtime>(
+    webview: tauri::Webview<R>,
+    node: State<'_, Node>,
+) -> Result<NodesAnswer, CommandError> {
+    let before = node.remotes().local();
     settle(&node).await;
-    Ok(answer(&node))
+    if node.remotes().local() != before {
+        crate::node::watch::sync(webview.app_handle());
+    }
+    Ok(answer(&node, webview.label()))
 }

@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{CommandError, NODE_NOT_PAIRED, NODE_UNKNOWN, NODES_STORE_FAILED};
 use crate::node::remote::{Address, Paired};
+use crate::node::windows::{Bounds, StoredWindow};
 use crate::secrets::{self, NodeId, SECRET_NOT_FOUND, Secrets};
 
 /// The id of this machine's node, reached over its socket. No remote node takes it.
@@ -53,6 +54,12 @@ struct Stored {
     v: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     current: Option<String>,
+    /// Where the main window lay when the app last ran.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    main_bounds: Option<Bounds>,
+    /// The windows other than the main one, each with its node, opened again at the next start.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    windows: Vec<StoredWindow>,
     /// Not set: the person has not said (the first run has not been through, or the last remote node was forgotten
     /// while this machine's node was off).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -230,14 +237,37 @@ impl Remotes {
         self.lock().stored.local
     }
 
-    /// Keeps whether this machine's node is set up. Turned on, it is the open node.
+    /// Keeps whether this machine's node is set up.
     pub fn set_local(&self, local: LocalSetup) -> Result<(), CommandError> {
         let mut inner = self.lock();
         let before = inner.stored.clone();
         inner.stored.local = Some(local);
-        if local == LocalSetup::On {
-            inner.stored.current = None;
+        if let Err(e) = Self::save(&inner) {
+            inner.stored = before;
+            return Err(e);
         }
+        Ok(())
+    }
+
+    /// The windows of the last run: where the main one lay, and the others with their nodes.
+    pub fn windows(&self) -> (Option<Bounds>, Vec<StoredWindow>) {
+        let inner = self.lock();
+        (inner.stored.main_bounds, inner.stored.windows.clone())
+    }
+
+    /// Keeps the windows for the next start.
+    pub fn set_windows(
+        &self,
+        main_bounds: Option<Bounds>,
+        windows: Vec<StoredWindow>,
+    ) -> Result<(), CommandError> {
+        let mut inner = self.lock();
+        if inner.stored.main_bounds == main_bounds && inner.stored.windows == windows {
+            return Ok(());
+        }
+        let before = inner.stored.clone();
+        inner.stored.main_bounds = main_bounds;
+        inner.stored.windows = windows;
         if let Err(e) = Self::save(&inner) {
             inner.stored = before;
             return Err(e);
@@ -323,7 +353,8 @@ impl Remotes {
         Ok((address, credential))
     }
 
-    /// Keeps a node the app has just paired: its credential in the keychain first, then the node in the list, open.
+    /// Keeps a node the app has just paired: its credential in the keychain first, then the node in the list. The window
+    /// that paired it opens it (`node_pair`).
     /// A node already known at the same address is the same node paired again: it keeps its id, and its new
     /// credential replaces the old one.
     pub async fn add(
@@ -365,7 +396,6 @@ impl Remotes {
         let before = inner.stored.clone();
         inner.stored.remotes.retain(|r| r.id != node.id);
         inner.stored.remotes.push(node.clone());
-        inner.stored.current = Some(node.id.clone());
         if let Err(e) = Self::save(&inner) {
             inner.stored = before;
             return Err(e);
@@ -474,6 +504,9 @@ mod tests {
             block(remotes.add(&address, Some(" Build box "), paired("d1", "d1.secret"))).unwrap();
         assert_eq!(node.id, "node-example-com");
         assert_eq!(node.name, "Build box");
+        // The window that paired it opens it (`node_pair`): adding it opens nothing.
+        assert_eq!(remotes.current(), LOCAL_ID);
+        remotes.select(&node.id).unwrap();
         assert_eq!(remotes.current(), "node-example-com");
         let text = std::fs::read_to_string(dir.0.join(NODES_FILE)).unwrap();
         assert!(!text.contains("d1.secret"), "{text}");
@@ -518,6 +551,7 @@ mod tests {
         let b = Address::parse("http://192.168.1.9:4317").unwrap();
         block(remotes.add(&a, None, paired("da", "da.x"))).unwrap();
         block(remotes.add(&b, None, paired("db", "db.x"))).unwrap();
+        remotes.select("192-168-1-9").unwrap();
         assert_eq!(remotes.current(), "192-168-1-9");
         remotes.select("a-example").unwrap();
         assert_eq!(remotes.current(), "a-example");
@@ -631,6 +665,6 @@ mod tests {
             "no node is left: the first run asks again"
         );
         again.set_local(LocalSetup::On).unwrap();
-        assert_eq!(again.current(), LOCAL_ID);
+        assert_eq!(again.local(), Some(LocalSetup::On));
     }
 }

@@ -10,6 +10,7 @@ fn main() {
             "node_stream_open",
             "node_stream_close",
             "nodes_list",
+            "nodes_watch_listen",
             "node_select",
             "node_setup",
             "node_pair",
@@ -21,12 +22,12 @@ fn main() {
             "open_external",
             "forward_tunnel",
             "pick_folder",
-            "tray_set_waiting",
             "update_check",
             "update_install",
             "voice_open",
             "voice_send",
             "voice_close",
+            "window_open",
         ]),
     ))
     .expect("failed to run the tauri build script");

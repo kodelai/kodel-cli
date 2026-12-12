@@ -4,9 +4,10 @@
 
 use std::time::Duration;
 
-use tauri::State;
+use tauri::{AppHandle, Runtime, State, Webview};
 
 use crate::commands::nodes_list::{NodesAnswer, answer};
+use crate::commands::window_open::{focus, open_in};
 use crate::error::CommandError;
 use crate::node::Node;
 use crate::node::remote::{self, Address};
@@ -45,7 +46,9 @@ fn hostname() -> Option<String> {
 }
 
 #[tauri::command]
-pub async fn node_pair(
+pub async fn node_pair<R: Runtime>(
+    app: AppHandle<R>,
+    webview: Webview<R>,
     node: State<'_, Node>,
     address: String,
     code: String,
@@ -53,8 +56,18 @@ pub async fn node_pair(
 ) -> Result<NodesAnswer, CommandError> {
     let address = Address::parse(&address)?;
     let paired = remote::pair(&address, &code, &default_device_name(), PAIR_TIMEOUT).await?;
-    node.remotes()
+    let added = node
+        .remotes()
         .add(&address, name.as_deref(), paired)
         .await?;
-    Ok(answer(&node))
+    // With a remote node, whether this machine's node is set up is settled by what the machine says.
+    crate::commands::nodes_list::settle(&node).await;
+    let window = webview.label().to_owned();
+    // A node paired again that another window shows stays there; this window opens it otherwise.
+    match node.windows().holder(&added.id, node.remotes()) {
+        Some(holder) if holder != window => focus(&app, &holder),
+        _ => open_in(&app, &node, &window, &added.id)?,
+    }
+    crate::node::watch::nodes_changed(&app);
+    Ok(answer(&node, &window))
 }

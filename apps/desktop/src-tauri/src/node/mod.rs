@@ -13,6 +13,8 @@ pub mod routes;
 pub mod start;
 pub mod tunnel;
 pub mod voice;
+pub mod watch;
+pub mod windows;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -107,6 +109,7 @@ pub struct Node {
     starter: Starter,
     streams: Streams,
     remotes: Remotes,
+    windows: windows::Windows,
 }
 
 impl Node {
@@ -120,6 +123,7 @@ impl Node {
             starter: Starter::new(START_TIMEOUT),
             streams: Streams::default(),
             remotes: Remotes::default(),
+            windows: windows::Windows::default(),
         }
     }
 
@@ -200,6 +204,11 @@ impl Node {
         &self.remotes
     }
 
+    /// The windows other than the main one, and the node each shows (`docs/desktop.md`, "Windows").
+    pub fn windows(&self) -> &windows::Windows {
+        &self.windows
+    }
+
     /// Where a call for the node `id` goes: [`LOCAL_ID`] (or none) is the socket, any other a remote node.
     pub async fn target(&self, id: Option<&str>) -> Result<Target, CommandError> {
         match id {
@@ -217,6 +226,8 @@ impl Node {
 
 /// One open stream: the task that reads it, and the word that makes it end with an `error` the reader sees.
 struct OpenStream {
+    /// The window that opened it: a new page there, or the window closing, ends it.
+    window: String,
     task: tokio::task::AbortHandle,
     cut: tokio::sync::oneshot::Sender<()>,
 }
@@ -229,10 +240,10 @@ pub struct Streams {
 }
 
 impl Streams {
-    /// A new id, or `None` when [`MAX_STREAMS`] are open.
-    pub fn reserve(&self) -> Option<u32> {
+    /// A new id, or `None` when the window `window` holds [`MAX_STREAMS`] open.
+    pub fn reserve(&self, window: &str) -> Option<u32> {
         let open = self.open.lock().unwrap_or_else(|e| e.into_inner());
-        if open.len() >= MAX_STREAMS {
+        if open.values().filter(|s| s.window == window).count() >= MAX_STREAMS {
             return None;
         }
         Some(self.next.fetch_add(1, Ordering::Relaxed) + 1)
@@ -241,11 +252,19 @@ impl Streams {
     /// Registers the task that reads stream `id`; `cut` tells it to end with an `error` (see [`Self::close_all`]).
     pub fn insert(
         &self,
+        window: &str,
         id: u32,
         task: tokio::task::AbortHandle,
         cut: tokio::sync::oneshot::Sender<()>,
     ) {
-        self.lock().insert(id, OpenStream { task, cut });
+        self.lock().insert(
+            id,
+            OpenStream {
+                window: window.to_owned(),
+                task,
+                cut,
+            },
+        );
     }
 
     /// Stops the stream `id`; an id that is not open (closed already, ended by the node) is no error.
@@ -255,10 +274,19 @@ impl Streams {
         }
     }
 
-    /// Ends every stream (a new page in the window) with an `error` on its channel rather than in silence, so a
-    /// reader that is still there sees it end and opens it again.
-    pub fn close_all(&self) {
-        for (_, open) in self.lock().drain() {
+    /// Ends every stream of the window `window` (a new page in it, or it closed) with an `error` on its channel rather
+    /// than in silence, so a reader that is still there sees it end and opens it again.
+    pub fn close_all(&self, window: &str) {
+        let ended: Vec<OpenStream> = {
+            let mut open = self.lock();
+            let ids: Vec<u32> = open
+                .iter()
+                .filter(|(_, s)| s.window == window)
+                .map(|(id, _)| *id)
+                .collect();
+            ids.into_iter().filter_map(|id| open.remove(&id)).collect()
+        };
+        for open in ended {
             if open.cut.send(()).is_err() {
                 open.task.abort();
             }
@@ -359,16 +387,23 @@ mod tests {
         rt.block_on(async {
             let streams = Streams::default();
             for _ in 0..MAX_STREAMS {
-                let id = streams.reserve().expect("room");
+                let id = streams.reserve("main").expect("room");
                 let task = tokio::spawn(std::future::pending::<()>());
-                streams.insert(id, task.abort_handle(), tokio::sync::oneshot::channel().0);
+                streams.insert(
+                    "main",
+                    id,
+                    task.abort_handle(),
+                    tokio::sync::oneshot::channel().0,
+                );
             }
-            assert_eq!(streams.reserve(), None);
+            assert_eq!(streams.reserve("main"), None);
+            // Another window has room of its own.
+            assert!(streams.reserve("node-2").is_some());
             streams.close(1);
-            assert!(streams.reserve().is_some());
+            assert!(streams.reserve("main").is_some());
             streams.close(999);
             assert_eq!(streams.len(), MAX_STREAMS - 1);
-            streams.close_all();
+            streams.close_all("main");
             assert!(streams.is_empty());
         });
     }

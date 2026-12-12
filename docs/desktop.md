@@ -20,7 +20,7 @@ apps/desktop/
   src/shell.tsx             the node's states, then the shared screens (`App`) with one client for the node
   src/node/                 the node layer: ipc-fetch.ts (the `fetch` of the client, over IPC), api.ts (the check
                             of the node: /healthz, /v1/projects), watch.ts (the shell's view of App's stream),
-                            notes.ts (what new wait is told as a notification)
+                            menu.ts (the node switch), onboarding.tsx (the first run), choose.tsx (a new window)
   src/bridge.ts             typed wrappers of the Rust commands: the one place that names them
   src/platform.ts           the desktop's `Platform` for the shared screens (system notifications)
   build.ts                  Bun.build of the frontend into dist/
@@ -159,10 +159,9 @@ update). The node opens all the same. Commits do not count: two builds of one re
 From `ready` on the shared screens do the rest, as in the web UI: the projects, their runs, the inbox, the node's
 stream. One client serves every project (`setProject`), and the `Platform` of `src/platform.ts` gives them system
 notifications. The window holds one stream of the node: the one `App` opens. The shell watches it through the
-client it hands `App` (`src/node/watch.ts`): the `runs` events give the count of what waits in every project,
-which goes to the tray (`tray_set_waiting`), and a `node` event or the stream's failure makes the shell check the
-node again, so a node that goes away shows "Kodel is not running" again. Every other paired node is watched in the
-background by a stream of its own ("Notifications and the tray" below).
+client it hands `App` (`src/node/watch.ts`): a `node` event or the stream's failure makes the shell check the node
+again, so a node that goes away shows "Kodel is not running" again. What waits on every node, for the tray, the
+notifications and the node switch, the app counts itself ("Notifications and the tray" below).
 
 ### The first run
 
@@ -365,21 +364,39 @@ A folder named `kodel` is never replaced. The answer says whether the folder is 
 Ubuntu `~/.local/bin` joins the PATH at the next login when it did not exist before. A development build has no
 bundled kodel and answers `CLI_UNAVAILABLE`. Removing the command is a later step.
 
+## Windows
+
+Each window shows one node (`src-tauri/src/node/windows.rs`). The main window (`main`) opens first; File → New Window
+(⌘N, macOS) and "New window" in the tray's menu open another (`node-<n>`), which asks which node to show
+(`src/node/choose.tsx`); ⇧-click on a node in the node switch opens that node in a window of its own
+(`window_open { id }`). One window per node: a node another window shows is marked "open in a window", and choosing it
+(in the switch, in the new window's list, or with `window_open`) brings that window forward rather than opening it
+twice; a new window that was opened for it closes then. A window is titled after its node ("Kodel — kodel-box"), from
+Rust. `nodes_list`, `node_select`, `node_pair`, `node_setup` and `node_forget` act for the window that calls them: a
+window's node, the nodes others show (`openElsewhere`), a node paired there opens there. A forgotten node leaves the
+windows that showed it asking which node to open (the main one opens this machine's).
+
+The windows other than the main one, with their nodes, and where every window lies, are kept in `nodes.json`
+(`windows`, `main_bounds`) and opened again at the next start; a window whose place is on no screen any more opens
+where the system puts it. Each window has its own streams of a node (at most 32), its own voice and its own
+channels: a new page in it, or the window closing, ends them; a window other than the main one closes for good (the
+main one hides to the tray, below). The capability grants `main` and `node-*` the same commands, and nothing to any
+other window. There is no Dock menu: Tauri 2.12 has no API for it.
+
 ## Notifications and the tray
 
 The desktop tells the person when something waits for them (a gate, a pause) or a run failed, on any node it is
 paired with, this machine's or a remote one, even while its window is hidden: the factory on a server works with
-the window closed, and the person learns of it from the system's notifications and the tray. What triggers it comes
-from the nodes' streams, watched in the frontend; the shell only gives it three commands:
+the window closed, and the person learns of it from the system's notifications and the tray. The app watches its nodes
+itself, in Rust (`src-tauri/src/node/watch.rs`), whatever windows are open:
 
-- **Which nodes**: every node of `nodes_list`. The open one through the stream its screens open (`src/node/watch.ts`),
-  each other one through a stream of its own that the shell keeps open in the background (`src/node/background.ts`):
-  one stream per node, never two, opened when the node is paired or stops being the open one and closed when it is
-  forgotten or opened. `fetchEvents` reconnects a stream that broke off (a remote node that went offline, a laptop that
-  slept) by itself; one the node refuses (a device revoked there: 401) stays closed until the app starts again.
-- **What is told**: the shell reads the `runs` events of those streams and tells, once, each new thing that waits for
-  the person at a gate (`need: approve`) or a pause (`paused`), and each run that failed, while the app runs
-  (`src/node/notes.ts`): "Waits for your decision: <run>", "Paused: <run>" or "Failed: <run>", with the project and
+- **Which nodes**: every remote node of `nodes_list`, and this machine's when it is set up ("The first run"): one
+  stream of `/v1/events` per node, opened when the app starts or the node is paired or set up, and stopped when it is
+  forgotten. A stream that ends or breaks off (a remote node that went offline, a laptop that slept) is opened again
+  after a pause (3 s, doubling up to 30 s), from the last event it read (`Last-Event-ID`). A window's own screens keep
+  their own stream of the node they show.
+- **What is told**: the watch reads the `runs` events of those streams and tells, once, each new thing that waits for
+  the person at a gate (`need: approve`) or a pause (`paused`), and each run that failed, while the app runs: "Waits for your decision: <run>", "Paused: <run>" or "Failed: <run>", with the project and
   the step (and, for a failure, the engine's reason when it says more than the step). A running run whose background
   agent ended outside a wait (`agentExited`) is told the same way, once for each end: "Agent exited (1): <run>", with
   the last error line of the agent's log. A wait is the run, what it waits
@@ -391,9 +408,13 @@ from the nodes' streams, watched in the frontend; the shell only gives it three 
   pipeline) are not notified yet.
 - **What the tray counts**: what waits in every project of every node (a gate, a pause, a run whose agent ended
   outside a wait: `waitsForPerson` of `@kodel-ai/node-client`). A node's count is dropped while its stream is
-  down and counted again from its first event; the open node counts only while its screens are shown.
-- **A click on a notification** brings the main window back (shown, not minimized, focused) and opens the run it is
-  about, on its node: the window's address becomes `#/run/<run>` and, for a run of another node, that node is opened.
+  down and counted again from its first event.
+- **`nodes_watch_listen(channel)`**: each window hears, at once and on every change, what waits on each node and
+  whether its stream is up (the node switch shows it), and a word when the list of nodes changed in another window (it
+  reads `nodes_list` again).
+- **A click on a notification** brings back the window that shows the run's node (shown, not minimized, focused), or
+  the main window when none does, and opens the run: the window's address becomes `#/run/<run>` and, in the main
+  window, the run's node is opened.
   The system is handed only a number (the plugin's notification id); Rust keeps which node and run each of the last
   256 notifications was about and maps the click back. A click while no page listens (a page that is loading) is
   handed to the page as soon as it does.
@@ -405,10 +426,10 @@ from the nodes' streams, watched in the frontend; the shell only gives it three 
   or a run that is empty, over 256 characters or has a control character. `src/platform.ts` cleans and cuts what it
   sends to those limits, so text from a node never makes it refuse; a failure is logged, never shown. The screens'
   own `Platform.notify` sends no target: they do not know which node they show.
-- **`notify_listen(channel)`**: the channel on which the window is handed the `{ node, run }` of a clicked
-  notification; the page that called it last is told.
-- **`tray_set_waiting(count)`**: how many things wait. The tray icon's tooltip says it, and its title (the text
-  beside the icon, `99+` above 99) shows it when it is not 0.
+- **`notify_listen(channel)`**: the channel on which a window is handed the `{ node, run }` of a clicked
+  notification; in each window, the page that called it last is told.
+- **The tray** says how many things wait: its tooltip, and its title (the text beside the icon, `99+` above 99) when
+  it is not 0.
 
 How a click is reported depends on the system: on macOS every notification is watched by a thread of its own until it
 is clicked or dismissed (`mac-notification-sys`); on Linux the notification offers the server's `default` action,
@@ -416,11 +437,11 @@ which is how a click on it is reported there (a server that does not report it o
 Windows a click is reported only while the toast is on screen, not from the Action Center. A notification shown
 before the app's setup registered the click handler reports nothing.
 
-The window stays alive while it is hidden, so its streams and the notifications go on; they stop when the app quits
+The app's watch goes on while the windows are hidden; it stops when the app quits
 (Quit in the tray menu, or closing the window where there is no tray: below). The node itself keeps working, and
 what waited meanwhile is in the window and the tray when the app starts again, without a notification.
 
-The tray icon has a menu: open the window, quit. Where the icon is shown, closing the main window does not quit the app:
+The tray icon has a menu: open the window, a new window ("Windows" below), quit. Where the icon is shown, closing the main window does not quit the app:
 
 | | Closing the window | Bringing it back |
 |---|---|---|
@@ -534,7 +555,7 @@ follows.
 | Level | What | Run (from `apps/desktop`) |
 |---|---|---|
 | Rust unit | parsing, finding `kodel` (the bundled one too), the runner, the node's socket by the state base, the allow-list of its paths (pinned to `scope.ts`), the headers sent on, text cut between chunks, the checks of `notify`, the tray's text and close action, the `kodel` command: missing, ours, another copy of the app, a dangling link, someone else's, a folder, the AppImage script, an unwritable folder; the node's record (its file, a live or a gone process, a broken one), the mark of the node the app started and its graceful stop, how an update installs (`src/update.rs`: by the kind of bundle, the release page from a version only), the logs of a node the app starts and the first line of its errors, how it is started (through the AppImage) (`#[cfg(test)]` in `src/`) | `bun run test:rust` |
-| Rust integration | each command through the real IPC path and the real capabilities, on the mock runtime, with fake `kodel` programs (`src-tauri/tests/fixtures`): success, bad output, failure, timeout, missing, a window without the grant; the `kodel` command installed into a temporary folder, a conflict and `replace`, a build without a bundled kodel (`tests/cli_command.rs`); `notify` and `tray_set_waiting` with good and bad arguments, and the plugin's own API refused (notifications are recorded, not shown: `Notifications::record`); the node's commands against a fake node on a real unix socket in a temporary folder (`tests/node.rs`): a call and its answer, a write with its body, 401 and 404 passed through, `Set-Cookie`, a cookie and `Authorization` never passed on, refused paths that never reach the node, no socket, a node that hangs, a stream through the channel (a character cut between chunks), closing it hangs up on the node, an event forwarded whole with no write after it (WebKitGTK's own `fetch` held it back), a new page ends the old page's streams with an error, a window without the grant; `update_check` and `update_install` in a build with no updater (no update, `UPDATE_UNAVAILABLE`, a window without the grant; `tests/commands.rs`); `node_start` with the fake `kodel` of `test/fake-kodel.ts` (`tests/fixtures/kodel-daemon`, run with Bun) in a state base of its own (`tests/node_start.rs`): no node, so it starts one that answers and outlives the app, and is not started again; a node that comes up slowly; two starts at once start one; a daemon that exits (its code and first error line), one that never answers (given up on, left running, then not started again); a live node in the record is not started again, a dead one's record does not stop a start; no kodel; a socket the app was pointed at; a window without the grant | `bun run test:rust` (opens unix sockets: outside a sandbox that forbids it; `node_start.rs` needs `bun`) |
+| Rust integration | each command through the real IPC path and the real capabilities, on the mock runtime, with fake `kodel` programs (`src-tauri/tests/fixtures`): success, bad output, failure, timeout, missing, a window without the grant; the `kodel` command installed into a temporary folder, a conflict and `replace`, a build without a bundled kodel (`tests/cli_command.rs`); `notify` with good and bad arguments, `window_open` (one window per node, a new window that asks which), and the plugin's own API refused (notifications are recorded, not shown: `Notifications::record`); the node's commands against a fake node on a real unix socket in a temporary folder (`tests/node.rs`): a call and its answer, a write with its body, 401 and 404 passed through, `Set-Cookie`, a cookie and `Authorization` never passed on, refused paths that never reach the node, no socket, a node that hangs, a stream through the channel (a character cut between chunks), closing it hangs up on the node, an event forwarded whole with no write after it (WebKitGTK's own `fetch` held it back), a new page ends the old page's streams with an error, a window without the grant; `update_check` and `update_install` in a build with no updater (no update, `UPDATE_UNAVAILABLE`, a window without the grant; `tests/commands.rs`); `node_start` with the fake `kodel` of `test/fake-kodel.ts` (`tests/fixtures/kodel-daemon`, run with Bun) in a state base of its own (`tests/node_start.rs`): no node, so it starts one that answers and outlives the app, and is not started again; a node that comes up slowly; two starts at once start one; a daemon that exits (its code and first error line), one that never answers (given up on, left running, then not started again); a live node in the record is not started again, a dead one's record does not stop a start; no kodel; a socket the app was pointed at; a window without the grant | `bun run test:rust` (opens unix sockets: outside a sandbox that forbids it; `node_start.rs` needs `bun`) |
 | Rust, remote nodes | the address rules, the credential read from the pairing's cookie, the keychain's errors and the file store (0600, the fallback where no Secret Service runs), `nodes.json` (no secret in it, the same node paired again, choosing and forgetting, a lost secret) (`#[cfg(test)]` in `src/node/remote.rs`, `remotes.rs`, `secrets.rs`); through the real IPC path against a fake remote node on a loopback TCP port (`tests/remote.rs`): the pairing (a wrong code, a bad address, nothing listening), a call and a stream with the credential that no answer to the window carries, a refused path that never reaches it, a revoked device's 401 passed through, choosing, forgetting, an unknown node | `bun run test:rust` (binds a loopback port) |
 | TypeScript unit | `bridge.ts` and `platform.ts` against `mockIPC` from `@tauri-apps/api/mocks`; the IPC `fetch` against `mockIPC` (a call, a refusal of the node, the shell's errors, aborts, a stream fed from the channel, its close, and `node-client` reading the node's stream over it with `Last-Event-ID`; a remote node's id on its calls and streams); the check of a remote node and its pairing against the fake node on a loopback port (`node-remote.test.ts`); the words of a failed pairing (`node-picker.test.ts`); the node switch's rows (`node-menu.test.ts`); the check of the node against the fake node on a unix socket (`test/fake-node.ts`); the shell's watch of the stream (`node-watch.test.ts`); what new wait is notified (`node-notes.test.ts`); the `kodel` command line; the pure parts of `prepare-kodel.ts` (targets, the pinned hashes, the `bun.lock` integrity, the Mach-O files it signs and how); the update line (`update.test.ts`: what a check shows, the progress, the schedule); `scripts/release.ts` (`release.test.ts`: version and channel, the release configuration, `latest.json`) | `bun run test` (also part of `bun test` at the root) |
 | End-to-end | the real window driven by WebdriverIO: it loads, shows the version from the Rust command, asks about the `kodel` command, refuses a call it was not granted, sets the tray's count, refuses a bad notification and the plugin's API; against the fake node on a unix socket: its projects and runs in the shared screens, the screens kept current by its stream, offline and live again, and every state of the node; a remote node (the second fake node, on a loopback port) paired with a wrong code and then the right one, its projects and board, a task's pipeline, a session on a task and a manager session there, switching to this machine's node and back, the choice kept across a reload, a device revoked there and a node not answering, and forgetting it (`remote.e2e.ts`); a new gate on the fake node told once as a notification, and not what waited when the window opened; with no node, the app starting it ("Starting the Kodel node…", then the projects; `kodel daemon run` started once) | see below |

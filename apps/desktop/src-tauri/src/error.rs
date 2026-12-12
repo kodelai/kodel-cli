@@ -67,6 +67,8 @@ pub const NODES_STORE_FAILED: &str = "NODES_STORE_FAILED";
 pub const NOTIFY_INVALID: &str = "NOTIFY_INVALID";
 pub const NOTIFY_FAILED: &str = "NOTIFY_FAILED";
 pub const TRAY_FAILED: &str = "TRAY_FAILED";
+/// A window could not be opened.
+pub const WINDOW_FAILED: &str = "WINDOW_FAILED";
 /// `pick_folder` was called with a title it does not show.
 pub const PICK_INVALID: &str = "PICK_INVALID";
 /// The system's folder chooser could not be shown, or gave no usable path.

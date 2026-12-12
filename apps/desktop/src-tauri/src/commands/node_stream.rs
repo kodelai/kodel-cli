@@ -42,7 +42,8 @@ pub struct StreamAnswer {
 }
 
 #[tauri::command]
-pub async fn node_stream_open(
+pub async fn node_stream_open<R: tauri::Runtime>(
+    webview: tauri::Webview<R>,
     state: State<'_, Node>,
     node: Option<String>,
     path: String,
@@ -52,7 +53,8 @@ pub async fn node_stream_open(
     let target = state.target(node.as_deref()).await?;
     allowed("GET", &path, Kind::Stream)?;
     let streams = state.streams().clone();
-    let Some(id) = streams.reserve() else {
+    let window = webview.label().to_owned();
+    let Some(id) = streams.reserve(&window) else {
         return Err(CommandError::new(
             NODE_TOO_MANY_STREAMS,
             format!("the window holds {MAX_STREAMS} streams of the node already"),
@@ -82,7 +84,7 @@ pub async fn node_stream_open(
         pump(open, &channel, cut_off).await;
         done.ended(id);
     });
-    streams.insert(id, task.abort_handle(), cut);
+    streams.insert(&window, id, task.abort_handle(), cut);
     let _ = go.send(());
     Ok(StreamAnswer {
         id,

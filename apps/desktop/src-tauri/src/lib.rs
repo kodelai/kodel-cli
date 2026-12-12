@@ -61,6 +61,7 @@ pub fn configure_with<R: Runtime>(
         .manage(Waiting::default())
         .manage(crate::node::tunnel::Tunnels::default())
         .manage(crate::node::voice::Voices::default())
+        .manage(crate::node::watch::Watch::default())
         .manage(AppUpdates::new(updates))
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
@@ -73,19 +74,68 @@ pub fn configure_with<R: Runtime>(
 }
 
 /// Closing the main window hides it where the tray brings it back; elsewhere it closes, and the app with its last
-/// window ([`tray::close_action`]).
+/// window ([`tray::close_action`]). Another window closes, and is forgotten with what it held (its streams, its
+/// voice, its channels). Where each window lies is kept for the next start (`node/windows.rs`).
 pub fn window_event<R: Runtime>(window: &tauri::Window<R>, event: &WindowEvent) {
-    if let WindowEvent::CloseRequested { api, .. } = event
-        && window.label() == "main"
-    {
-        match tray::close_action(tray::tray_shown(window.app_handle())) {
-            CloseAction::Hide => {
-                api.prevent_close();
-                let _ = window.hide();
+    let label = window.label();
+    let node = window.state::<Node>();
+    match event {
+        WindowEvent::CloseRequested { api, .. } => {
+            if label == node::windows::MAIN {
+                match tray::close_action(tray::tray_shown(window.app_handle())) {
+                    CloseAction::Hide => {
+                        api.prevent_close();
+                        let _ = window.hide();
+                    }
+                    CloseAction::Quit => {}
+                }
             }
-            CloseAction::Quit => {}
+            if let Err(e) = node.windows().save(node.remotes()) {
+                eprintln!("kodel-desktop: {}", e.message);
+            }
+        }
+        WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
+            if let Some(bounds) = commands::window_open::bounds_of(window) {
+                node.windows().moved(label, bounds);
+            }
+        }
+        WindowEvent::Destroyed if label != node::windows::MAIN => {
+            node.windows().remove(label);
+            node.streams().close_all(label);
+            window
+                .state::<crate::node::voice::Voices>()
+                .close_all(label);
+            window.state::<Notifications>().unlisten(label);
+            window.state::<crate::node::watch::Watch>().unlisten(label);
+            if let Err(e) = node.windows().save(node.remotes()) {
+                eprintln!("kodel-desktop: {}", e.message);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The app's menu on macOS: the system's, with "New Window" (⌘N) at the top of the File menu. Elsewhere a menu bar
+/// would sit in every window; there the tray's menu has "New window".
+#[cfg(target_os = "macos")]
+fn app_menu<R: Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result<tauri::menu::Menu<R>> {
+    use tauri::menu::{Menu, MenuItem, MenuItemKind};
+    let menu = Menu::default(app)?;
+    let new_window = MenuItem::with_id(
+        app,
+        tray::MENU_NEW_WINDOW,
+        "New Window",
+        true,
+        Some("CmdOrCtrl+N"),
+    )?;
+    for item in menu.items()? {
+        if let MenuItemKind::Submenu(sub) = item
+            && sub.text()? == "File"
+        {
+            sub.insert(&new_window, 0)?;
         }
     }
+    Ok(menu)
 }
 
 /// A page that starts loading leaves the streams of the one before it behind: its channels lead nowhere, and they
@@ -95,9 +145,12 @@ pub fn page_loaded<R: Runtime>(
     payload: &tauri::webview::PageLoadPayload<'_>,
 ) {
     if payload.event() == PageLoadEvent::Started {
-        webview.state::<Node>().streams().close_all();
+        let window = webview.label();
+        webview.state::<Node>().streams().close_all(window);
         // A talk of the page before has no one to hear it.
-        webview.state::<crate::node::voice::Voices>().close_all();
+        webview
+            .state::<crate::node::voice::Voices>()
+            .close_all(window);
     }
 }
 
@@ -151,6 +204,22 @@ pub fn run() {
             // The remote nodes the person paired; a smoke check reads none (it runs with the builder's data folder).
             if !smoke {
                 open_remotes(app.handle());
+                // The windows of the last run, and the watch on every node the app knows.
+                commands::window_open::restore(app.handle());
+                app.state::<node::watch::Watch>().enable();
+                // Whether this machine's node is set up is settled first: one already running here is watched too.
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    commands::nodes_list::settle(&handle.state::<Node>()).await;
+                    node::watch::sync(&handle);
+                });
+            }
+            #[cfg(target_os = "macos")]
+            match app_menu(app.handle()) {
+                Ok(menu) => {
+                    let _ = app.set_menu(menu);
+                }
+                Err(e) => eprintln!("kodel-desktop: no menu: {e}"),
             }
             Ok(())
         });
@@ -172,11 +241,20 @@ pub fn run() {
     builder
         .build(context)
         .expect("error while building the Kodel desktop app")
-        .run(|_app, _event| {
+        .run(|app, event| match event {
+            tauri::RunEvent::MenuEvent(menu) if menu.id().as_ref() == tray::MENU_NEW_WINDOW => {
+                tray::new_window(app);
+            }
+            tauri::RunEvent::Exit => {
+                let node = app.state::<Node>();
+                if let Err(e) = node.windows().save(node.remotes()) {
+                    eprintln!("kodel-desktop: {}", e.message);
+                }
+                app.state::<node::watch::Watch>().stop();
+            }
             // macOS: a click on the Dock icon of an app whose window is hidden.
             #[cfg(target_os = "macos")]
-            if let tauri::RunEvent::Reopen { .. } = _event {
-                tray::show_main_window(_app);
-            }
+            tauri::RunEvent::Reopen { .. } => tray::show_main_window(app),
+            _ => {}
         });
 }
