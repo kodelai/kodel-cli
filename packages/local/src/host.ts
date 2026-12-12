@@ -100,6 +100,7 @@ import {
   type ProjectIdentity,
   type ProposeOutcome,
   parsePipeline,
+  proposalNameProblem,
   type Question,
   type QuestionAnswer,
   type RecordStamp,
@@ -200,6 +201,7 @@ import { defaultIntegrityDir, FileIntegrity, type IntegrityStore } from "./integ
 import { MultiSnapshotter } from "./multi-snapshotter";
 import { nodeProjectOfFolder } from "./node-roots";
 import { MAX_PATCH_KB, PATCH_READ_MARGIN } from "./patch-text";
+import { pipelinePlace, withPipelineLock } from "./pipeline-store";
 import { ensureProjectIdentity, newUuid, readProjectIdentity } from "./project-identity";
 import {
   addRepositoryToWorkspace,
@@ -1272,7 +1274,10 @@ export class LocalHost {
         if (workdir && options.pipelineCopy) {
           const target = join(workdir.path, await this.projectRel(), options.pipelineCopy.path);
           await mkdir(dirname(target), { recursive: true });
-          await this.store.replaceFile(target, options.pipelineCopy.text);
+          const copy = options.pipelineCopy;
+          await this.withPipelineFileLock(this.spec.name, () =>
+            this.store.replaceFile(target, copy.text),
+          );
         }
         const meta: RunMeta = {
           v: META_VERSION,
@@ -1391,6 +1396,24 @@ export class LocalHost {
     }
     const clones = clonesOf(identity, await realPath(this.options.root));
     return clones === undefined ? {} : { clones };
+  }
+
+  /**
+   * A write of a run into a pipeline file, under the lock a save or an accepted proposal of the same pipeline takes
+   * (`withPipelineLock`), so none of them slips between another's check and its write. A name no save can take needs
+   * no lock.
+   */
+  async withPipelineFileLock<T>(name: string, fn: () => Promise<T>): Promise<T> {
+    if (proposalNameProblem(name) !== undefined) return fn();
+    const storeRoot = this.options.storeRoot ?? `${this.options.root}/.kodel`;
+    const folder = await pipelinePlace(this.options.root, {
+      env: this.options.environment ?? process.env,
+      dataDir: storeRoot,
+    }).then(
+      (place) => place.folder,
+      () => storeRoot,
+    );
+    return withPipelineLock(folder, name, fn);
   }
 
   /**
@@ -1939,7 +1962,9 @@ export class LocalRun {
     }
     const text = await this.host.store.readSpec(this.runId, target);
     if (text === undefined) throw new KodelError("UNKNOWN_RUN", `no kept version ${target}`);
-    await this.host.store.replaceFile(where.path, text);
+    await this.host.withPipelineFileLock(spec.name, () =>
+      this.host.store.replaceFile(where.path, text),
+    );
     return { path: where.relative, hash: target };
   }
 
@@ -2187,7 +2212,11 @@ export class LocalRun {
     await this.host.store.writeSpec(this.runId, to, input.text);
     if (input.source === "proposal") {
       const where = await this.watched(state);
-      if (where) await this.host.store.replaceFile(where.path, input.text);
+      if (where) {
+        await this.host.withPipelineFileLock(before.name, () =>
+          this.host.store.replaceFile(where.path, input.text),
+        );
+      }
     }
     const decision = await this.apply({
       type: "pipeline_accepted",
