@@ -84,9 +84,11 @@ describe("the task screen", () => {
       feeds: "reset",
       sessions: { etude: fakeSessions().get("etude") ?? [] },
     });
-    for (const run of ["r-feed", "r-gate"]) {
-      if (await runWindow(run).isExisting()) await runWindow(run).$(".ws-wx").click();
+    // Every panel, the file windows too: the open panels are kept across a restart, so the next spec would get them.
+    for (let i = 0; i < 10 && (await $("[data-window] .ws-wx").isExisting()); i++) {
+      await $("[data-window] .ws-wx").click();
     }
+    await expect($("#ws-windows")).not.toBeExisting();
     await go("#/");
   });
 

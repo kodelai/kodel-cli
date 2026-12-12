@@ -64,5 +64,12 @@ export const config: WebdriverIO.Config = {
   // would wait 5 s for it. The app has one window: an explicit switch to it turns that probe off.
   before: async () => {
     await browser.switchToWindow(await browser.getWindowHandle());
+    // The build shares its web storage with an installed Kodel (one bundle id), so a failed run leaves its drafts to
+    // the next. Only the drafts of the fake node's runs (`r-…`; a real run is `r_…`) are dropped.
+    await browser.execute(() => {
+      for (const key of Object.keys(localStorage)) {
+        if (/^kodel\.draft\.[^:]*:[^:]*:r-/.test(key)) localStorage.removeItem(key);
+      }
+    });
   },
 };

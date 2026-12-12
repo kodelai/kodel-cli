@@ -73,6 +73,13 @@ export function useFilePlace(winId: string): (FilePlace & { seq: number }) | und
     return p ? { ...p, seq: 0 } : undefined;
   });
   useEffect(() => {
+    // A panel that shows another file keeps its window and only changes `winId`: the place asked before this render
+    // waits in `pending`, and its event has already gone by.
+    const waiting = pending.get(winId);
+    if (waiting) {
+      pending.delete(winId);
+      setPlace((old) => ({ ...waiting, seq: (old?.seq ?? 0) + 1 }));
+    }
     const onPlace = (e: Event) => {
       const p = (e as CustomEvent<FilePlace>).detail;
       if (p?.winId !== winId) return;
