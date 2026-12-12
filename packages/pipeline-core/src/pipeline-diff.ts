@@ -402,6 +402,17 @@ export function diffPipelines(
         `node "${visit.node}" is running a command or a check; wait until it ends, then change the pipeline`,
       );
     }
+    // The engine's question names a check of the step by its place: a change of the checks would make the answer
+    // land on another check, or on none.
+    if (
+      changes.includes("checks") &&
+      visit.phase === "question" &&
+      visit.question?.from === "engine"
+    ) {
+      return refuse(
+        `node "${visit.node}" waits for the person's answer about one of its checks; answer it first, then change the pipeline`,
+      );
+    }
     if (changes.includes("work")) effects.push({ kind: "restart", node: visit.node });
   }
 

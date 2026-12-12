@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   decide,
+  diffPipelines,
   type Effect,
   type JournalRecord,
   nextStep,
@@ -711,5 +712,178 @@ describe("TASK-F8Y4 the person's own answer", () => {
     ]);
     const step = nextStep(spec, r2.state, 0);
     expect("node" in step && step.node.answered_question).toBe(id);
+  });
+});
+
+describe("TASK-F8Y4 found by the code review", () => {
+  test("key_a_question_outside_the_agents_work_is_refused_not_dropped", () => {
+    // The step was handed in and its checks run: a question then was a silent no-op the agent took for asked.
+    const spec = pipeline();
+    let state: RunState | undefined;
+    const r0 = decide(spec, state, START, 0);
+    if (!r0.ok) throw r0.error;
+    state = r0.state;
+    const handedIn = decide(spec, state, { type: "agent_completed", node: "impl", attempt: 1 }, 0);
+    if (!handedIn.ok) throw handedIn.error;
+    const asked = decide(
+      spec,
+      handedIn.state,
+      { type: "question_asked", node: "impl", message: "late?", questions: [] },
+      0,
+    );
+    expect(asked.ok).toBe(false);
+    expect(!asked.ok && asked.error.code).toBe("NODE_NOT_RUNNING");
+  });
+
+  test("key_a_reply_longer_than_the_limit_is_refused", () => {
+    const spec = pipeline();
+    const r0 = decide(spec, undefined, START, 0);
+    if (!r0.ok) throw r0.error;
+    const r1 = decide(spec, r0.state, { type: "question_asked", message: "?", questions: [] }, 0);
+    if (!r1.ok) throw r1.error;
+    const id = r1.state.active[0]?.question?.id as string;
+    const long = decide(
+      spec,
+      r1.state,
+      {
+        type: "question_answered",
+        node: "impl",
+        question: id,
+        answers: [],
+        reply: "x".repeat(4_001),
+      },
+      0,
+    );
+    expect(!long.ok && long.error.message).toContain("longer than 4000");
+  });
+
+  test("key_accept_sets_the_step_running_again", () => {
+    // After accept the step's other checks run: it is not waiting for anyone.
+    const spec = pipeline("", `\n        max_rounds: 1\n      - { kind: diff, paths: ["**"] }`);
+    let state: RunState | undefined;
+    const send = (event: RunEvent) => {
+      const r = decide(spec, state, event, 0);
+      if (!r.ok) throw r.error;
+      state = r.state;
+      return r;
+    };
+    send(START);
+    send({ type: "agent_completed", node: "impl", attempt: 1 });
+    send({ type: "check_finished", node: "impl", attempt: 1, index: 0, ...fail1 });
+    const id = state?.active[0]?.question?.id as string;
+    expect(state?.nodes.impl?.status).toBe("waiting");
+    send({
+      type: "question_answered",
+      node: "impl",
+      question: id,
+      answers: [{ question: "Q-1", option: "accept" }],
+    });
+    expect(state?.nodes.impl?.status).toBe("running");
+    expect(state?.active[0]?.phase).toBe("checks");
+  });
+
+  test("key_stopped_check_needs_no_reply_again", () => {
+    // A check the author stopped keeps no open findings: a later stop does not ask for them again.
+    const second = `
+      - kind: agent
+        prompt: Review the docs.
+        max_rounds: 3
+        columns:
+          severity: { enum: [blocker, minor] }
+          description: text
+        fail_when: { severity: [blocker] }`;
+    const spec = pipeline("", `\n        max_rounds: 3${second}`);
+    const first = [
+      { check: "impl/agent#1", finding: "F-1", status: "rejected" as const, reason: "no" },
+      { check: "impl/agent#1", finding: "F-2", status: "rejected" as const, reason: "no" },
+    ];
+    const secondReplies = [
+      { check: "impl/agent#2", finding: "F-3", status: "rejected" as const, reason: "no" },
+    ];
+    const h = host(
+      spec,
+      (_round, attempt, index) =>
+        index === 0
+          ? attempt === 1
+            ? fail1
+            : pass
+          : attempt === 2
+            ? { ...fail1, findings: ["F-3"] }
+            : pass,
+      (attempt) =>
+        attempt === 2
+          ? { recheck: false, replies: first }
+          : attempt === 3
+            ? { recheck: false, replies: secondReplies }
+            : {},
+    );
+    h.send(START);
+    expect(h.state.nodes.impl?.status).toBe("passed");
+    expect(h.state.nodes.impl?.lastFindings).toBeUndefined();
+  });
+
+  test("key_the_asker_keeps_its_claim", () => {
+    const spec = pipeline();
+    const r0 = decide(spec, undefined, START, 0);
+    if (!r0.ok) throw r0.error;
+    const claimed = {
+      ...r0.state,
+      nodes: {
+        ...r0.state.nodes,
+        impl: {
+          ...(r0.state.nodes.impl as NonNullable<RunState["nodes"]["impl"]>),
+          claim: { by: "w1", tokenHash: "t1", at: 0, until: 60_000 },
+        },
+      },
+    } as RunState;
+    const r1 = decide(
+      spec,
+      claimed,
+      { type: "question_asked", message: "?", questions: [], claimToken: "t1" },
+      0,
+    );
+    if (!r1.ok) throw r1.error;
+    expect(r1.state.nodes.impl?.claim).toBeDefined();
+  });
+});
+
+describe("TASK-F8Y4 a change of the checks while the engine asks", () => {
+  test("key_checks_do_not_change_under_the_engines_question", () => {
+    const spec = pipeline("", "\n        max_rounds: 1");
+    let state: RunState | undefined;
+    for (const event of [
+      START,
+      { type: "agent_completed", node: "impl", attempt: 1 } as RunEvent,
+      { type: "check_finished", node: "impl", attempt: 1, index: 0, ...fail1 } as RunEvent,
+    ]) {
+      const r = decide(spec, state, event, 0);
+      if (!r.ok) throw r.error;
+      state = r.state;
+    }
+    expect(state?.active[0]?.question?.from).toBe("engine");
+    const after = pipeline("", "\n        max_rounds: 2");
+    const diff = diffPipelines(spec, after, state as RunState);
+    expect(diff.refused).toContain("answer it first");
+  });
+});
+
+describe("TASK-F8Y4 a question behind a change of the pipeline", () => {
+  test("key_a_question_is_listed_beside_a_change_that_waits", () => {
+    const spec = pipeline();
+    const r0 = decide(spec, undefined, START, 0);
+    if (!r0.ok) throw r0.error;
+    const r1 = decide(spec, r0.state, { type: "question_asked", message: "?", questions: [] }, 0);
+    if (!r1.ok) throw r1.error;
+    const pending = {
+      changes: [{ slug: "gate", changes: ["work"] }],
+      redo: [],
+      apply: "kodel pipeline changes apply r1",
+      blocking: true,
+    } as unknown as NonNullable<Parameters<typeof nextStep>[4]>["pending"];
+    const step = nextStep(spec, r1.state, 0, undefined, { pending });
+    expect("waiting" in step && step.waiting.reason).toBe("pipeline_changed");
+    expect("waiting" in step && step.waiting.also_waiting).toEqual([
+      expect.objectContaining({ reason: "question", node_slug: "impl" }),
+    ]);
   });
 });

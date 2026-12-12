@@ -1955,6 +1955,13 @@ class Machine {
       // The author stopped the rounds for this hand-in, and `agent_completed` already refused it before
       // `min_rounds` or without a reply to every finding: the check is left out, and the journal says so.
       if (visit.recheck === false && done >= rounds.min && rounds.authorCanStop && done > 0) {
+        // Its findings were answered with the stop: they are not asked for again at a later stop.
+        const run = this.run(node.slug);
+        if (run.lastFindings !== undefined) {
+          const { [checkId]: _answered, ...rest } = run.lastFindings;
+          if (Object.keys(rest).length === 0) delete run.lastFindings;
+          else run.lastFindings = rest;
+        }
         this.log("check_round", {
           node: node.slug,
           attempt: visit.attempt,
@@ -3112,7 +3119,10 @@ class Machine {
    * same (the checks decide, not the claim) and journaled, so a run worked by two workers at once
    * can be read afterwards. The claim is released: the step is handed in.
    */
-  private claimCrossed(event: { node: string; attempt?: number; claimToken?: string }) {
+  private claimCrossed(
+    event: { node: string; attempt?: number; claimToken?: string },
+    keep = false,
+  ) {
     const run = this.run(event.node);
     const live = liveClaim(run, this.now);
     if (live !== undefined && live.tokenHash !== event.claimToken) {
@@ -3129,7 +3139,7 @@ class Machine {
         });
       }
     }
-    delete run.claim;
+    if (!keep) delete run.claim;
   }
 
   /**
@@ -3861,6 +3871,16 @@ class Machine {
         `step "${slug}" already waits for the answer to ${standing.question?.id ?? "a question"}`,
       );
     }
+    // Only the step's agent, while it works on the step, asks: once it handed the step in (its checks run) or the
+    // step ended, a question is refused, never dropped as a repeat the agent would take for asked.
+    if (standing === undefined || standing.phase !== "agent") {
+      throw fail(
+        "NODE_NOT_RUNNING",
+        standing === undefined
+          ? `step "${slug}" is not open`
+          : `step "${slug}" is not with its agent now (${standing.phase}); ask while you work on the step`,
+      );
+    }
     const visit = this.visitFor(slug, event.attempt, ["agent"]);
     if (visit.stopped === true) {
       throw fail(
@@ -3868,7 +3888,8 @@ class Machine {
         `step "${slug}" was set aside when the run was marked to stop`,
       );
     }
-    this.claimCrossed({ node: slug, claimToken: event.claimToken });
+    // The asker keeps its claim: the step comes back to the same worker with the answer.
+    this.claimCrossed({ node: slug, claimToken: event.claimToken }, true);
     this.openQuestion(visit, "agent", "agent", event.message, event.questions);
   }
 
@@ -3894,6 +3915,12 @@ class Machine {
       open.from !== "engine",
     );
     const reply = typeof event.reply === "string" && event.reply.trim() ? event.reply : undefined;
+    if (reply !== undefined && reply.length > QUESTION_LIMITS.reply) {
+      throw fail(
+        "INVALID_ARGUMENTS",
+        `the reply is longer than ${QUESTION_LIMITS.reply} characters`,
+      );
+    }
     const choice = open.from === "engine" ? answers[0]?.option : undefined;
     // Accepting a check that failed its last round is a decision about trust: a person's alone (D-12).
     if (choice === ENGINE_OPTIONS.accept && event.byAgent !== undefined) {
@@ -3950,6 +3977,7 @@ class Machine {
         if (Object.keys(rest).length === 0) delete run.lastFindings;
         else run.lastFindings = rest;
       }
+      run.status = "running";
       visit.checkIndex = index + 1;
       this.emitCheck(visit, false);
       return;

@@ -122,6 +122,8 @@ export interface ReviewUsage {
   usd?: number;
   input?: number;
   output?: number;
+  /** Tokens in and out together, where the engine gives only that (codex's log). */
+  total?: number;
 }
 
 type Of<T extends Effect["type"]> = Extract<Effect, { type: T }>;

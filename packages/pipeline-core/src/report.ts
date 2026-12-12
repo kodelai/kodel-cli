@@ -116,7 +116,7 @@ export interface CheckReport {
     /** Seconds the reviewer ran, over every round (broken ones too). */
     seconds: number;
     /** What the reviewer used, summed over the rounds whose engine said (absent: none said). */
-    usage?: { usd?: number; input?: number; output?: number };
+    usage?: { usd?: number; input?: number; output?: number; total?: number };
   };
 }
 
@@ -683,7 +683,7 @@ export function summarizeRun(state: RunState, journal: JournalRecord[]): RunRepo
             const used = record.usage as Record<string, unknown> | undefined;
             if (typeof used === "object" && used !== null) {
               const sum = { ...rounds.usage };
-              for (const key of ["usd", "input", "output"] as const) {
+              for (const key of ["usd", "input", "output", "total"] as const) {
                 const value = used[key];
                 if (typeof value === "number" && Number.isFinite(value)) {
                   sum[key] = Math.round(((sum[key] ?? 0) + value) * 1e6) / 1e6;
