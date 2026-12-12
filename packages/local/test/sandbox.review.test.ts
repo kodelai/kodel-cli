@@ -361,6 +361,8 @@ describe("review docker sandbox with a fake docker", () => {
     const mounts = d.mounts();
     expect(mounts).toContain(mountOf(join(f.repo, ".git", "hooks"), true));
     expect(mounts).toContain(mountOf(join(f.repo, ".git", "config"), true));
+    // `.git` is a mount point of its own, so it cannot be moved aside with its read-only config.
+    expect(mounts).toContain(mountOf(join(f.repo, ".git"), false));
   });
 
   test("review_docker_mounts_only_the_sign_in_of_the_engine_it_starts", () => {

@@ -31,11 +31,17 @@ export interface BwrapExtras {
   bwrap?: string;
 }
 
-/** The mounts of the opened folders, a parent before its child: the area may lie inside the read-only checkout. */
+/**
+ * The mounts of the opened folders, a parent before its child: the area may lie inside the read-only checkout. A folder
+ * that holds a read-only path (`fixed`) is mounted writable on itself: a mount point cannot be renamed or removed, so
+ * `.git` cannot be moved aside with its read-only `config`, while what is inside stays writable.
+ */
 function openedMounts(policy: DiskPolicy): string[] {
+  const opened = new Set([...policy.allowRead, ...policy.allowReadWrite]);
   const mounts = [
     ...policy.allowRead.map((path) => ({ path, flag: "--ro-bind-try" })),
     ...policy.allowReadWrite.map((path) => ({ path, flag: "--bind-try" })),
+    ...policy.fixed.filter((p) => !opened.has(p)).map((path) => ({ path, flag: "--bind-try" })),
     ...policy.readOnly.map((path) => ({ path, flag: "--ro-bind-try" })),
   ].sort((a, b) => a.path.split("/").length - b.path.split("/").length);
   return mounts.flatMap(({ path, flag }) => [flag, path, path]);
