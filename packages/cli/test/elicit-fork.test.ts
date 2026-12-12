@@ -455,7 +455,12 @@ describe("t40 the dialog on a run with a fork", () => {
     await complete(s, runId, "plan");
     const run = await s.host.open(runId);
     await run?.waitForRest(10_000);
+    // Both branches pause, each in its own time: on a busy machine the run is paused at one before the other.
+    for (let i = 0; i < 200 && ((await run?.state())?.pauses.length ?? 0) < 2; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
     expect((await run?.state())?.status).toBe("paused");
+    expect((await run?.state())?.pauses).toHaveLength(2);
     const paused = await s.call("pipeline_next_step", { run_id: runId });
     expect(s.forms).toHaveLength(1);
     expect(paused.body.dialog).toMatchObject({ answer: "decided", what: "resumed the run" });
