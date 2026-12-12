@@ -19,7 +19,7 @@ Projects and their settings (adding, removing, serve, the task tracker) are chan
 ## The two roles
 
 **`worker`** works a run: `pipeline_start`, `pipeline_next_step`, `pipeline_take_step`, `pipeline_complete_step`,
-`pipeline_report_result`, `pipeline_list`, `pipeline_resolve`, `pipeline_plan`, `pipeline_docs`,
+`pipeline_report_result`, `pipeline_ask` (a question to the person from a step, `docs/questions.md`), `pipeline_list`, `pipeline_resolve`, `pipeline_plan`, `pipeline_docs`,
 `pipeline_feedback`, `pipeline_propose_change`, `pipeline_propose_plugin` (a plugin for the person to develop,
 `docs/plugins.md`), the three attachment tools (`pipeline_attachment_write`,
 `pipeline_attachment_read`, `pipeline_attachment_list`, `docs/attachments.md`; only on a host that keeps
@@ -38,7 +38,8 @@ it (`kodel task set`, or through a manager).
 `pipeline_resolve`, `pipeline_docs`, `pipeline_propose_change` (for the project only: a call with `run_id` is
 refused, not read as a project proposal), `pipeline_attachment_read` and `pipeline_attachment_list` (what a run
 keeps apart from the project; it has no tool that writes an attachment), the decision tools when
-`decisions.agent` allows them (`manager_cancel_run`, which ends a run as canceled, only on a manager: a server
+`decisions.agent` allows them (`pipeline_decide_gate`, `pipeline_accept_change`, `pipeline_answer_question`, which
+answers a step's question for the person, `docs/questions.md`; `manager_cancel_run`, which ends a run as canceled, only on a manager: a server
 with no role never serves it, `docs/decisions.md`), seven read tools of its own, the workspace tools (below), and
 the tools that act for the person, served only under their keys of `decisions.agent` (below):
 
@@ -144,7 +145,7 @@ unix socket takes no token: every MCP path answers 401 there (`docs/daemon.md`, 
 
 The node's manager server also serves, with `project`, the history (`history_*`), the pipelines (`pipeline_list`,
 `pipeline_resolve`, `pipeline_docs`, `pipeline_propose_change`), the attachments and the three decision tools
-(`pipeline_decide_gate`, `pipeline_accept_change`, `manager_cancel_run`). On the node's own machine (a manager
+(`pipeline_decide_gate`, `pipeline_accept_change`, `pipeline_answer_question`, `manager_cancel_run`). On the node's own machine (a manager
 session) those decisions follow `decisions.agent` as committed, as the acting tools do.
 
 ## The `mcp` block
@@ -163,7 +164,7 @@ Only the person edits this block (as `decisions`, `storage`, `project_id` and `s
 level. These reject the whole config (`CONFIG_INVALID`, with the name) for every command:
 
 - a tool name that no role knows;
-- a decision tool (`pipeline_decide_gate`, `pipeline_accept_change`) or an acting tool (`manager_start_task`,
+- a decision tool (`pipeline_decide_gate`, `pipeline_accept_change`, `pipeline_answer_question`) or an acting tool (`manager_start_task`,
   `manager_stop_agent`, `manager_session_start`, `manager_session_send`, `manager_session_stop`) added to the worker;
 - one of `pipeline_start`, `pipeline_next_step`, `pipeline_take_step`, `pipeline_complete_step` removed from the
   worker (a run cannot be worked without them);
@@ -522,6 +523,12 @@ are gone; the cursor is `m1.…` (up to 4096 characters), is kept by no server a
 cursor is refused with `INVALID_CURSOR`, as it was after a restart before. A client that passed the cursor back
 without reading it goes on; one that read the old kinds must read the new ones. Nothing stored changed: no run
 format, no journal event, no config key. `tools_hash` and the instructions' hash of a manager changed with the texts.
+
+**Contract 17** (TASK-F8Y4): the worker's `pipeline_ask` (`docs/questions.md`); `recheck` and `replies` of
+`pipeline_complete_step` for a check judged in rounds (`docs/agent-checks.md`), with the codes `INVALID_ASK`,
+`QUESTION_OPEN`, `AMBIGUOUS_STEP`, `FINDINGS_UNANSWERED` and `RECHECK_NOT_ALLOWED`; the `waiting` reason `question`;
+`review_notes` on a gate's `waiting` answer; and the decision tool `pipeline_answer_question` under `decisions.agent.answer_question`. `manager_inbox` and
+`kodel monitor` list an open question as kind `question`.
 
 ## Limits
 

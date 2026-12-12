@@ -202,6 +202,48 @@ export interface CheckHandler {
    * with this check: what the check reads is something an older format has no place for.
    */
   feature?: PipelineFeature;
+  /**
+   * The check is judged in rounds (`min_rounds`, `max_rounds`): a failed round goes back to the same
+   * step without counting against `max_consecutive_failures`, the author may stop the rounds after
+   * `min_rounds` (`recheck: false`), and the last round asks the person instead of failing the step.
+   */
+  rounds?: boolean;
+  /**
+   * The check runs long enough (a reviewer process) that it is never run again behind a live
+   * heartbeat; the host keeps the heartbeat going while it runs.
+   */
+  long?: boolean;
+}
+
+/** The rounds of a check judged in rounds (`CheckHandler.rounds`), with their defaults. */
+export interface CheckRounds {
+  min: number;
+  max: number;
+  authorCanStop: boolean;
+  carryFindings: boolean;
+}
+
+export const DEFAULT_MIN_ROUNDS = 1;
+export const DEFAULT_MAX_ROUNDS = 3;
+
+/** The rounds of a check, or `undefined` for a check that is not judged in rounds. */
+export function roundsOf(
+  registry: Registry,
+  check: { kind: string; params: Record<string, unknown> },
+): CheckRounds | undefined {
+  if (registry.check(check.kind)?.rounds !== true) return undefined;
+  const min =
+    typeof check.params.min_rounds === "number" ? check.params.min_rounds : DEFAULT_MIN_ROUNDS;
+  const max =
+    typeof check.params.max_rounds === "number"
+      ? check.params.max_rounds
+      : Math.max(min, DEFAULT_MAX_ROUNDS);
+  return {
+    min,
+    max,
+    authorCanStop: check.params.author_can_stop !== false,
+    carryFindings: check.params.carry_findings === true,
+  };
 }
 
 export class Registry {
@@ -681,6 +723,73 @@ const resultCheck: CheckHandler = {
 };
 
 /**
+ * A reviewer the host runs itself, in a copy of the tree the step handed in, with the check's own
+ * prompt; its rows are judged like a `result` report. Judged in rounds: a failure goes back to the
+ * author's session with every failing row, and the last round asks the person (`CheckHandler.rounds`).
+ */
+export const agentCheck: CheckHandler = {
+  kind: "agent",
+  agentFed: true,
+  feature: "agent_check",
+  rounds: true,
+  long: true,
+  // The reviewer reads what the step changed since the run started: the run's first tree is kept for it.
+  baseline: () => "run",
+  shape: {
+    prompt: nonEmpty.describe(
+      "What the reviewer checks; {{task}} and {{task.slug}} are filled in.",
+    ),
+    engine: z
+      .string()
+      .regex(ENGINE_PROFILE_NAME, "an engine is a profile name: lowercase letters, digits, - and _")
+      .optional()
+      .describe(
+        "The engine that reviews (claude, codex, opencode, or a profile of `engines:`); the engine that drives the run if absent.",
+      ),
+    model: nonEmpty.optional().describe("The model the reviewer is asked to use."),
+    min_rounds: positiveInt
+      .optional()
+      .describe(`Rounds the reviewer always runs; ${DEFAULT_MIN_ROUNDS} if absent.`),
+    max_rounds: positiveInt
+      .optional()
+      .describe(
+        `Rounds at most; after the last failed one the person is asked. ${DEFAULT_MAX_ROUNDS} (or min_rounds, if more) if absent.`,
+      ),
+    author_can_stop: z
+      .boolean()
+      .optional()
+      .describe(
+        "Whether the author may stop the rounds after min_rounds (recheck: false, a reply to every finding); true if absent.",
+      ),
+    carry_findings: z
+      .boolean()
+      .optional()
+      .describe(
+        "Give a round after the first the last round's findings, the author's replies and only what changed since; false if absent.",
+      ),
+    timeout: positiveInt.optional().describe("Seconds one round may take; 1800 if absent."),
+    columns: columnsSchema.describe(
+      "The columns of each row the reviewer reports, as for a result check.",
+    ),
+    fail_when: z
+      .record(nonEmpty, z.array(z.union([z.string(), z.boolean()])).min(1))
+      .optional()
+      .describe("A row with one of these values in an enum or boolean column fails the check."),
+  },
+  validate: (p) => {
+    const problems = resultCheck.validate?.(p) ?? [];
+    const min = typeof p.min_rounds === "number" ? p.min_rounds : DEFAULT_MIN_ROUNDS;
+    if (typeof p.max_rounds === "number" && p.max_rounds < min) {
+      problems.push(`max_rounds (${p.max_rounds}) must not be less than min_rounds (${min})`);
+    }
+    if (Object.keys((p.columns ?? {}) as Record<string, unknown>).includes("id")) {
+      problems.push('the column "id" is taken: every finding gets its own id');
+    }
+    return problems;
+  },
+};
+
+/**
  * Passes only when the step itself kept a version of the named attachment in its current visit
  * (T-45). Not one of the built-in kinds: a host that keeps attachments registers it, with a runner,
  * and on any other host a pipeline that names it is an unknown kind, refused where it is read.
@@ -746,5 +855,6 @@ export function defaultRegistry(): Registry {
     .registerNode(mergeNode)
     .registerCheck(diffCheck)
     .registerCheck(commandCheck)
-    .registerCheck(resultCheck);
+    .registerCheck(resultCheck)
+    .registerCheck(agentCheck);
 }

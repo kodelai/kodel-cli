@@ -78,6 +78,7 @@ export function inboxText(entry: InboxView): string {
   const what: Record<string, string> = {
     gate: "Approve",
     paused: "Resume",
+    question: "Answer",
     pipeline_change: "Pipeline change",
     proposal: "Pipeline proposal",
     task_approval: "Approve task",

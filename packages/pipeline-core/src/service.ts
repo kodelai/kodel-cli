@@ -39,9 +39,10 @@ import {
 } from "./next-step";
 import type { PipelineSpec } from "./pipeline";
 import type { NodeDiff } from "./pipeline-diff";
+import { type Question, validateMessage, validateQuestions } from "./questions";
 import { defaultRegistry, Registry } from "./registry";
 import { renderTemplate } from "./render";
-import type { Decision, RunState } from "./run";
+import type { AgentDecision, DecidedVia, Decision, FindingReply, RunState } from "./run";
 import { HOST_TURN_OVER_HINT, hostTurnOver } from "./serve/drive";
 import { runSlug, validateTitle } from "./slug";
 import type { ExecutorRole } from "./tool-roles";
@@ -195,7 +196,26 @@ export interface RunHandle {
     caller?: Caller,
     /** The token the worker took the step with; a missing or wrong one is journaled, not refused. */
     claimToken?: string,
+    /** What the agent says about the rounds of the checks judged in them (TASK-F8Y4). */
+    rounds?: { recheck?: boolean; replies?: FindingReply[] },
   ): Promise<Decision>;
+  /** The agent of a step asks the person (TASK-F8Y4); a host without questions leaves it out. */
+  ask?(input: {
+    node?: string;
+    attempt?: number;
+    claimToken?: string;
+    message: string;
+    questions: Question[];
+  }): Promise<Decision>;
+  /** The answer to the open question of a step (TASK-F8Y4). */
+  answerQuestion?(input: {
+    node: string;
+    question: string;
+    reply?: string;
+    answers: { question: string; option?: string; comment?: string }[];
+    byAgent?: AgentDecision;
+    source?: DecidedVia;
+  }): Promise<Decision>;
   /** `replace` starts the stored report over instead of adding the rows to it. */
   reportResult(
     node: string,
@@ -1018,10 +1038,19 @@ export class PipelineService {
     summary?: string;
     outcome?: string;
     claim_token?: string;
+    recheck?: boolean;
+    replies?: FindingReply[];
   }): Promise<ToolResult> {
     return guarded(async () => {
       const run = await this.run(input.run_id);
       this.worked.add(run.runId);
+      const rounds =
+        input.recheck === undefined && input.replies === undefined
+          ? undefined
+          : {
+              ...(input.recheck === undefined ? {} : { recheck: input.recheck }),
+              ...(input.replies === undefined ? {} : { replies: input.replies }),
+            };
       const decision = await run.completeStep(
         input.node_slug,
         input.attempt,
@@ -1029,6 +1058,7 @@ export class PipelineService {
         input.outcome,
         this.callerNow(),
         input.claim_token,
+        rounds,
       );
       if (!decision.ok)
         return failure(decision.error.code, decision.error.message, decision.error.issues);
@@ -1279,6 +1309,50 @@ export class PipelineService {
         ...(input.name === undefined ? {} : { name: input.name }),
         [input.name === undefined ? "attachments" : "versions"]: found.map(attachmentAnswer),
       };
+    });
+  }
+
+  /**
+   * The agent of a step asks the person (TASK-F8Y4): the step waits, and the answer says so, with the command
+   * the person answers with. The questions are checked here and again by the engine.
+   */
+  ask(input: {
+    run_id: string;
+    node_slug?: string;
+    attempt?: number;
+    claim_token?: string;
+    message: string;
+    questions?: unknown;
+  }): Promise<ToolResult> {
+    return guarded(async () => {
+      const message = validateMessage(input.message);
+      const questions = validateQuestions(input.questions);
+      const run = await this.run(input.run_id);
+      if (run.ask === undefined) {
+        return failure("INVALID_ARGUMENTS", "this host keeps no questions to the person");
+      }
+      this.worked.add(run.runId);
+      const decision = await run.ask({
+        ...(input.node_slug === undefined ? {} : { node: input.node_slug }),
+        ...(input.attempt === undefined ? {} : { attempt: input.attempt }),
+        ...(input.claim_token === undefined ? {} : { claimToken: input.claim_token }),
+        message,
+        questions,
+      });
+      if (!decision.ok)
+        return failure(decision.error.code, decision.error.message, decision.error.issues);
+      const opened = decision.journal.find((r) => r.event === "question_opened");
+      const node = typeof opened?.node === "string" ? opened.node : input.node_slug;
+      return this.spelled(input.run_id, {
+        ok: true,
+        question_id: opened?.question ?? null,
+        next: await run.nextStep({
+          ...(node === undefined ? {} : { nodeSlug: node }),
+          ...(input.claim_token === undefined ? {} : { worker: true }),
+          ...this.waitMark(),
+          serve: this.who(),
+        }),
+      });
     });
   }
 

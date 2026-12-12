@@ -179,6 +179,13 @@ export const monitorKey = {
   task_open: (runId: string, key: string): KeyPart[] => [runId, key],
   /** `seq`: the journal line of the agent's request. */
   repo_request: (runId: string, name: string, seq: number): KeyPart[] => [runId, name, seq],
+  /** `question`: the id of the open question of the step (TASK-F8Y4). */
+  question: (runId: string, node: string, attempt: number, question: string): KeyPart[] => [
+    runId,
+    node,
+    attempt,
+    question,
+  ],
   /**
    * `sessionId`: the id of the session record (`a_<time>_<random>`), never the name `kw-…`, which
    * repeats; `noteSeq`: the journal line of a daemon's note that names no session.

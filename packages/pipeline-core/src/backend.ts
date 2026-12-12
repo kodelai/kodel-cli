@@ -108,6 +108,13 @@ export type CheckFacts =
   | { kind: "no_baseline" }
   /** What the step reported (`undefined`: nothing). */
   | { kind: "report"; report: unknown }
+  /**
+   * What a reviewer of a check judged in rounds reported (its rows already carry their ids), or why it could
+   * not judge (`broken`): its process is missing, timed out or printed nothing usable. A broken round is no
+   * round; the run waits for a person.
+   */
+  | { kind: "review"; report: unknown }
+  | { kind: "broken"; reason: string }
   | { kind: "verdict"; verdict: CheckVerdict & KeptOutput };
 
 type Of<T extends Effect["type"]> = Extract<Effect, { type: T }>;

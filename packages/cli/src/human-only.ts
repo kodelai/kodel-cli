@@ -11,6 +11,7 @@ import { PLUGIN_HUMAN_COMMANDS } from "./plugin-commands";
 
 export const HUMAN_ONLY_COMMANDS: readonly string[] = [
   "gate",
+  "answer",
   "resume",
   "migrate",
   "ack",

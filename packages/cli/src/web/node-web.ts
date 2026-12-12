@@ -258,7 +258,14 @@ export async function runsInbox(api: WebApi): Promise<NodeInboxEntry[]> {
   return sessions
     .filter((s) => s.status === "waiting")
     .map((s) => ({
-      kind: s.need === "paused" ? "paused" : s.need === "approve" ? "gate" : (s.need ?? "gate"),
+      kind:
+        s.need === "paused"
+          ? "paused"
+          : s.need === "approve"
+            ? "gate"
+            : s.need === "answer"
+              ? "question"
+              : (s.need ?? "gate"),
       run_id: s.id,
       title: s.title,
       ...(s.decisions?.[0]?.node === undefined ? {} : { node_slug: s.decisions[0].node }),

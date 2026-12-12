@@ -24,6 +24,7 @@
  */
 import { createHash } from "node:crypto";
 import {
+  type AnswerCheck,
   type HandEditLook,
   NODE_API_HEADER,
   NODE_API_VERSION,
@@ -48,6 +49,7 @@ import {
   KodelError,
   LOG_PAGE,
   MODEL_NAME,
+  QUESTION_LIMITS,
   redactText,
 } from "@kodel-ai/pipeline-core";
 import {
@@ -84,6 +86,7 @@ import { TALK_LINES_SHOWN, type VoiceTalks } from "../voice/talks";
 import { LOOPBACK } from "./address";
 import type { AdminFailure, AdminResult, FilesPlan, NodeAdmin } from "./admin";
 import { AGENT_TEXT_LIMIT, type WebAgent } from "./agent";
+import type { AnswerRequest } from "./answer";
 import {
   AskError,
   type AskRef,
@@ -179,6 +182,12 @@ export interface WebApi {
   deleteComment?(runId: string, node: string, attempt: number, index: number): Promise<void>;
   check?(runId: string, request: DecisionRequest): Promise<CheckResult>;
   decide?(runId: string, request: DecisionRequest): Promise<DecisionOutcome>;
+  /**
+   * The person's answer to a question a step asks (TASK-F8Y4), as `kodel answer`: what it will send, then the write.
+   * Absent where nothing is written.
+   */
+  checkAnswer?(runId: string, request: AnswerRequest): Promise<AnswerCheck>;
+  answer?(runId: string, request: AnswerRequest): Promise<DecisionOutcome>;
   /** Questions about a run to a read-only fork of its agent session; absent unless the config turns them on. */
   ask?(runId: string, question: string, refs: AskRef[]): Promise<AskThread>;
   askThread?(runId: string): Promise<AskThread>;
@@ -482,6 +491,24 @@ const checkBody = z.object({
 });
 
 const decideBody = z.object({ flow: z.number().int().min(1), via: viaSchema, head: headSchema });
+
+/** A person's answer to a question a step asks: the limits are the engine's (`QUESTION_LIMITS`), which refuses more. */
+const answerCheckBody = z.object({
+  node: z.string().min(1).max(200).optional(),
+  question: z.string().min(1).max(200),
+  reply: z.string().max(QUESTION_LIMITS.reply).optional(),
+  answers: z
+    .array(
+      z.object({
+        question: z.string().min(1).max(20),
+        option: z.string().min(1).max(40).optional(),
+        comment: z.string().max(QUESTION_LIMITS.comment).optional(),
+      }),
+    )
+    .max(QUESTION_LIMITS.questions),
+});
+
+const answerBody = z.object({ flow: z.number().int().min(1) });
 
 /** The acceptance of a state changed outside kodel: the `flow` of its look, and what the person changed. */
 const ackBody = z.object({
@@ -971,6 +998,11 @@ function projectRoutes(
   const flows = new Map<
     number,
     { device: string; runId: string; request: DecisionRequest; at: number; via?: string }
+  >();
+  /** The answers a device checked, by flow: only what was checked is sent, and only by that device. */
+  const answerFlows = new Map<
+    number,
+    { device: string; runId: string; request: AnswerRequest; at: number }
   >();
   /** The looks at a state changed outside kodel, by flow: only the device that looked accepts it. */
   const ackFlows = new Map<number, { device: string; runId: string; at: number }>();
@@ -1595,6 +1627,49 @@ function projectRoutes(
             if (note.ok) await noteCard(note.value);
           })().catch(() => undefined);
         }
+        const { sent: _sent, ...shown } = outcome;
+        return json(200, { ok: true, outcome: redactAll(shown, redact) });
+      }
+      case "POST /v1/projects/{id}/runs/{run}/answers/check": {
+        if (!api.checkAnswer) return fail(403, "read_only", "Answers cannot be sent here.");
+        const body = parse(answerCheckBody, request.body);
+        if (!body) return fail(400, "bad_request", "The answer is not understood.");
+        const flow = nextFlow++;
+        const reply = body.reply === undefined ? "" : cleanText(body.reply);
+        const answer: AnswerRequest = {
+          question: body.question,
+          ...(body.node === undefined ? {} : { node: body.node }),
+          ...(reply.trim() === "" ? {} : { reply }),
+          answers: body.answers.map((a) => ({
+            question: a.question,
+            ...(a.option === undefined ? {} : { option: a.option }),
+            ...(a.comment === undefined || cleanText(a.comment).trim() === ""
+              ? {}
+              : { comment: cleanText(a.comment) }),
+          })),
+          ...(isLocal(device) ? { source: "local" as const } : {}),
+        };
+        const result = await api.checkAnswer(runId, answer);
+        if (result.ok) {
+          answerFlows.set(flow, { device: device.id, runId, request: answer, at: clock() });
+          for (const [k, f] of answerFlows) if (clock() - f.at > 30 * 60_000) answerFlows.delete(k);
+        }
+        return json(200, { ok: true, flow, result: redactAll(result, redact) });
+      }
+      case "POST /v1/projects/{id}/runs/{run}/answers": {
+        if (!api.answer) return fail(403, "read_only", "Answers cannot be sent here.");
+        const body = parse(answerBody, request.body);
+        if (!body) return fail(400, "bad_request", "The answer is not understood.");
+        const checked = answerFlows.get(body.flow);
+        answerFlows.delete(body.flow);
+        if (!checked || checked.device !== device.id || checked.runId !== runId) {
+          return fail(409, "not_checked", "Nothing was checked for this answer; look again.");
+        }
+        const outcome = await api.answer(runId, checked.request);
+        const { question, node } = checked.request;
+        audit(
+          `${whoOf(device, true)}: answered ${question} of ${runId}${node === undefined ? "" : ` ${node}`}: ${outcome.ok ? "written" : `refused (${cleanLine(redact(outcome.message))})`}`,
+        );
         const { sent: _sent, ...shown } = outcome;
         return json(200, { ok: true, outcome: redactAll(shown, redact) });
       }

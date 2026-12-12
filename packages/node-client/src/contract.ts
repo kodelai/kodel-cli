@@ -61,8 +61,11 @@ export interface WorkspaceItemView {
 /** `unreadable`: nothing can be decided about it, so it does not wait for anyone. */
 export type Status = "waiting" | "running" | "failed" | "done" | "canceled" | "unreadable";
 
-/** What a run needs from a person, in the order the engine itself puts them (the first blocks the rest). */
-export type Need = "hand_edit" | "pipeline_edit" | "paused" | "approve";
+/**
+ * What a run needs from a person, in the order the engine itself puts them (the first blocks the rest). `answer`: a
+ * step asks the person a question (TASK-F8Y4).
+ */
+export type Need = "hand_edit" | "pipeline_edit" | "paused" | "approve" | "answer";
 
 /** `working`: the engine runs a command or a check. `agent`: the agent's turn. `quiet`: nothing heard for long. */
 export type Activity = "working" | "agent" | "quiet";
@@ -91,14 +94,74 @@ export interface AgentSession {
  * the person pick one, and `a` / `r` / `c` act on the picked one by its node and attempt.
  */
 export interface DecisionRef {
-  kind: "gate" | "pause";
+  kind: "gate" | "pause" | "question";
   node: string;
-  /** The attempt of a gate (the one the person looked at); a pause has none. */
+  /** The attempt of a gate or a question (the one the person looked at); a pause has none. */
   attempt?: number;
   prompt: string;
   /** The command that decides it, as the engine words it. */
   command: string;
+  /** Of a question: its id (`OpenQuestion.id`), which the answer names. */
+  question?: string;
 }
+
+/** One option of a question to the person. */
+export interface QuestionOptionView {
+  id: string;
+  label: string;
+  /** What follows from choosing it. */
+  leadsTo?: string;
+  /** Only a person may choose it (`accept` of the engine's question): a manager's answer cannot. */
+  personOnly?: true;
+}
+
+/** One question of an ask, as the journal keeps its text. */
+export interface QuestionItemView {
+  /** `Q-1` … `Q-10`. */
+  id: string;
+  question: string;
+  context?: string;
+  options: QuestionOptionView[];
+  /** The option the asker would choose; taken when the person leaves the question unanswered. */
+  recommendation: string;
+}
+
+/**
+ * A question a step of a run asks the person (TASK-F8Y4): the agent's (`pipeline_ask`), or the engine's when a check
+ * judged in rounds failed its last round. Answered with `answers/check`, then `answers`.
+ */
+export interface OpenQuestion {
+  /** The question's id, as the run's state keeps it: the answer names it. */
+  id: string;
+  node: string;
+  attempt: number;
+  from: "agent" | "engine";
+  /** The check whose rounds ran out, for the engine's question. */
+  check?: string;
+  /** What the asker says to the person; the engine's question has none. */
+  message?: string;
+  questions: QuestionItemView[];
+}
+
+/** The person's answer to a question: an option per question (the recommendation where left out), comments, a reply. */
+export interface QuestionAnswerInput {
+  /** The step that asks; needed only when more than one does. */
+  node?: string;
+  /** The id of the question answered (`OpenQuestion.id`). */
+  question: string;
+  reply?: string;
+  answers: { question: string; option?: string; comment?: string }[];
+}
+
+/** What the node says of an answer before it is written: what it will send, or why not. */
+export type AnswerCheck =
+  | {
+      ok: true;
+      node: string;
+      /** The option each question gets, the recommendation for one left out (`by: "default"`). */
+      answers: { question: string; option: string; by: "person" | "default"; comment?: string }[];
+    }
+  | { ok: false; message: string };
 
 /** What an approval does with the comments recorded at a gate: on to the next step, or dropped. */
 export type CommentsChoice = "carry" | "drop";
@@ -174,8 +237,10 @@ export interface Session {
    * set at all on sample data: the older keys then stand.
    */
   decisions?: DecisionRef[];
+  /** The questions a waiting run asks the person, with their texts: one per step that asks (TASK-F8Y4). */
+  questions?: OpenQuestion[];
   /** What waits for a person in a run shown as running, which a key here cannot decide. */
-  besides?: { kind: "gate" | "pause"; node: string; command: string }[];
+  besides?: { kind: "gate" | "pause" | "question"; node: string; command: string }[];
   /** Why a failed run failed. */
   reason?: string;
   /**

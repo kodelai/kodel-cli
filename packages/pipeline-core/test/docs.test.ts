@@ -138,6 +138,26 @@ describe("the generated reference", () => {
     expect(spec).toContain("Where to deploy.");
   });
 
+  test("f8y4_the_checks_topic_explains_the_agent_check_and_its_rounds", () => {
+    const checks = text("checks");
+    expect(checks).toContain("Check kind `agent`");
+    for (const field of Object.keys(registry.check("agent")?.shape ?? {})) {
+      expect(checks, field).toContain(`| \`${field}\` |`);
+    }
+    // the prose says what the reference cannot: the rounds, the author's stop, the person, a broken reviewer
+    for (const words of [
+      "`recheck: false`",
+      "`max_consecutive_failures`",
+      "`max_attempts`",
+      "takes no `on_fail`",
+      "the person is asked",
+      "`carry_findings: true`",
+      "`check_broken`",
+    ]) {
+      expect(checks, words).toContain(words);
+    }
+  });
+
   test("tNN_a_union_in_a_list_is_put_in_parentheses", () => {
     const checks = docTopics(defaultRegistry()).find((t) => t.topic === "checks")?.text ?? "";
     expect(checks).toContain("map of (string \\| boolean)[]");

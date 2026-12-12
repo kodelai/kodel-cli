@@ -750,8 +750,9 @@ describe("the tool surface", () => {
     // from 5 for the attachment tools (T-45); from 6 for the roles of a server (5M9D): the manager tools,
     // and pipeline_next_step marked a write; from 8 for manager_watch and manager_inbox on the shared
     // event source (TASK-VAKC); from 9 for the manager's tools of the sessions started by hand (TASK-W6WY);
-    // from 11 for the CI tools of a host that reaches a code host; from 13 for pipeline_propose_plugin (TASK-YX58).
-    expect(CONTRACT_VERSION).toBe(16);
+    // from 11 for the CI tools of a host that reaches a code host; from 13 for pipeline_propose_plugin (TASK-YX58);
+    // from 17 for pipeline_ask and the rounds of pipeline_complete_step (TASK-F8Y4).
+    expect(CONTRACT_VERSION).toBe(17);
     expect(TOOLS.map((t) => t.name)).toEqual([
       "pipeline_list",
       "pipeline_docs",
@@ -762,6 +763,7 @@ describe("the tool surface", () => {
       "pipeline_take_step",
       "pipeline_report_result",
       "pipeline_complete_step",
+      "pipeline_ask",
       "pipeline_feedback",
       "pipeline_propose_change",
       "pipeline_propose_plugin",
@@ -777,6 +779,7 @@ describe("the tool surface", () => {
       pipeline_take_step: [false, false],
       pipeline_report_result: [false, false],
       pipeline_complete_step: [false, true],
+      pipeline_ask: [false, false],
       pipeline_feedback: [false, false],
       pipeline_propose_change: [false, true],
       pipeline_propose_plugin: [false, false],
@@ -821,7 +824,10 @@ describe("the tool surface", () => {
         "summary",
         "outcome",
         "claim_token",
+        "recheck",
+        "replies",
       ],
+      pipeline_ask: ["run_id", "node_slug", "attempt", "claim_token", "message", "questions"],
       pipeline_feedback: [
         "run_id",
         "node_slug",

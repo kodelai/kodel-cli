@@ -5395,6 +5395,88 @@ body:has(.ws) {
   color: var(--ws-ink);
   resize: vertical;
 }
+/* A question a step asks the person (TASK-F8Y4): the message, each question's options, comments and a reply. */
+.tf-question {
+  max-height: 60vh;
+  overflow-y: auto;
+}
+.tf-q-message {
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.tf-q-list {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+.tf-q-item {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.tf-q-text {
+  padding: 0;
+  font-size: 13px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.tf-q-options {
+  display: grid;
+  gap: 4px;
+}
+.tf-q-option {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  margin: 0;
+  padding: 6px 10px;
+  border: 1px solid var(--ws-line-2);
+  border-radius: 8px;
+  background: var(--ws-bg);
+  font-size: 13px;
+  cursor: pointer;
+}
+.tf-q-option.on {
+  border-color: var(--ws-accent);
+  background: color-mix(in srgb, var(--ws-accent) 7%, var(--ws-bg));
+}
+.tf-q-option input {
+  flex: none;
+  width: auto;
+  margin: 3px 0 0;
+  padding: 0;
+}
+.tf-q-option > span {
+  display: grid;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+}
+.tf-q-label {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  flex-wrap: wrap;
+  color: var(--ws-ink);
+}
+.tf-q-rec {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ws-accent);
+}
+.tf-q-leads {
+  font-size: 12.5px;
+  color: var(--ws-muted);
+  overflow-wrap: anywhere;
+}
+.tf-q-error {
+  font-size: 13px;
+  color: var(--ws-fail);
+  overflow-wrap: anywhere;
+}
 .ws-btn.danger {
   color: var(--ws-fail);
 }

@@ -4,16 +4,19 @@
  * `node` is the first one that is free, `steps` lists every open one, and `execution.mode` says how
  * the project wants them worked (one by one, or by one worker each).
  */
+import { checkIdOf } from "./canonical";
 import { gateCommentsBlock } from "./engine-launch";
 import { KodelError } from "./errors";
 import type { PipelineSpec } from "./pipeline";
 import type { AcceptEffect, NodeDiff } from "./pipeline-diff";
+import type { Question, QuestionAnswer } from "./questions";
 import {
   defaultRegistry,
   type InstructionMode,
   labelsOf,
   type Registry,
   requestedModelOf,
+  roundsOf,
 } from "./registry";
 import { renderContextOf, renderTemplate } from "./render";
 import {
@@ -113,6 +116,15 @@ export interface AgentStep {
   attempt: number;
   prompt: string;
   reentry_feedback?: string;
+  /**
+   * For a step that failed a check judged in rounds: the round, how many there are at most, and whether the
+   * author may stop them (`recheck: false` with a reply to every finding).
+   */
+  rounds?: { check_id: string; round: number; max_rounds: number; can_stop: boolean };
+  /** The question of this attempt the person answered; the host adds its text and the answer. */
+  answered_question?: string;
+  /** The question and its answer, added by the host from the journal. */
+  question?: AnsweredQuestion;
   result_spec?: Record<string, unknown>;
   /** How to do the step (as opposed to what to do), when the node asks for something special. */
   execution?: { instruction: string };
@@ -127,9 +139,20 @@ export interface AgentStep {
   taken_by?: string;
 }
 
+/** A question of the step and the person's answer, as the agent is handed them. */
+export interface AnsweredQuestion {
+  id: string;
+  message?: string;
+  questions: Question[];
+  reply?: string;
+  answers: QuestionAnswer[];
+  /** `agent`: a manager answered, as the project lets it (`decisions.agent.answer_question`). */
+  decided_by: "person" | "agent";
+}
+
 /** A decision of a person that waits besides what the answer is about. */
 export interface AlsoWaiting {
-  reason: "gate" | "paused";
+  reason: "gate" | "paused" | "question";
   node_slug: string;
   prompt: string;
   how_to_decide: { cli: string };
@@ -168,7 +191,18 @@ export type NextStep =
          * `gate`: a human node awaits a decision. `paused`: the run awaits `resume`.
          * `pipeline_changed`: a change of the pipeline awaits the person; see `pipeline_change`.
          */
-        reason: "gate" | "paused" | "pipeline_changed";
+        reason: "gate" | "paused" | "pipeline_changed" | "question";
+        /** With `question`: the open question, and who asked it (the step's agent, or the engine). */
+        question_id?: string;
+        question_from?: "agent" | "engine";
+        /** With `question`: what was asked, added by the host from the journal. */
+        message?: string;
+        questions?: Question[];
+        /**
+         * At a gate: the findings of checks judged in rounds that the author rejected, and the checks a person
+         * accepted after their last round, in this run (TASK-F8Y4); added by the host. Tell the person.
+         */
+        review_notes?: { check_id: string; finding?: string; note: string }[];
         /** With `pipeline_changed`: what the run was waiting for besides. */
         behind?: "gate" | "paused" | "step";
         pipeline_change?: PipelineChange;
@@ -264,6 +298,8 @@ const PAUSE_TEXT = {
   total: "a node used up all its attempts",
   restarts: "engine work kept getting interrupted",
   stop: "it was asked to stop after its step",
+  check_broken:
+    "the reviewer of a check could not judge (it is missing, timed out or said nothing usable)",
 } as const;
 
 const TELL_STOPPED =
@@ -380,6 +416,11 @@ const TELL_RESULTS =
   "findings; `id` the question's number when it has one, such as Q-1, so a later answer replaces it); " +
   "it adds to what is there, `results` shows what is recorded, and `replace: true` starts the list " +
   "over. If they reject without writing anything, the comments go back to the step as the reason.";
+
+const TELL_AT_QUESTION =
+  "The step waits for the person's answer to a question. Tell the person, in the language they use, " +
+  "what is asked (the message and the questions, with the options and the recommendation) and the " +
+  "command in `how_to_decide`; do not answer it yourself and do not run that command. Then end your turn.";
 
 const TELL_WHEN_PAUSED =
   "Tell the person, in the language they use: that the run is paused and why (the prompt), what " +
@@ -675,6 +716,15 @@ function baseStep(
   };
   const render = (text: string) => renderTemplate(text, renderContextOf(state));
   const gates = state.active.filter((v) => v.phase === "human");
+  const asking = state.active.filter((v) => v.phase === "question");
+  const answerCli = (slug: string) =>
+    asking.length > 1
+      ? `kodel answer ${state.runId} --node ${slug}`
+      : `kodel answer ${state.runId}`;
+  const questionPrompt = (visit: Visit) =>
+    visit.question?.from === "engine"
+      ? `The rounds of a check of "${visit.node}" ran out; the person decides what now.`
+      : `The agent of "${visit.node}" asks the person a question.`;
   const gateCli = (slug: string) =>
     gates.length > 1
       ? `kodel gate approve|reject ${state.runId} --node ${slug} --reason "..."`
@@ -703,6 +753,14 @@ function baseStep(
           node_slug: v.node,
           prompt: gatePrompt(v),
           how_to_decide: { cli: gateCli(v.node) },
+        })),
+      ...asking
+        .filter((v) => v.node !== except)
+        .map((v) => ({
+          reason: "question" as const,
+          node_slug: v.node,
+          prompt: questionPrompt(v),
+          how_to_decide: { cli: answerCli(v.node) },
         })),
       ...state.pauses
         .filter((p) => p.node !== except)
@@ -781,6 +839,27 @@ function baseStep(
     if (claim !== undefined) out.taken_by = claim.by;
     return out;
   };
+
+  const questionWaiting = (visit: Visit) => {
+    const also = alsoWaiting(visit.node);
+    return {
+      waiting: {
+        reason: "question" as const,
+        node_slug: visit.node,
+        prompt: questionPrompt(visit),
+        attempt: visit.attempt,
+        ...(visit.question === undefined
+          ? {}
+          : { question_id: visit.question.id, question_from: visit.question.from }),
+        how_to_decide: { cli: answerCli(visit.node) },
+        tell_the_person: TELL_AT_QUESTION + alsoWaitingTell(also) + tellToWait(wait),
+        ...(also === undefined ? {} : { also_waiting: also }),
+      },
+    };
+  };
+  const ownQuestion =
+    options.nodeSlug === undefined ? undefined : asking.find((v) => v.node === options.nodeSlug);
+  if (ownQuestion !== undefined) return questionWaiting(ownQuestion);
 
   if (options.nodeSlug !== undefined) {
     const visit = exactStep(spec, state, open, options.nodeSlug);
@@ -884,6 +963,9 @@ function baseStep(
       },
     };
   }
+
+  const questionVisit = asking[0];
+  if (questionVisit && gates.length === 0) return questionWaiting(questionVisit);
 
   const humanVisit = gates[0];
   if (humanVisit) {
@@ -1013,6 +1095,21 @@ function agentStep(
             ? describeFailure(failure)
             : `The previous attempt failed (${failure.source}): ${failure.reason}${checkOf(failure)}`;
   }
+  if (failure?.round !== undefined && failure.check_id !== undefined) {
+    const index = spec_.checks.findIndex((_, i) => checkIdOf(spec_, i) === failure.check_id);
+    const check = spec_.checks[index];
+    const rounds = check === undefined ? undefined : roundsOf(registry, check);
+    if (rounds !== undefined) {
+      const done = run?.checkRounds?.[failure.check_id] ?? failure.round;
+      out.rounds = {
+        check_id: failure.check_id,
+        round: failure.round,
+        max_rounds: rounds.max + (run?.extraRounds?.[failure.check_id] ?? 0),
+        can_stop: rounds.authorCanStop && done >= rounds.min,
+      };
+    }
+  }
+  if (visit.answered !== undefined) out.answered_question = visit.answered;
   if (resultSpec) out.result_spec = resultSpec;
   const how = handler?.instruction?.(spec_.params, { mode });
   if (how) out.execution = { instruction: how };

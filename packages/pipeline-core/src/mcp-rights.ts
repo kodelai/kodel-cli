@@ -126,6 +126,7 @@ export const MCP_TOOL_RIGHTS: Readonly<Record<string, McpRight>> = {
   manager_propose_plugin: "propose",
   pipeline_decide_gate: "gates",
   pipeline_accept_change: "gates",
+  pipeline_answer_question: "gates",
   manager_cancel_run: "cancel",
 };
 
