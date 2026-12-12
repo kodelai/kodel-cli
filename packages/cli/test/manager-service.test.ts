@@ -1,5 +1,4 @@
 import { describe, expect, test } from "bun:test";
-import { VOICE_MARK, VOICE_RULE } from "../src/manager-voice";
 import {
   type CardNote,
   cardNotesText,
@@ -17,6 +16,7 @@ import {
   type ManagerServiceDeps,
   type ManagerSessions,
 } from "../src/manager-service";
+import { VOICE_MARK, VOICE_RULE } from "../src/manager-voice";
 
 interface Row {
   id: string;

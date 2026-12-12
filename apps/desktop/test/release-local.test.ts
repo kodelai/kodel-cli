@@ -88,7 +88,9 @@ test("an updater key cut short or not a key is refused before the build, without
 });
 
 test("review_release_yml_binds_the_channel_to_its_branch_and_checks_the_microphone_as_release_local_does", async () => {
-  const yml = await Bun.file(new URL("../../../.github/workflows/release.yml", import.meta.url)).text();
+  const yml = await Bun.file(
+    new URL("../../../.github/workflows/release.yml", import.meta.url),
+  ).text();
   expect(yml).toContain('if [ "$INPUT_CHANNEL" = alpha ]; then branch=alpha; else branch=main; fi');
   expect(yml).toContain('if [ "$GITHUB_REF" != "refs/heads/$branch" ]; then');
   expect(yml).toContain('git merge-base --is-ancestor "$GITHUB_SHA" "origin/$branch"');

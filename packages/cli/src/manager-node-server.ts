@@ -11,7 +11,6 @@
  * This module imports no reader of configuration: rights come in through `deps.rights` and nowhere else.
  */
 
-import { VOICE_RULE } from "./manager-voice";
 import {
   PLUGIN_PROPOSAL_KINDS,
   PLUGIN_PROPOSAL_TEXT,
@@ -69,6 +68,7 @@ import {
   registerConnectorTools,
   type ServedConnectors,
 } from "./connector-tools";
+import { VOICE_RULE } from "./manager-voice";
 
 /**
  * A test of slow answers (the late answers of the voice, `docs/voice.md`): with `KODEL_MANAGER_TEST_SLEEP_S` in the

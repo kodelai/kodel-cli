@@ -21,9 +21,9 @@ import {
   redactText,
 } from "@kodel-ai/pipeline-core";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { auditAppender } from "../audit-log";
 import type { ManagerNodeToken } from "../manager-node-server";
 import type { ManagerService } from "../manager-service";
-import { auditAppender } from "../audit-log";
 import { plain } from "../plain";
 import type { AdminFailure, NodeAdmin } from "./admin";
 import { loadAssets } from "./assets";

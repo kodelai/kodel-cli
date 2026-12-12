@@ -8,7 +8,6 @@
  * project (`manager-node-server.ts`). The text of a person is the only thing that starts or continues a conversation.
  */
 import type { StartOptions } from "@kodel-ai/local";
-import { VOICE_MARK, VOICE_RULE } from "./manager-voice";
 import {
   type CardNote,
   cardNamesRun,
@@ -31,6 +30,7 @@ import {
   type StartResult,
   sdkCapabilities,
 } from "@kodel-ai/pipeline-core";
+import { VOICE_MARK, VOICE_RULE } from "./manager-voice";
 
 /** The longest message a window may send, in characters (the same as the chat of a run's agent). */
 export const MANAGER_TEXT_LIMIT = 16_000;
