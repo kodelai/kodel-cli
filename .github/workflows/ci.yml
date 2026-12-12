@@ -52,9 +52,19 @@ jobs:
       - run: node scripts/check-pty-artifact.mjs
       # The real-terminal tests against the built artifact, and the PTY goldens against a real holder.
       - run: bun test tests/pty --timeout 60000
-      # The tests of the local adapters that bind a unix socket or read the process table skip where they
-      # cannot run; here a skip is a failure (`KODEL_REQUIRE_PTY` is set for the whole job).
-      - run: bun test packages/local
+      # The tests of the local adapters that bind a unix socket (`test/helpers/socket-env.ts`) skip where they
+      # cannot; here a skip is a failure (`KODEL_REQUIRE_PTY` is set for the whole job). Only those files: the rest of
+      # the package runs in `test`, where the process-table tests are required as well.
+      - run: >-
+          bun test
+          packages/local/test/session-pty.test.ts
+          packages/local/test/session-socket.test.ts
+          packages/local/test/attach-server.test.ts
+          packages/local/test/sdk-adapter.test.ts
+          packages/local/test/sdk-holder.test.ts
+          packages/local/test/sdk-sandbox.review.test.ts
+          packages/local/test/cards-holder.test.ts
+          packages/local/test/cards-notes.test.ts
         env:
           KODEL_REQUIRE_PROCTABLE: "1"
       - run: bun scripts/take-session-fixtures.mjs --check
